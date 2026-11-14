@@ -350,10 +350,9 @@ appendSourceCatalogEntry(const std::string &symbol,
 }
 
 [[nodiscard]] core::Result<void>
-appendSymbolCatalog(std::istream &input,
+appendSymbolCatalog(std::istream &input, const detail::SourceManifest &manifest,
                     const std::filesystem::path &csvDirectory,
                     const std::filesystem::path &symbolsPath,
-                    const detail::SourceManifest &manifest,
                     std::vector<CsvSourceCatalogEntry> &sources) {
   std::string symbol;
   while (std::getline(input, symbol)) {
@@ -569,8 +568,8 @@ CsvBarStream::availableSources(const std::filesystem::path &csvDirectory) {
   std::ifstream input{symbolsPath};
   core::Result<void> catalogResult;
   if (input) {
-    catalogResult = appendSymbolCatalog(input, csvDirectory, symbolsPath,
-                                        manifest.value(), sources);
+    catalogResult = appendSymbolCatalog(input, manifest.value(), csvDirectory,
+                                        symbolsPath, sources);
   } else if (manifest.value().present) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Source symbol catalog is missing: " +

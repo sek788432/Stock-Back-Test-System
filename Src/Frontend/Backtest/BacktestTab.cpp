@@ -1315,7 +1315,7 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
                 .arg(summary.symbols.size())
                 .arg(static_cast<qulonglong>(summary.barCount)));
       });
-  sourceWatcher->setFuture(QtConcurrent::run([storage]() noexcept {
+  sourceWatcher->setFuture(QtConcurrent::run([storage] {
     try {
       return bindings::loadBacktestDataSnapshotSummary(storage.dataStore,
                                                        storage.snapshotId);

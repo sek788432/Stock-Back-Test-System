@@ -4088,8 +4088,9 @@ public:
       if (!indexed.ok()) {
         return indexed.error();
       }
-      if (indexed.value().has_value()) {
-        return std::move(*indexed.value());
+      auto indexedSummary = std::move(indexed).value();
+      if (indexedSummary.has_value()) {
+        return std::move(indexedSummary.value());
       }
     }
     return loadFullyValidatedSummary(path, resultId, artifactHash);
@@ -4179,9 +4180,9 @@ private:
     static_cast<void>(ignored);
   }
 
-  const ArtifactLocations &locations_;
-  const std::string &description_;
-  const core::CancellationToken &cancellation_;
+  ArtifactLocations locations_;
+  std::string description_;
+  core::CancellationToken cancellation_;
   DataSelectionValidationCache selectionCache_;
   std::unordered_map<std::string, data::DataSelectionIdentity>
       selectionIdentityCache_;

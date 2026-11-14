@@ -883,28 +883,33 @@ releaseUnpublishedSnapshotPin(SegmentRetentionStore *retention,
   return retention->abandonUnpublishedSnapshot(snapshotId);
 }
 
+struct SnapshotManifestPublication final {
+  std::filesystem::path snapshotDirectory;
+  std::filesystem::path finalDirectory;
+  std::string_view snapshotId;
+  std::string_view manifest;
+};
+
 core::Result<void>
-publishSnapshotManifest(const std::filesystem::path &snapshotDirectory,
-                        const std::filesystem::path &finalDirectory,
-                        const std::string &snapshotId,
-                        const std::string &manifest) {
-  if (std::filesystem::exists(finalDirectory)) {
+publishSnapshotManifest(const SnapshotManifestPublication &publication) {
+  if (std::filesystem::exists(publication.finalDirectory)) {
     return {};
   }
   const auto stagingDirectory =
-      snapshotDirectory / ("." + snapshotId + ".staging");
+      publication.snapshotDirectory /
+      ("." + std::string{publication.snapshotId} + ".staging");
   std::filesystem::remove_all(stagingDirectory);
   std::filesystem::create_directories(stagingDirectory);
   std::ofstream output{stagingDirectory / "Manifest.btesnapshot",
                        std::ios::binary | std::ios::trunc};
-  output << manifest;
+  output << publication.manifest;
   output.close();
   if (consumeFailure(testing::SnapshotFailurePoint::manifestWrite) || !output) {
     std::filesystem::remove_all(stagingDirectory);
     return core::makeError(core::ErrorCode::permissionDenied,
                            "Unable to write snapshot manifest");
   }
-  std::filesystem::rename(stagingDirectory, finalDirectory);
+  std::filesystem::rename(stagingDirectory, publication.finalDirectory);
   return {};
 }
 
@@ -943,8 +948,11 @@ publishSnapshot(const SnapshotBuildRequest &request,
       return retention.error();
     }
     retentionStore = std::move(retention).value();
-    auto published = publishSnapshotManifest(snapshotDirectory, finalDirectory,
-                                             snapshotId, manifest);
+    auto published =
+        publishSnapshotManifest({.snapshotDirectory = snapshotDirectory,
+                                 .finalDirectory = finalDirectory,
+                                 .snapshotId = snapshotId,
+                                 .manifest = manifest});
     if (!published.ok()) {
       return resolveUnpublishedSnapshotFailure(
           retentionStore.get(), finalDirectory, snapshotId, published.error());
@@ -998,19 +1006,23 @@ struct SnapshotRemovalStage final {
   bool alreadyArchived = false;
 };
 
+struct SnapshotRemovalRequest final {
+  std::filesystem::path directory;
+  std::filesystem::path archiveRoot;
+  std::string_view snapshotId;
+  std::string_view manifest;
+};
+
 core::Result<SnapshotRemovalStage>
-stageSnapshotRemoval(const std::filesystem::path &directory,
-                     const std::filesystem::path &archiveRoot,
-                     const std::string &snapshotId,
-                     const std::string &manifest) {
+stageSnapshotRemoval(const SnapshotRemovalRequest &request) {
   std::error_code error;
-  std::filesystem::create_directories(archiveRoot, error);
+  std::filesystem::create_directories(request.archiveRoot, error);
   if (error) {
     return core::makeError(core::ErrorCode::permissionDenied,
                            "Unable to prepare snapshot archive: " +
                                error.message());
   }
-  const auto archived = archiveRoot / snapshotId;
+  const auto archived = request.archiveRoot / request.snapshotId;
   const auto alreadyArchived = std::filesystem::exists(archived, error);
   if (error) {
     return core::makeError(core::ErrorCode::permissionDenied,
@@ -1021,20 +1033,21 @@ stageSnapshotRemoval(const std::filesystem::path &directory,
     std::ifstream previous{archived / "Manifest.btesnapshot", std::ios::binary};
     const std::string archivedManifest{std::istreambuf_iterator<char>{previous},
                                        std::istreambuf_iterator<char>{}};
-    if (!previous || archivedManifest != manifest) {
+    if (!previous || archivedManifest != request.manifest) {
       return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
                              "Existing snapshot archive is invalid");
     }
   }
   const auto stagedDirectory =
       alreadyArchived
-          ? directory.parent_path() / ("." + snapshotId + ".removing")
+          ? request.directory.parent_path() /
+                ("." + std::string{request.snapshotId} + ".removing")
           : archived;
   if (std::filesystem::exists(stagedDirectory, error) || error) {
     return core::makeError(core::ErrorCode::resourceBusy,
                            "Snapshot removal is already in progress");
   }
-  std::filesystem::rename(directory, stagedDirectory, error);
+  std::filesystem::rename(request.directory, stagedDirectory, error);
   if (error) {
     return core::makeError(core::ErrorCode::permissionDenied,
                            "Unable to stage snapshot removal: " +
@@ -1263,8 +1276,10 @@ removeReleaseSnapshot(const std::filesystem::path &storeDirectory,
     }
   }
   const auto archiveRoot = storeDirectory / "ArchivedSnapshots";
-  auto staged = stageSnapshotRemoval(directory, archiveRoot, snapshotId,
-                                     manifest.value());
+  auto staged = stageSnapshotRemoval({.directory = directory,
+                                      .archiveRoot = archiveRoot,
+                                      .snapshotId = snapshotId,
+                                      .manifest = manifest.value()});
   if (!staged.ok()) {
     return staged.error();
   }
