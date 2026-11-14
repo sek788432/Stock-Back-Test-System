@@ -7,6 +7,7 @@
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Data/SegmentRetention.h"
 
+#include "ResultCatalogSummaryIndex.h"
 #include "ResultStoreTestHooks.h"
 
 #include <sqlite3.h>
@@ -23,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional> // IWYU pragma: keep
 #include <initializer_list>
 #include <iterator>
@@ -39,6 +41,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -56,6 +60,38 @@ constexpr std::string_view aggregationPolicy = "utcCalendarDayV1";
 
 enum class DataValidationPolicy : std::uint8_t { deferToCaller, validateExact };
 enum class ResultStatusPolicy : std::uint8_t { terminalOnly, allowRunning };
+
+struct DataSelectionIdentityHash final {
+  [[nodiscard]] std::size_t
+  operator()(const data::DataSelectionIdentity &identity) const noexcept {
+    std::size_t seed = 0;
+    const auto mix = [&seed]<typename Value>(const Value &value) {
+      seed ^=
+          std::hash<Value>{}(value) + 0x9e3779b9U + (seed << 6U) + (seed >> 2U);
+    };
+    mix(identity.snapshotId);
+    mix(identity.calendarHash);
+    mix(identity.splitManifestHash);
+    mix(identity.timeframe);
+    mix(identity.profile);
+    for (const auto &span : identity.spans) {
+      mix(span.segmentOrdinal);
+      mix(span.symbol);
+      mix(span.segmentId);
+      mix(span.segmentHash);
+      mix(span.firstRow);
+      mix(span.rowCount);
+      mix(core::time::toUnixMillis(span.firstTimestamp));
+      mix(core::time::toUnixMillis(span.lastTimestamp));
+    }
+    return seed;
+  }
+};
+
+struct DataSelectionValidationCache final {
+  std::unordered_set<data::DataSelectionIdentity, DataSelectionIdentityHash>
+      validatedSelections;
+};
 
 std::string_view strategyModeName(StrategyMode mode);
 std::optional<std::string_view>
@@ -85,6 +121,26 @@ std::atomic<std::uint32_t> &configuredFailureSkips() {
 std::atomic<core::CancellationSource *> &
 openResultWithDataCancellationSource() {
   static std::atomic<core::CancellationSource *> value{nullptr};
+  return value;
+}
+
+std::atomic<std::uint64_t> &catalogFullValidationCount() {
+  static std::atomic<std::uint64_t> value{0};
+  return value;
+}
+
+std::atomic<std::uint64_t> &catalogSummaryIndexHitCount() {
+  static std::atomic<std::uint64_t> value{0};
+  return value;
+}
+
+std::atomic<std::uint64_t> &catalogArtifactHashMicroseconds() {
+  static std::atomic<std::uint64_t> value{0};
+  return value;
+}
+
+std::atomic<std::uint64_t> &catalogSelectionCheckMicroseconds() {
+  static std::atomic<std::uint64_t> value{0};
   return value;
 }
 
@@ -334,6 +390,14 @@ public:
     if (consumeFailure(testing::FailurePoint::statementExecution) ||
         sqlite3_step(handle_) != SQLITE_DONE) {
       return database_->error("Unable to execute Result statement");
+    }
+    return {};
+  }
+
+  [[nodiscard]] core::Result<void> resetAndClear() {
+    if (sqlite3_reset(handle_) != SQLITE_OK ||
+        sqlite3_clear_bindings(handle_) != SQLITE_OK) {
+      return database_->error("Unable to reset Result statement");
     }
     return {};
   }
@@ -956,15 +1020,22 @@ core::Result<void> validateDescriptor(const RunDescriptor &descriptor) {
 core::Result<void>
 validateDataSelection(const std::filesystem::path &dataRoot,
                       const data::DataSelectionIdentity &identity,
-                      const core::CancellationToken &cancellation = {}) {
-  auto reader = data::ReleaseSnapshotReader::open(dataRoot, identity.snapshotId,
-                                                  cancellation);
+                      const core::CancellationToken &cancellation = {},
+                      DataSelectionValidationCache *cache = nullptr) {
+  if (cancellation.isCancellationRequested()) {
+    return core::makeError(core::ErrorCode::cancelled,
+                           "Data Selection validation was cancelled");
+  }
+  if (cache != nullptr && cache->validatedSelections.contains(identity)) {
+    return {};
+  }
+  auto reader =
+      data::ReleaseSnapshotReader::openExact(dataRoot, identity, cancellation);
   if (!reader.ok()) {
     return reader.error();
   }
-  auto exact = reader.value()->readExact(identity, cancellation);
-  if (!exact.ok()) {
-    return exact.error();
+  if (cache != nullptr) {
+    cache->validatedSelections.insert(identity);
   }
   return {};
 }
@@ -992,6 +1063,167 @@ std::vector<std::string> splitUniverse(const std::string_view joined) {
     start = end + 1;
   }
   return universe;
+}
+
+nlohmann::json
+dataSelectionIndexJson(const data::DataSelectionIdentity &identity) {
+  nlohmann::json spans = nlohmann::json::array();
+  for (const auto &span : identity.spans) {
+    spans.push_back(
+        {{"firstRow", std::to_string(span.firstRow)},
+         {"firstTimestampUnixMillis",
+          std::to_string(core::time::toUnixMillis(span.firstTimestamp))},
+         {"lastTimestampUnixMillis",
+          std::to_string(core::time::toUnixMillis(span.lastTimestamp))},
+         {"manifestOrdinal", std::to_string(span.segmentOrdinal)},
+         {"rowCount", std::to_string(span.rowCount)},
+         {"segmentHash", span.segmentHash},
+         {"segmentId", span.segmentId},
+         {"symbol", span.symbol}});
+  }
+  return {{"aggregationProfile", identity.profile},
+          {"calendarHash", identity.calendarHash},
+          {"snapshotId", identity.snapshotId},
+          {"sourceTimeframe", identity.timeframe},
+          {"splitManifestHash", identity.splitManifestHash},
+          {"spans", std::move(spans)}};
+}
+
+std::optional<std::size_t> parseIndexSize(const nlohmann::json &value) {
+  if (!value.is_string()) {
+    return std::nullopt;
+  }
+  std::size_t parsed = 0;
+  const auto text = value.get<std::string>();
+  if (text.empty()) {
+    return std::nullopt;
+  }
+  const auto conversion =
+      std::from_chars(text.data(), text.data() + text.size(), parsed);
+  if (conversion.ec != std::errc{} ||
+      conversion.ptr != text.data() + text.size()) {
+    return std::nullopt;
+  }
+  return parsed;
+}
+
+std::optional<std::int64_t> parseIndexInteger(const nlohmann::json &value) {
+  if (!value.is_string()) {
+    return std::nullopt;
+  }
+  std::int64_t parsed = 0;
+  const auto text = value.get<std::string>();
+  if (text.empty()) {
+    return std::nullopt;
+  }
+  const auto conversion =
+      std::from_chars(text.data(), text.data() + text.size(), parsed);
+  if (conversion.ec != std::errc{} ||
+      conversion.ptr != text.data() + text.size()) {
+    return std::nullopt;
+  }
+  return parsed;
+}
+
+core::Result<data::DataSelectionIdentity>
+parseDataSelectionIndexJson(const std::string_view serialized) {
+  auto parsed = parseCanonicalJson(serialized);
+  if (!parsed.ok() || !parsed.value().is_object() ||
+      parsed.value().size() != 6 ||
+      !parsed.value().contains("aggregationProfile") ||
+      !parsed.value()["aggregationProfile"].is_string() ||
+      !parsed.value().contains("calendarHash") ||
+      !parsed.value()["calendarHash"].is_string() ||
+      !parsed.value().contains("snapshotId") ||
+      !parsed.value()["snapshotId"].is_string() ||
+      !parsed.value().contains("sourceTimeframe") ||
+      !parsed.value()["sourceTimeframe"].is_string() ||
+      !parsed.value().contains("splitManifestHash") ||
+      !parsed.value()["splitManifestHash"].is_string() ||
+      !parsed.value().contains("spans") ||
+      !parsed.value()["spans"].is_array()) {
+    return core::makeError(core::ErrorCode::schemaMismatch,
+                           "Result summary index selection is invalid");
+  }
+  const auto &json = parsed.value();
+  data::DataSelectionIdentity identity{
+      .snapshotId = json["snapshotId"].get<std::string>(),
+      .calendarHash = json["calendarHash"].get<std::string>(),
+      .splitManifestHash = json["splitManifestHash"].get<std::string>(),
+      .timeframe = json["sourceTimeframe"].get<std::string>(),
+      .profile = json["aggregationProfile"].get<std::string>(),
+  };
+  for (const auto &span : json["spans"]) {
+    if (!span.is_object() || span.size() != 8 || !span.contains("firstRow") ||
+        !span.contains("firstTimestampUnixMillis") ||
+        !span.contains("lastTimestampUnixMillis") ||
+        !span.contains("manifestOrdinal") || !span.contains("rowCount") ||
+        !span.contains("segmentHash") || !span["segmentHash"].is_string() ||
+        !span.contains("segmentId") || !span["segmentId"].is_string() ||
+        !span.contains("symbol") || !span["symbol"].is_string()) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Result summary index span is invalid");
+    }
+    const auto firstRow = parseIndexSize(span["firstRow"]);
+    const auto firstTimestamp =
+        parseIndexInteger(span["firstTimestampUnixMillis"]);
+    const auto lastTimestamp =
+        parseIndexInteger(span["lastTimestampUnixMillis"]);
+    const auto ordinal = parseIndexSize(span["manifestOrdinal"]);
+    const auto rowCount = parseIndexSize(span["rowCount"]);
+    if (!firstRow || !firstTimestamp || !lastTimestamp || !ordinal ||
+        !rowCount) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Result summary index span values are invalid");
+    }
+    identity.spans.push_back({
+        .segmentOrdinal = *ordinal,
+        .symbol = span["symbol"].get<std::string>(),
+        .segmentId = span["segmentId"].get<std::string>(),
+        .segmentHash = span["segmentHash"].get<std::string>(),
+        .firstRow = *firstRow,
+        .rowCount = *rowCount,
+        .firstTimestamp = core::time::fromUnixMillis(*firstTimestamp),
+        .lastTimestamp = core::time::fromUnixMillis(*lastTimestamp),
+    });
+  }
+  return identity;
+}
+
+core::Result<std::string>
+hashArtifactFile(const std::filesystem::path &path,
+                 const core::CancellationToken &cancellation) {
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  const auto started = std::chrono::steady_clock::now();
+#endif
+  std::ifstream input(path, std::ios::binary);
+  if (!input.is_open()) {
+    return storageError("Unable to read Result artifact for summary index");
+  }
+  core::Sha256Accumulator digest;
+  std::array<char, 64 * 1024> buffer{};
+  while (input) {
+    if (cancellation.isCancellationRequested()) {
+      return core::makeError(core::ErrorCode::cancelled,
+                             "Result catalog load was cancelled");
+    }
+    input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    const auto count = input.gcount();
+    if (count > 0) {
+      digest.update(std::as_bytes(
+          std::span{buffer.data(), static_cast<std::size_t>(count)}));
+    }
+  }
+  if (input.bad()) {
+    return storageError("Unable to read Result artifact for summary index");
+  }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  catalogArtifactHashMicroseconds().fetch_add(static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - started)
+          .count()));
+#endif
+  return digest.finalize();
 }
 
 std::string textColumn(sqlite3_stmt *statement, const int column) {
@@ -2222,7 +2454,8 @@ core::Result<OpenedResult> readResultFile(
     const DataValidationPolicy dataValidation,
     const ResultStatusPolicy resultStatus = ResultStatusPolicy::terminalOnly,
     const core::CancellationToken &cancellation = {},
-    const bool readOnly = false) {
+    const bool readOnly = false,
+    DataSelectionValidationCache *selectionCache = nullptr) {
   // clang-format on
   if (cancellation.isCancellationRequested()) {
     return core::makeError(core::ErrorCode::cancelled,
@@ -2602,10 +2835,26 @@ core::Result<OpenedResult> readResultFile(
     }
   }
   if (dataValidation == DataValidationPolicy::validateExact) {
-    auto exact = validateDataSelection(dataRoot, identity, cancellation);
+    auto exact =
+        validateDataSelection(dataRoot, identity, cancellation, selectionCache);
     if (!exact.ok()) {
       return exact.error();
     }
+  }
+  return result;
+}
+
+core::Result<OpenedResult> readManagedResult(
+    const std::filesystem::path &path, const std::filesystem::path &dataRoot,
+    const std::string &resultId, const DataValidationPolicy dataValidation,
+    const core::CancellationToken &cancellation = {},
+    DataSelectionValidationCache *selectionCache = nullptr) {
+  auto result = readResultFile(path, dataRoot, dataValidation,
+                               ResultStatusPolicy::terminalOnly, cancellation,
+                               false, selectionCache);
+  if (result.ok() && result.value().resultId != resultId) {
+    return core::makeError(core::ErrorCode::schemaMismatch,
+                           "Result identity does not match its filename");
   }
   return result;
 }
@@ -2621,6 +2870,12 @@ core::Result<void> initializeCatalog(const std::filesystem::path &root) {
            "CREATE TABLE IF NOT EXISTS results(result_id TEXT PRIMARY KEY, "
            "canonical_hash TEXT NOT NULL, status INTEGER NOT NULL, "
            "saved_utc_ms INTEGER NOT NULL)",
+           "CREATE TABLE IF NOT EXISTS validated_artifacts("
+           "result_id TEXT PRIMARY KEY,artifact_sha256 TEXT NOT NULL,"
+           "display_name TEXT NOT NULL,canonical_hash TEXT NOT NULL,"
+           "status INTEGER NOT NULL,saved_utc_ms INTEGER NOT NULL,"
+           "selection_json TEXT NOT NULL,selection_sha256 TEXT NOT NULL,"
+           "entry_sha256 TEXT NOT NULL)",
        }) {
     auto executed = database.value()->execute(sql);
     if (!executed.ok()) {
@@ -2628,6 +2883,117 @@ core::Result<void> initializeCatalog(const std::filesystem::path &root) {
     }
   }
   return {};
+}
+
+struct IndexedResultSummary final {
+  ResultSummary summary;
+  data::DataSelectionIdentity dataSelection;
+};
+
+std::string validatedSummaryIndexDigest(const std::string_view resultId,
+                                        const std::string_view artifactHash,
+                                        const std::string_view displayName,
+                                        const std::string_view canonicalHash,
+                                        const std::int64_t status,
+                                        const std::int64_t savedUtcMillis,
+                                        const std::string_view selectionHash) {
+  std::string bytes;
+  appendFrame(bytes, 'v', "1");
+  appendFrame(bytes, 'i', resultId);
+  appendFrame(bytes, 'a', artifactHash);
+  appendFrame(bytes, 'n', displayName);
+  appendFrame(bytes, 'h', canonicalHash);
+  appendInteger(bytes, 's', status);
+  appendInteger(bytes, 't', savedUtcMillis);
+  appendFrame(bytes, 'd', selectionHash);
+  return core::sha256(bytes);
+}
+
+std::optional<IndexedResultSummary> findValidatedSummaryIndex(
+    const detail::ResultCatalogSummaryIndex::EntryMap &entries,
+    std::unordered_map<std::string, data::DataSelectionIdentity>
+        &selectionIdentityCache,
+    std::unordered_map<std::string, std::string> &selectionHashCache,
+    const std::string_view expectedResultId,
+    const std::string_view expectedArtifactHash) {
+  const auto found = entries.find(std::string{expectedResultId});
+  if (found == entries.end()) {
+    return std::nullopt;
+  }
+  const auto &entry = found->second;
+  if (entry.artifactHash != expectedArtifactHash ||
+      !validHash(entry.artifactHash) || !validHash(entry.canonicalHash) ||
+      entry.status < 0 ||
+      entry.status > static_cast<std::int64_t>(RunStatus::incomplete) ||
+      entry.status == static_cast<std::int64_t>(RunStatus::running) ||
+      (!entry.displayName.empty() && !validDisplayName(entry.displayName)) ||
+      !validHash(entry.selectionHash) ||
+      entry.entryHash !=
+          validatedSummaryIndexDigest(expectedResultId, entry.artifactHash,
+                                      entry.displayName, entry.canonicalHash,
+                                      entry.status, entry.savedUtcMillis,
+                                      entry.selectionHash)) {
+    return std::nullopt;
+  }
+  auto selectionHash = selectionHashCache.find(entry.selectionJson);
+  if (selectionHash == selectionHashCache.end()) {
+    selectionHash =
+        selectionHashCache
+            .emplace(entry.selectionJson, core::sha256(entry.selectionJson))
+            .first;
+  }
+  if (selectionHash->second != entry.selectionHash) {
+    return std::nullopt;
+  }
+  auto identity = selectionIdentityCache.find(entry.selectionJson);
+  if (identity == selectionIdentityCache.end()) {
+    auto parsed = parseDataSelectionIndexJson(entry.selectionJson);
+    if (!parsed.ok()) {
+      return std::nullopt;
+    }
+    identity = selectionIdentityCache
+                   .emplace(entry.selectionJson, std::move(parsed).value())
+                   .first;
+  }
+  return IndexedResultSummary{
+      .summary = {.resultId = std::string{expectedResultId},
+                  .displayName = entry.displayName,
+                  .canonicalResultHash = entry.canonicalHash,
+                  .status = static_cast<RunStatus>(entry.status),
+                  .savedUtcMillis = entry.savedUtcMillis,
+                  .available = true,
+                  .unavailableReason = {}},
+      .dataSelection = identity->second,
+  };
+}
+
+core::Result<void>
+storeValidatedSummaryIndex(detail::ResultCatalogSummaryIndex &index,
+                           const ResultSummary &summary,
+                           const data::DataSelectionIdentity &identity,
+                           const std::string_view artifactHash) {
+  const auto serializedSelection =
+      serializeCanonicalJson(dataSelectionIndexJson(identity));
+  if (!serializedSelection.ok()) {
+    return serializedSelection.error();
+  }
+  const auto statusValue = static_cast<std::int64_t>(summary.status);
+  const auto selectionHash = core::sha256(serializedSelection.value());
+  const auto entryHash = validatedSummaryIndexDigest(
+      summary.resultId, artifactHash, summary.displayName,
+      summary.canonicalResultHash, statusValue, summary.savedUtcMillis,
+      selectionHash);
+  return index.replaceEntry(summary.resultId,
+                            detail::CatalogSummaryIndexEntry{
+                                .artifactHash = std::string{artifactHash},
+                                .displayName = summary.displayName,
+                                .canonicalHash = summary.canonicalResultHash,
+                                .status = statusValue,
+                                .savedUtcMillis = summary.savedUtcMillis,
+                                .selectionJson = serializedSelection.value(),
+                                .selectionHash = selectionHash,
+                                .entryHash = entryHash,
+                            });
 }
 
 core::Result<void> upsertCatalog(const std::filesystem::path &root,
@@ -2707,8 +3073,8 @@ core::Result<void>
 validateCommittedPrefix(const OpenedResult &staged,
                         const std::filesystem::path &dataStore,
                         const core::CancellationToken &cancellation) {
-  auto reader = data::ReleaseSnapshotReader::open(
-      dataStore, staged.descriptor.dataSelection.snapshotId, cancellation);
+  auto reader = data::ReleaseSnapshotReader::openExact(
+      dataStore, staged.descriptor.dataSelection, cancellation);
   if (!reader.ok()) {
     return reader.error();
   }
@@ -3126,12 +3492,20 @@ void clearFailure() {
   configuredFailurePoint().store(FailurePoint::none);
   configuredFailureSkips().store(0);
   openResultWithDataCancellationSource().store(nullptr);
+  catalogFullValidationCount().store(0);
+  catalogSummaryIndexHitCount().store(0);
+  catalogArtifactHashMicroseconds().store(0);
+  catalogSelectionCheckMicroseconds().store(0);
   const std::scoped_lock lock{forcedResultIdMutex()};
   forcedResultId().reset();
 }
 
 bool failurePending() noexcept {
   return configuredFailurePoint().load() != FailurePoint::none;
+}
+
+bool consumeCatalogIndexFailure(const FailurePoint point) noexcept {
+  return consumeFailure(point);
 }
 
 void forceNextResultId(std::string resultId) {
@@ -3142,6 +3516,34 @@ void forceNextResultId(std::string resultId) {
 void cancelNextOpenResultWithDataAfterReaderOpen(
     core::CancellationSource *source) noexcept {
   openResultWithDataCancellationSource().store(source);
+}
+
+void resetCatalogSummaryIndexCounts() noexcept {
+  catalogFullValidationCount().store(0);
+  catalogSummaryIndexHitCount().store(0);
+  catalogArtifactHashMicroseconds().store(0);
+  catalogSelectionCheckMicroseconds().store(0);
+}
+
+void resetCatalogSummaryIndexTimings() noexcept {
+  catalogArtifactHashMicroseconds().store(0);
+  catalogSelectionCheckMicroseconds().store(0);
+}
+
+std::uint64_t catalogFullValidationCountForTesting() noexcept {
+  return catalogFullValidationCount().load();
+}
+
+std::uint64_t catalogSummaryIndexHitCountForTesting() noexcept {
+  return catalogSummaryIndexHitCount().load();
+}
+
+std::uint64_t catalogArtifactHashMicrosecondsForTesting() noexcept {
+  return catalogArtifactHashMicroseconds().load();
+}
+
+std::uint64_t catalogSelectionCheckMicrosecondsForTesting() noexcept {
+  return catalogSelectionCheckMicroseconds().load();
 }
 
 } // namespace testing
@@ -3177,13 +3579,15 @@ validateRecordBatch(const RunDescriptor &descriptor,
 core::Result<void>
 insertRecordBatch(Database &database,
                   const std::span<const CanonicalRecord> records) {
+  Statement statement;
+  auto prepared = statement.prepare(
+      database, "INSERT INTO canonical_records VALUES("
+                "?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
+  if (!prepared.ok()) {
+    return prepared.error();
+  }
   for (const auto &record : records) {
-    Statement statement;
-    auto prepared = statement.prepare(
-        database, "INSERT INTO canonical_records VALUES("
-                  "?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
-    if (!prepared.ok() ||
-        !statement.integer(1, static_cast<std::int64_t>(record.sequence))
+    if (!statement.integer(1, static_cast<std::int64_t>(record.sequence))
              .ok() ||
         !statement.integer(2, core::time::toUnixMillis(record.timestamp))
              .ok() ||
@@ -3204,6 +3608,10 @@ insertRecordBatch(Database &database,
     auto inserted = statement.done();
     if (!inserted.ok()) {
       return inserted.error();
+    }
+    auto reset = statement.resetAndClear();
+    if (!reset.ok()) {
+      return reset.error();
     }
   }
   return {};
@@ -3598,8 +4006,8 @@ core::Result<void> ResultStore::validateSelectedBars(
     const data::DataSelectionIdentity &identity,
     const std::vector<data::SnapshotBar> &bars,
     const core::CancellationToken &cancellation) const {
-  auto reader = data::ReleaseSnapshotReader::open(
-      dataStore_, identity.snapshotId, cancellation);
+  auto reader = data::ReleaseSnapshotReader::openExact(dataStore_, identity,
+                                                       cancellation);
   // Snapshot open/read errors are covered by Data contract tests and begin /
   // Replay integration tests; this validation seam preserves those errors.
   // GCOVR_EXCL_START
@@ -3621,6 +4029,7 @@ core::Result<void> ResultStore::validateSelectedBars(
 
 struct ArtifactLocations final {
   std::filesystem::path directory;
+  std::filesystem::path resultRoot;
   std::filesystem::path dataStore;
 };
 
@@ -3633,25 +4042,101 @@ listArtifacts(const ArtifactLocations &locations,
                            description + " load was cancelled");
   }
   std::vector<ResultSummary> summaries;
+  DataSelectionValidationCache selectionCache;
+  std::unordered_map<std::string, data::DataSelectionIdentity>
+      selectionIdentityCache;
+  std::unordered_map<std::string, std::string> selectionHashCache;
+  std::unique_ptr<detail::ResultCatalogSummaryIndex> summaryIndex;
+  auto indexDatabase = detail::ResultCatalogSummaryIndex::open(
+      locations.resultRoot / "Catalog.sqlite3");
+  if (indexDatabase.ok()) {
+    summaryIndex = std::move(indexDatabase).value();
+  }
+  auto indexedEntries = detail::ResultCatalogSummaryIndex::EntryMap{};
+  if (summaryIndex != nullptr) {
+    indexedEntries = summaryIndex->readEntries();
+    std::erase_if(indexedEntries, [](const auto &entry) {
+      return !validResultId(entry.first);
+    });
+  }
   std::error_code errorCode;
-  const auto entries =
+  auto entries =
       std::filesystem::directory_iterator(locations.directory, errorCode);
   if (errorCode) {
     return storageError("Unable to inspect " + description + ": " +
                         errorCode.message());
   }
-  for (const auto &entry : entries) {
+  const auto end = std::filesystem::directory_iterator{};
+  for (; entries != end; entries.increment(errorCode)) {
+    if (errorCode) {
+      return storageError("Unable to inspect " + description + ": " +
+                          errorCode.message());
+    }
+    const auto &entry = *entries;
     if (cancellation.isCancellationRequested()) {
       return core::makeError(core::ErrorCode::cancelled,
                              description + " load was cancelled");
     }
-    if (!entry.is_regular_file() || entry.path().extension() != ".bteresult") {
+    const auto status = entry.symlink_status(errorCode);
+    if (errorCode) {
+      errorCode.clear();
+      continue;
+    }
+    if (!std::filesystem::is_regular_file(status) ||
+        entry.path().extension() != ".bteresult") {
       continue;
     }
     const auto resultId = entry.path().stem().string();
-    auto opened = readResultFile(
-        entry.path(), locations.dataStore, DataValidationPolicy::validateExact,
-        ResultStatusPolicy::terminalOnly, cancellation);
+    auto artifactHash = hashArtifactFile(entry.path(), cancellation);
+    if (!artifactHash.ok() &&
+        artifactHash.error().code == core::ErrorCode::cancelled) {
+      return artifactHash.error();
+    }
+    if (summaryIndex != nullptr && artifactHash.ok()) {
+      auto indexed = findValidatedSummaryIndex(
+          indexedEntries, selectionIdentityCache, selectionHashCache, resultId,
+          artifactHash.value());
+      if (indexed.has_value()) {
+#if defined(BTE_ENABLE_TEST_HOOKS)
+        const auto selectionStarted = std::chrono::steady_clock::now();
+#endif
+        auto exact =
+            validateDataSelection(locations.dataStore, indexed->dataSelection,
+                                  cancellation, &selectionCache);
+#if defined(BTE_ENABLE_TEST_HOOKS)
+        catalogSelectionCheckMicroseconds().fetch_add(
+            static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - selectionStarted)
+                    .count()));
+#endif
+        if (!exact.ok()) {
+          if (cancellation.isCancellationRequested()) {
+            return core::makeError(core::ErrorCode::cancelled,
+                                   description + " load was cancelled");
+          }
+          summaries.push_back({.resultId = resultId,
+                               .displayName = {},
+                               .canonicalResultHash = {},
+                               .status = RunStatus::incomplete,
+                               .savedUtcMillis = 0,
+                               .available = false,
+                               .unavailableReason = exact.error().message});
+          continue;
+        }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+        catalogSummaryIndexHitCount().fetch_add(1);
+#endif
+        summaries.push_back(std::move(indexed->summary));
+        continue;
+      }
+    }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    catalogFullValidationCount().fetch_add(1);
+#endif
+    auto opened = readManagedResult(entry.path(), locations.dataStore, resultId,
+                                    DataValidationPolicy::validateExact,
+                                    cancellation, &selectionCache);
     if (!opened.ok()) {
       if (cancellation.isCancellationRequested()) {
         return core::makeError(core::ErrorCode::cancelled,
@@ -3666,14 +4151,30 @@ listArtifacts(const ArtifactLocations &locations,
                            .unavailableReason = opened.error().message});
       continue;
     }
-    summaries.push_back(
-        {.resultId = resultId,
-         .displayName = opened.value().displayName,
-         .canonicalResultHash = opened.value().canonicalResultHash,
-         .status = opened.value().status,
-         .savedUtcMillis = opened.value().savedUtcMillis,
-         .available = true,
-         .unavailableReason = {}});
+    auto summary = ResultSummary{
+        .resultId = resultId,
+        .displayName = opened.value().displayName,
+        .canonicalResultHash = opened.value().canonicalResultHash,
+        .status = opened.value().status,
+        .savedUtcMillis = opened.value().savedUtcMillis,
+        .available = true,
+        .unavailableReason = {},
+    };
+    if (summaryIndex != nullptr) {
+      auto hashAfterValidation = hashArtifactFile(entry.path(), cancellation);
+      if (hashAfterValidation.ok() && artifactHash.ok() &&
+          hashAfterValidation.value() == artifactHash.value()) {
+        const auto ignored = storeValidatedSummaryIndex(
+            *summaryIndex, summary, opened.value().descriptor.dataSelection,
+            hashAfterValidation.value());
+        static_cast<void>(ignored);
+      }
+    }
+    summaries.push_back(std::move(summary));
+  }
+  if (errorCode) {
+    return storageError("Unable to inspect " + description + ": " +
+                        errorCode.message());
   }
   if (cancellation.isCancellationRequested()) {
     return core::makeError(core::ErrorCode::cancelled,
@@ -3690,20 +4191,25 @@ listArtifacts(const ArtifactLocations &locations,
 
 core::Result<std::vector<ResultSummary>>
 ResultStore::list(const core::CancellationToken &cancellation) const {
-  return listArtifacts(
-      {.directory = root_ / "Results", .dataStore = dataStore_},
-      "Result catalog", cancellation);
+  return listArtifacts({.directory = root_ / "Results",
+                        .resultRoot = root_,
+                        .dataStore = dataStore_},
+                       "Result catalog", cancellation);
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
 
 core::Result<std::vector<ResultSummary>>
 ResultStore::listDrafts(const core::CancellationToken &cancellation) const {
-  return listArtifacts({.directory = root_ / "Drafts", .dataStore = dataStore_},
+  return listArtifacts({.directory = root_ / "Drafts",
+                        .resultRoot = root_,
+                        .dataStore = dataStore_},
                        "Result drafts", cancellation);
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
 
 core::Result<std::vector<ResultSummary>>
 ResultStore::listTrash(const core::CancellationToken &cancellation) const {
-  return listArtifacts({.directory = root_ / "Trash", .dataStore = dataStore_},
+  return listArtifacts({.directory = root_ / "Trash",
+                        .resultRoot = root_,
+                        .dataStore = dataStore_},
                        "Result Trash", cancellation);
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
 
@@ -3714,9 +4220,8 @@ ResultStore::openResult(const std::string &resultId,
   if (!path.ok()) {
     return path.error();
   }
-  return readResultFile(path.value(), dataStore_,
-                        DataValidationPolicy::validateExact,
-                        ResultStatusPolicy::terminalOnly, cancellation);
+  return readManagedResult(path.value(), dataStore_, resultId,
+                           DataValidationPolicy::validateExact, cancellation);
 }
 
 core::Result<OpenedResultWithData> ResultStore::openResultWithData(
@@ -3728,15 +4233,14 @@ core::Result<OpenedResultWithData> ResultStore::openResultWithData(
   }
   // The exact snapshot is read immediately below; defer its validation here
   // to avoid opening and decoding the same immutable segments twice.
-  auto result = readResultFile(path.value(), dataStore_,
-                               DataValidationPolicy::deferToCaller,
-                               ResultStatusPolicy::terminalOnly, cancellation);
+  auto result =
+      readManagedResult(path.value(), dataStore_, resultId,
+                        DataValidationPolicy::deferToCaller, cancellation);
   if (!result.ok()) {
     return result.error();
   }
-  auto reader = data::ReleaseSnapshotReader::open(
-      dataStore_, result.value().descriptor.dataSelection.snapshotId,
-      cancellation);
+  auto reader = data::ReleaseSnapshotReader::openExact(
+      dataStore_, result.value().descriptor.dataSelection, cancellation);
   if (!reader.ok()) {
     return reader.error();
   }
@@ -3776,8 +4280,8 @@ ResultStore::publishDraft(const std::string &resultId,
   const auto filename = resultId + ".bteresult";
   const auto resultPath = root_ / "Results" / filename;
   if (std::filesystem::exists(resultPath)) {
-    auto opened = readResultFile(resultPath, dataStore_,
-                                 DataValidationPolicy::validateExact);
+    auto opened = readManagedResult(resultPath, dataStore_, resultId,
+                                    DataValidationPolicy::validateExact);
     if (!opened.ok()) {
       return opened.error();
     }
@@ -3792,8 +4296,8 @@ ResultStore::publishDraft(const std::string &resultId,
     return core::makeError(core::ErrorCode::notFound,
                            "Result draft is unavailable");
   }
-  auto opened = readResultFile(draftPath, dataStore_,
-                               DataValidationPolicy::validateExact);
+  auto opened = readManagedResult(draftPath, dataStore_, resultId,
+                                  DataValidationPolicy::validateExact);
   if (!opened.ok()) {
     return opened.error();
   }
@@ -3858,8 +4362,8 @@ ResultStore::renameResult(const std::string &resultId,
   if (!std::filesystem::exists(path)) {
     return core::makeError(core::ErrorCode::notFound, "Result is unavailable");
   }
-  auto opened =
-      readResultFile(path, dataStore_, DataValidationPolicy::validateExact);
+  auto opened = readManagedResult(path, dataStore_, resultId,
+                                  DataValidationPolicy::validateExact);
   if (!opened.ok()) {
     return opened.error();
   }
@@ -3882,8 +4386,8 @@ ResultStore::discardDraft(const std::string &resultId) const {
     return core::makeError(core::ErrorCode::notFound,
                            "Result draft is unavailable");
   }
-  auto opened = readResultFile(draftPath, dataStore_,
-                               DataValidationPolicy::deferToCaller);
+  auto opened = readManagedResult(draftPath, dataStore_, resultId,
+                                  DataValidationPolicy::deferToCaller);
   if (!opened.ok()) {
     return opened.error();
   }
@@ -3948,9 +4452,15 @@ core::Result<void> ResultStore::moveToTrash(const std::string &resultId) const {
     return lease.error();
   }
 
-  auto moved = moveNoClobber(root_ / "Results" / (resultId + ".bteresult"),
-                             root_ / "Trash" / (resultId + ".bteresult"),
-                             "Unable to move Result to Trash");
+  const auto source = root_ / "Results" / (resultId + ".bteresult");
+  auto opened = readManagedResult(source, dataStore_, resultId,
+                                  DataValidationPolicy::deferToCaller);
+  if (!opened.ok()) {
+    return opened.error();
+  }
+  auto moved =
+      moveNoClobber(source, root_ / "Trash" / (resultId + ".bteresult"),
+                    "Unable to move Result to Trash");
   if (!moved.ok()) {
     return moved.error();
   }
@@ -3968,8 +4478,8 @@ core::Result<void> ResultStore::restore(const std::string &resultId) const {
   }
 
   const auto source = root_ / "Trash" / (resultId + ".bteresult");
-  auto opened =
-      readResultFile(source, dataStore_, DataValidationPolicy::validateExact);
+  auto opened = readManagedResult(source, dataStore_, resultId,
+                                  DataValidationPolicy::validateExact);
   if (!opened.ok()) {
     return opened.error();
   }
@@ -4006,8 +4516,8 @@ core::Result<void> ResultStore::purge(const std::string &resultId) const {
   if (!std::filesystem::is_regular_file(path)) {
     return storageError("Unable to purge Result: artifact is not a file");
   }
-  auto opened =
-      readResultFile(path, dataStore_, DataValidationPolicy::deferToCaller);
+  auto opened = readManagedResult(path, dataStore_, resultId,
+                                  DataValidationPolicy::deferToCaller);
   // Corrupt Result read failures are covered by open/import contract tests;
   // purge deliberately forwards the same structured error. GCOVR_EXCL_START
   if (!opened.ok()) {
@@ -4487,8 +4997,8 @@ ResultStore::migrateSchema2Copy(const std::string &resultId) const {
   if (!sourcePath.ok()) {
     return sourcePath.error();
   }
-  auto source = readResultFile(sourcePath.value(), dataStore_,
-                               DataValidationPolicy::validateExact);
+  auto source = readManagedResult(sourcePath.value(), dataStore_, resultId,
+                                  DataValidationPolicy::validateExact);
   if (!source.ok()) {
     return source.error();
   }

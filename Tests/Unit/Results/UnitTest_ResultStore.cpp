@@ -9,6 +9,8 @@
 #include "Bte/Data/SegmentRetention.h"
 #include "Bte/Results/ReproducibilityStore.h"
 
+#include "../Support/ScopedTemporaryDirectory.h"
+#include "ReleaseSnapshotTestHooks.h"
 #include "ReproducibilityStoreTestHooks.h"
 #include "ResultStoreTestHooks.h"
 #include "SegmentRetentionTestHooks.h"
@@ -182,12 +184,7 @@ rewriteStoredProvenance(const std::filesystem::path &path,
 class ResultStoreFixture : public testing::Test {
 protected:
   void SetUp() override {
-    root_ =
-        std::filesystem::temp_directory_path() /
-        ("bte-result-store-" +
-         std::string{
-             testing::UnitTest::GetInstance()->current_test_info()->name()});
-    std::filesystem::remove_all(root_);
+    root_ = temporaryDirectory_.path();
     std::filesystem::create_directories(root_ / "Source");
     std::ofstream source{root_ / "Source" / "SYN.csv"};
     source << "symbol,ts,open,high,low,close,volume,schemaName\n"
@@ -219,7 +216,6 @@ protected:
   void TearDown() override {
     bte::results::testing::clearFailure();
     bte::results::testing::clearReproducibilitySystemCallFailure();
-    std::filesystem::remove_all(root_);
   }
 
   static bte::core::Timestamp timestamp(const std::string &text) {
@@ -395,6 +391,8 @@ protected:
             .canonicalResultHash = result.canonicalResultHash};
   }
 
+  bte::test_support::ScopedTemporaryDirectory temporaryDirectory_{
+      "bte-result-store"};
   std::filesystem::path root_;
   bte::data::DataSelectionIdentity selection_;
 };
@@ -4344,8 +4342,11 @@ TEST_F(ResultStoreFixture,
     EXPECT_EQ(queryInteger(root_ / "Data" / "References.sqlite3",
                            "SELECT COUNT(*) FROM segment_references WHERE "
                            "segment_id = '" +
-                               span.segmentId + "'"),
+                               span.segmentId + "' AND result_id = '" +
+                               resultId + "'"),
               0);
+    EXPECT_TRUE(std::filesystem::exists(root_ / "Data" / "Segments" /
+                                        (span.segmentId + ".btedata")));
   }
 }
 
@@ -4644,6 +4645,77 @@ TEST_F(ResultStoreFixture, rejectsNonContiguousRecordsAndInvalidTerminalState) {
   EXPECT_EQ(invalidStatus.error().code, bte::core::ErrorCode::invalidArgument);
 }
 
+TEST_F(ResultStoreFixture, appendBatchPreparesReusableStatementOnlyOnce) {
+  using bte::results::testing::FailurePoint;
+  auto store =
+      bte::results::ResultStore::open(root_ / "PrepareReuse", root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  auto writer = store.value()->begin(descriptor());
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+
+  bte::results::testing::failAfter(FailurePoint::statementPreparation, 1);
+  const auto appended = writer.value()->append(records());
+  const auto preparationFailureRemainsPending =
+      bte::results::testing::failurePending();
+  bte::results::testing::clearFailure();
+
+  ASSERT_TRUE(appended.ok()) << appended.error().message;
+  EXPECT_TRUE(preparationFailureRemainsPending);
+  const auto finalized = writer.value()->finalizeAndPromote(
+      bte::results::RunStatus::completed,
+      {.finalEquityMicrodollars = 100'009'900'000, .pnlMicrodollars = 9'900});
+  ASSERT_TRUE(finalized.ok()) << finalized.error().message;
+  const auto opened = store.value()->openResult(finalized.value().resultId);
+  ASSERT_TRUE(opened.ok()) << opened.error().message;
+  EXPECT_EQ(opened.value().records, records());
+}
+
+TEST_F(ResultStoreFixture,
+       largeCanonicalBatchPreservesRecordsAndReportsAppendThroughput) {
+  constexpr std::size_t recordCount = 20'000;
+  const auto eventTimestamp = timestamp("2024-01-01 23:00:00+00:00");
+  std::vector<bte::results::CanonicalRecord> batch;
+  batch.reserve(recordCount);
+  for (std::size_t index = 0; index < recordCount; ++index) {
+    batch.push_back({
+        .sequence = static_cast<std::uint64_t>(index),
+        .timestamp = eventTimestamp,
+        .symbol = "SYN",
+        .family = bte::results::RecordFamily::portfolio,
+        .cashMicrodollars = 100'000'000,
+        .marketValueMicrodollars = 0,
+        .equityMicrodollars = 100'000'000,
+        .pnlMicrodollars = 0,
+        .positionShares = 0,
+    });
+  }
+
+  auto store =
+      bte::results::ResultStore::open(root_ / "LargeAppend", root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  auto writer = store.value()->begin(descriptor());
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+  const auto appendStarted = std::chrono::steady_clock::now();
+  const auto appended = writer.value()->append(batch);
+  const auto appendMicros =
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - appendStarted)
+          .count();
+  ASSERT_TRUE(appended.ok()) << appended.error().message;
+  RecordProperty("appendRecordCount", recordCount);
+  RecordProperty("appendMicroseconds", appendMicros);
+  RecordProperty("appendRecordsPerSecond",
+                 static_cast<std::int64_t>(recordCount) * 1'000'000 /
+                     std::max<std::int64_t>(1, appendMicros));
+
+  const auto finalized = writer.value()->finalizeAndPromote(
+      bte::results::RunStatus::failed, {}, "throughput fixture");
+  ASSERT_TRUE(finalized.ok()) << finalized.error().message;
+  const auto opened = store.value()->openResult(finalized.value().resultId);
+  ASSERT_TRUE(opened.ok()) << opened.error().message;
+  EXPECT_EQ(opened.value().records, batch);
+}
+
 TEST_F(ResultStoreFixture,
        trashRestoreAndPurgeManageCatalogAndSegmentLifetime) {
   auto store =
@@ -4671,6 +4743,13 @@ TEST_F(ResultStoreFixture,
   EXPECT_FALSE(
       std::filesystem::exists(root_ / "ResultsStore" / "Trash" /
                               (finalized.value().resultId + ".bteresult")));
+  for (const auto &span : selection_.spans) {
+    EXPECT_TRUE(std::filesystem::exists(root_ / "Data" / "Segments" /
+                                        (span.segmentId + ".btedata")));
+  }
+  ASSERT_TRUE(
+      bte::data::removeReleaseSnapshot(root_ / "Data", selection_.snapshotId)
+          .ok());
   for (const auto &span : selection_.spans) {
     EXPECT_FALSE(std::filesystem::exists(root_ / "Data" / "Segments" /
                                          (span.segmentId + ".btedata")));
@@ -5111,6 +5190,147 @@ TEST_F(ResultStoreFixture,
         }
         return left.resultId < right.resultId;
       }));
+}
+
+TEST_F(ResultStoreFixture, hundredEntryCatalogReportsP95ToUsableRows) {
+  constexpr std::size_t artifactCount = 100;
+  constexpr std::size_t warmupCount = 3;
+  constexpr std::size_t measuredCount = 20;
+  auto store =
+      bte::results::ResultStore::open(root_ / "CatalogP95", root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  const bte::results::FinalSummary summary{
+      .finalEquityMicrodollars = 100'009'900'000, .pnlMicrodollars = 9'900};
+  for (std::size_t index = 0; index < artifactCount; ++index) {
+    auto writer = store.value()->begin(descriptor());
+    ASSERT_TRUE(writer.ok()) << index << ": " << writer.error().message;
+    ASSERT_TRUE(writer.value()->append(records()).ok()) << index;
+    const auto finalized = writer.value()->finalizeAndPromote(
+        bte::results::RunStatus::completed, summary);
+    ASSERT_TRUE(finalized.ok()) << index << ": " << finalized.error().message;
+  }
+
+  const auto dataValidationStarted = std::chrono::steady_clock::now();
+  for (std::size_t index = 0; index < artifactCount; ++index) {
+    const auto reader =
+        bte::data::ReleaseSnapshotReader::openExact(root_ / "Data", selection_);
+    ASSERT_TRUE(reader.ok()) << reader.error().message;
+  }
+  const auto dataValidationMicroseconds =
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - dataValidationStarted)
+          .count();
+  RecordProperty("dataValidation100SelectionsMicroseconds",
+                 dataValidationMicroseconds);
+
+  bte::data::testing::resetSnapshotSegmentReadCount();
+  bte::results::testing::resetCatalogSummaryIndexCounts();
+  const auto firstCatalog = store.value()->list();
+  ASSERT_TRUE(firstCatalog.ok()) << firstCatalog.error().message;
+  ASSERT_EQ(firstCatalog.value().size(), artifactCount);
+  EXPECT_EQ(bte::data::testing::snapshotSegmentReadCount(),
+            selection_.spans.size());
+  EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(),
+            artifactCount);
+  EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 0U);
+
+  for (std::size_t index = 0; index < warmupCount; ++index) {
+    const auto listed = store.value()->list();
+    ASSERT_TRUE(listed.ok()) << listed.error().message;
+    ASSERT_EQ(listed.value().size(), artifactCount);
+  }
+  bte::results::testing::resetCatalogSummaryIndexTimings();
+  std::vector<std::int64_t> latenciesMicroseconds;
+  latenciesMicroseconds.reserve(measuredCount);
+  for (std::size_t index = 0; index < measuredCount; ++index) {
+    const auto started = std::chrono::steady_clock::now();
+    const auto listed = store.value()->list();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    ASSERT_TRUE(listed.ok()) << listed.error().message;
+    ASSERT_EQ(listed.value().size(), artifactCount);
+    EXPECT_EQ(
+        std::ranges::count_if(
+            listed.value(), [](const auto &entry) { return entry.available; }),
+        artifactCount);
+    latenciesMicroseconds.push_back(elapsed);
+  }
+  std::ranges::sort(latenciesMicroseconds);
+  const auto percentile95Index = (measuredCount * 95U + 99U) / 100U - 1U;
+  RecordProperty("catalogArtifactCount", artifactCount);
+  RecordProperty("catalogMeasuredSamples", measuredCount);
+  RecordProperty("catalogP95Microseconds",
+                 latenciesMicroseconds.at(percentile95Index));
+  RecordProperty(
+      "catalogMeasuredHashMicroseconds",
+      bte::results::testing::catalogArtifactHashMicrosecondsForTesting());
+  RecordProperty(
+      "catalogMeasuredSelectionCheckMicroseconds",
+      bte::results::testing::catalogSelectionCheckMicrosecondsForTesting());
+  EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(),
+            artifactCount);
+  EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(),
+            artifactCount * (warmupCount + measuredCount));
+
+  const auto catalogIndex = root_ / "CatalogP95" / "Catalog.sqlite3";
+  const auto hiddenCatalogIndex =
+      root_ / "CatalogP95" / "Catalog.sqlite3.full-validation-baseline";
+  std::error_code renameError;
+  std::filesystem::rename(catalogIndex, hiddenCatalogIndex, renameError);
+  ASSERT_FALSE(renameError) << renameError.message();
+  bte::results::testing::resetCatalogSummaryIndexCounts();
+  for (std::size_t index = 0; index < warmupCount; ++index) {
+    const auto listed = store.value()->list();
+    ASSERT_TRUE(listed.ok()) << listed.error().message;
+    ASSERT_EQ(listed.value().size(), artifactCount);
+    EXPECT_EQ(
+        std::ranges::count_if(
+            listed.value(), [](const auto &entry) { return entry.available; }),
+        artifactCount);
+  }
+  std::vector<std::int64_t> fullValidationLatenciesMicroseconds;
+  fullValidationLatenciesMicroseconds.reserve(measuredCount);
+  for (std::size_t index = 0; index < measuredCount; ++index) {
+    const auto started = std::chrono::steady_clock::now();
+    const auto listed = store.value()->list();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    ASSERT_TRUE(listed.ok()) << listed.error().message;
+    ASSERT_EQ(listed.value().size(), artifactCount);
+    EXPECT_EQ(
+        std::ranges::count_if(
+            listed.value(), [](const auto &entry) { return entry.available; }),
+        artifactCount);
+    fullValidationLatenciesMicroseconds.push_back(elapsed);
+  }
+  std::ranges::sort(fullValidationLatenciesMicroseconds);
+  const auto baselineP95Microseconds =
+      fullValidationLatenciesMicroseconds.at(percentile95Index);
+  RecordProperty("catalogFullValidationBaselineP95Microseconds",
+                 baselineP95Microseconds);
+  EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(),
+            artifactCount * (warmupCount + measuredCount));
+  EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 0U);
+  renameError.clear();
+  std::filesystem::rename(hiddenCatalogIndex, catalogIndex, renameError);
+  ASSERT_FALSE(renameError) << renameError.message();
+
+  const auto renamedId = firstCatalog.value().front().resultId;
+  ASSERT_TRUE(store.value()->renameResult(renamedId, "Catalog Refresh").ok());
+  bte::results::testing::resetCatalogSummaryIndexCounts();
+  const auto refreshedCatalog = store.value()->list();
+  ASSERT_TRUE(refreshedCatalog.ok()) << refreshedCatalog.error().message;
+  const auto refreshed = std::ranges::find_if(
+      refreshedCatalog.value(),
+      [&renamedId](const auto &entry) { return entry.resultId == renamedId; });
+  ASSERT_NE(refreshed, refreshedCatalog.value().end());
+  EXPECT_TRUE(refreshed->available);
+  EXPECT_EQ(refreshed->displayName, "Catalog Refresh");
+  EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(), 1U);
+  EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(),
+            artifactCount - 1U);
 }
 
 TEST_F(ResultStoreFixture,
@@ -6199,12 +6419,78 @@ TEST_F(ResultStoreFixture,
   const auto mismatchedPath =
       directory / "Results" / (mismatchedId + ".bteresult");
   ASSERT_TRUE(std::filesystem::copy_file(resultPath, mismatchedPath));
+  const auto catalog = store.value()->list();
+  ASSERT_TRUE(catalog.ok());
+  const auto mismatched =
+      std::ranges::find_if(catalog.value(), [&](const auto &item) {
+        return item.resultId == mismatchedId;
+      });
+  ASSERT_NE(mismatched, catalog.value().end());
+  EXPECT_FALSE(mismatched->available);
+  EXPECT_FALSE(store.value()->openResult(mismatchedId).ok());
+  EXPECT_FALSE(store.value()->openResultWithData(mismatchedId).ok());
+  EXPECT_TRUE(store.value()->openResult(resultId).ok());
+  const auto imported = store.value()->importResult(mismatchedPath);
+  ASSERT_TRUE(imported.ok()) << imported.error().message;
+  EXPECT_NE(imported.value().resultId, resultId);
+  EXPECT_NE(imported.value().resultId, mismatchedId);
+  EXPECT_TRUE(store.value()->openResult(imported.value().resultId).ok());
   const auto mismatch = store.value()->moveToTrash(mismatchedId);
   ASSERT_FALSE(mismatch.ok());
   EXPECT_EQ(mismatch.error().code, bte::core::ErrorCode::schemaMismatch);
   EXPECT_TRUE(std::filesystem::is_regular_file(mismatchedPath));
   EXPECT_FALSE(std::filesystem::exists(directory / "Leases" /
                                        (mismatchedId + ".sqlite3")));
+}
+
+TEST_F(ResultStoreFixture, mismatchedArtifactWithExistingLeaseCannotMutate) {
+  const auto directory = root_ / "ExistingLeaseMismatch";
+  auto store = bte::results::ResultStore::open(directory, root_ / "Data");
+  ASSERT_TRUE(store.ok());
+  const auto makeResult = [&]() {
+    auto writer = store.value()->begin(descriptor());
+    if (!writer.ok() || !writer.value()->append(records()).ok()) {
+      throw std::runtime_error{"Unable to create Result fixture"};
+    }
+    return writer.value()->finalizeAndPromote(
+        bte::results::RunStatus::completed,
+        {.finalEquityMicrodollars = 100'009'900'000, .pnlMicrodollars = 9'900});
+  };
+  const auto first = makeResult();
+  const auto second = makeResult();
+  ASSERT_TRUE(first.ok());
+  ASSERT_TRUE(second.ok());
+  const auto firstPath =
+      directory / "Results" / (first.value().resultId + ".bteresult");
+  const auto secondPath =
+      directory / "Results" / (second.value().resultId + ".bteresult");
+  ASSERT_TRUE(std::filesystem::copy_file(
+      firstPath, secondPath,
+      std::filesystem::copy_options::overwrite_existing));
+  EXPECT_FALSE(
+      store.value()->renameResult(second.value().resultId, "Changed").ok());
+  EXPECT_FALSE(store.value()->moveToTrash(second.value().resultId).ok());
+  EXPECT_TRUE(std::filesystem::exists(secondPath));
+  EXPECT_TRUE(store.value()->openResult(first.value().resultId).ok());
+}
+
+TEST_F(ResultStoreFixture, catalogSkipsSelfReferentialSymlink) {
+  const auto directory = root_ / "CatalogSymlink";
+  auto store = bte::results::ResultStore::open(directory, root_ / "Data");
+  ASSERT_TRUE(store.ok());
+  auto writer = store.value()->begin(descriptor());
+  ASSERT_TRUE(writer.ok());
+  ASSERT_TRUE(writer.value()->append(records()).ok());
+  const auto finalized = writer.value()->finalizeAndPromote(
+      bte::results::RunStatus::completed,
+      {.finalEquityMicrodollars = 100'009'900'000, .pnlMicrodollars = 9'900});
+  ASSERT_TRUE(finalized.ok());
+  std::filesystem::create_symlink("Loop", directory / "Results" / "Loop");
+  const auto catalog = store.value()->list();
+  ASSERT_TRUE(catalog.ok());
+  ASSERT_EQ(catalog.value().size(), 1U);
+  EXPECT_EQ(catalog.value().front().resultId, finalized.value().resultId);
+  EXPECT_TRUE(catalog.value().front().available);
 }
 
 TEST_F(ResultStoreFixture,

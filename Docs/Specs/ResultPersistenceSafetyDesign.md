@@ -127,6 +127,13 @@ coordinates references with `BEGIN IMMEDIATE`. Keep pin ownership under the
 same Result ID through Staging, Drafts, Results and Trash. Ordinary Save and
 rename neither release nor change those references.
 
+Managed catalog, open, and lifecycle operations require the embedded Result ID
+to match the requested filename identity. A mismatch is unavailable and cannot
+be mutated; import remains the explicit operation that creates a fresh ID.
+Catalog scans skip symbolic links and entries whose status cannot be inspected;
+directory iteration failures return a typed error instead of interrupting the
+request without a completion.
+
 Recoverable files become visible only after their references are confirmed.
 Recovery must not move a file and then attempt its first acquisition. A failed
 pin or exact-selection check exposes no artifact and changes no existing run.
@@ -275,6 +282,31 @@ Do not put SQLite types into public headers, let Frontend inspect Staging paths,
 or introduce a second execution/accounting authority. A private concrete RAII
 lease is shared by writer/recovery/lifecycle operations, not a hypothetical
 polymorphic lock interface with one implementation.
+
+### 7.1 Rebuildable validated-summary index
+
+`Catalog.sqlite3` may retain a rebuildable `validated_artifacts` summary index
+to reduce repeated SQLite parsing during Results, Drafts, and Trash scans. An
+entry is written only after the `.bteresult` has passed SQLite integrity,
+filename identity, canonical-record/hash, and exact immutable-selection
+validation. It contains the raw artifact SHA-256, the display summary, the
+canonical selection identity, and integrity digests for the cached fields.
+
+Each list scan computes the current artifact SHA-256 and accepts cached summary
+fields only when that digest matches a previously validated entry and the
+selection still validates against its published snapshot. Missing or invalid
+index entries fall back to full artifact validation; failures never produce an
+available summary. A successful full validation rebuilds the cache only when
+the artifact digest is stable across the validation. Authoritative Result
+opens and lifecycle actions always validate SQLite integrity, all canonical
+records, the canonical hash, and referenced data rather than relying on the
+summary index. The index has no authority over retention, publication, or
+canonical result identity and may be deleted and regenerated at any time.
+
+The 100-artifact acceptance fixture measures list p95, full-validation count,
+snapshot segment reads, and exact-open latency. Cached summaries do not bypass
+selection validation or make Pending, corrupt, stale, or replaced artifacts
+appear verified.
 
 ## 8. Required evidence before acceptance
 
