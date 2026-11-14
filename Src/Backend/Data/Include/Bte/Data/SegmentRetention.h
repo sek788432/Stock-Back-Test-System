@@ -38,6 +38,11 @@ public:
   [[nodiscard]] core::Result<std::vector<std::string>>
   release(const std::string &resultId) const;
 
+  /// Discards a provisional pin while the caller holds the snapshot
+  /// publication lock and the corresponding snapshot has not been published.
+  [[nodiscard]] core::Result<void>
+  abandonUnpublishedSnapshot(const std::string &snapshotId) const;
+
 private:
   std::filesystem::path storeDirectory_;
   // All instances for this canonical store share one lock. Retention

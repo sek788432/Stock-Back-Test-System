@@ -3,6 +3,7 @@
 #include "Bte/Core/Digest.h"
 #include "Bte/Core/Result.h"
 
+#include "PublishedSnapshotSegments.h"
 #include "SegmentRetentionTestHooks.h"
 
 #include <sqlite3.h>
@@ -449,6 +450,44 @@ SegmentRetentionStore::references(const std::string &resultId) const {
                                    resultId);
 }
 
+core::Result<void> SegmentRetentionStore::abandonUnpublishedSnapshot(
+    const std::string &snapshotId) const {
+  if (!validSegmentId(snapshotId)) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Snapshot identity is invalid");
+  }
+  const std::scoped_lock lock{*storeMutex_};
+  auto database = openDatabase(storeDirectory_);
+  if (!database.ok()) {
+    return database.error();
+  }
+  auto begun = database.value()->execute("BEGIN IMMEDIATE");
+  if (!begun.ok()) {
+    return begun.error();
+  }
+  std::error_code error;
+  const auto exists = std::filesystem::exists(
+      storeDirectory_ / "Snapshots" / snapshotId, error);
+  if (error || exists) {
+    (void)database.value()->execute("ROLLBACK");
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Snapshot is published or cannot be inspected");
+  }
+  const auto removed = database.value()->executeBound(
+      "DELETE FROM segment_references WHERE result_id = ?1",
+      "snapshot-" + snapshotId);
+  if (!removed.ok()) {
+    (void)database.value()->execute("ROLLBACK");
+    return removed.error();
+  }
+  const auto committed = database.value()->execute("COMMIT");
+  if (!committed.ok()) {
+    (void)database.value()->execute("ROLLBACK");
+    return committed.error();
+  }
+  return {};
+}
+
 core::Result<std::vector<std::string>>
 SegmentRetentionStore::release(const std::string &resultId) const {
   if (!validIdentity(resultId)) {
@@ -472,6 +511,11 @@ SegmentRetentionStore::release(const std::string &resultId) const {
     (void)database.value()->execute("ROLLBACK");
     return segmentIds.error();
   }
+  auto published = publishedSnapshotSegments(storeDirectory_);
+  if (!published.ok()) {
+    (void)database.value()->execute("ROLLBACK");
+    return published.error();
+  }
   auto removed = database.value()->executeBound(
       "DELETE FROM segment_references WHERE result_id = ?1", resultId);
   if (!removed.ok()) {
@@ -491,7 +535,7 @@ SegmentRetentionStore::release(const std::string &resultId) const {
       rollback();
       return count.error();
     }
-    if (count.value() == 0) {
+    if (count.value() == 0 && !published.value().contains(segmentId)) {
       const auto active =
           storeDirectory_ / "Segments" / (segmentId + ".btedata");
       const auto trashed =

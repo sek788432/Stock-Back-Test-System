@@ -1,14 +1,18 @@
 #include "Bte/Data/BarStream.h"
 
 #include "Bte/Core/Cancellation.h"
+#include "Bte/Core/Digest.h"
+#include "../Support/ScopedTemporaryDirectory.h"
 
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -30,11 +34,12 @@ bte::data::StreamRequest makeRequest(std::string symbol = "AAPL") {
 
 class ScopedCsvFixture final {
 public:
-  ScopedCsvFixture(std::string symbol, const std::string_view contents)
-      : symbol_(std::move(symbol)),
-        directory_(std::filesystem::temp_directory_path() /
-                   "bte-csv-bar-stream-tests"),
-        path_(directory_ / (symbol_ + ".csv")) {
+  ScopedCsvFixture(std::string symbol, const std::string_view contents,
+                   std::string filenameStem = {})
+      : symbol_(std::move(symbol)), directory_(makeUniqueDirectory()),
+        filename_(filenameStem.empty() ? symbol_ + ".csv"
+                                       : std::move(filenameStem) + ".csv"),
+        path_(directory_ / filename_) {
     std::filesystem::create_directories(directory_);
     std::ofstream output{path_};
     output << contents;
@@ -43,7 +48,7 @@ public:
     }
   }
 
-  ~ScopedCsvFixture() { std::filesystem::remove(path_); }
+  ~ScopedCsvFixture() { std::filesystem::remove_all(directory_); }
 
   ScopedCsvFixture(const ScopedCsvFixture &) = delete;
   ScopedCsvFixture &operator=(const ScopedCsvFixture &) = delete;
@@ -56,9 +61,34 @@ public:
     return result;
   }
 
+  void writeManifest(const std::string_view timeframe,
+                     const std::string_view digest = {}) const {
+    const auto contentDigest = digest.empty()
+                                   ? bte::core::sha256(readContents())
+                                   : std::string{digest};
+    std::ofstream output{directory_ / "SourceManifest.btesource"};
+    output << "BTE-SOURCE-MANIFEST-V1\nfile=" << filename_ << '|' << timeframe
+           << '|' << contentDigest << '\n';
+  }
+
 private:
+  static std::filesystem::path makeUniqueDirectory() {
+    static std::atomic<std::uint64_t> nextId{0};
+    std::random_device random;
+    return std::filesystem::temp_directory_path() /
+           ("bte-csv-bar-stream-tests-" + std::to_string(random()) + "-" +
+            std::to_string(nextId.fetch_add(1)));
+  }
+
+  [[nodiscard]] std::string readContents() const {
+    std::ifstream input{path_, std::ios::binary};
+    return {std::istreambuf_iterator<char>{input},
+            std::istreambuf_iterator<char>{}};
+  }
+
   std::string symbol_;
   std::filesystem::path directory_;
+  std::string filename_;
   std::filesystem::path path_;
 };
 
@@ -310,4 +340,69 @@ TEST(CsvBarStreamTest, CsvBarStream_emptySelectionHasNoNextBar) {
 
   EXPECT_EQ(stream.value()->totalBars(), 0);
   EXPECT_FALSE(stream.value()->next().has_value());
+}
+
+TEST(CsvBarStreamTest,
+     CsvBarStream_resolvesAndVerifiesDottedSymbolSourceDeclaration) {
+  constexpr std::string_view contents =
+      "symbol,ts,open,high,low,close,volume\n"
+      "BRK.B,2024-01-01 00:00:00+00:00,100,105,99,104,1000\n";
+  const ScopedCsvFixture fixture{"BRK.B", contents, "BRK_B"};
+  fixture.writeManifest("ohlcv-1h");
+  auto request = fixture.request();
+  request.schemaName = "ohlcv-1h";
+
+  const auto stream = bte::data::CsvBarStream::open(request);
+
+  ASSERT_TRUE(stream.ok()) << stream.error().message;
+  ASSERT_EQ(stream.value()->totalBars(), 1);
+  EXPECT_DOUBLE_EQ(stream.value()->next()->close, 104.0);
+}
+
+TEST(CsvBarStreamTest,
+     CsvBarStream_rejectsSourceTimeframeDifferentFromDeclaredTimeframe) {
+  constexpr std::string_view contents =
+      "symbol,ts,open,high,low,close,volume\n"
+      "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000\n";
+  const ScopedCsvFixture fixture{"AAPL", contents};
+  fixture.writeManifest("ohlcv-1d");
+  auto request = fixture.request();
+  request.schemaName = "ohlcv-1h";
+
+  const auto stream = bte::data::CsvBarStream::open(request);
+
+  ASSERT_FALSE(stream.ok());
+  EXPECT_EQ(stream.error().code, bte::core::ErrorCode::schemaMismatch);
+}
+
+TEST(CsvBarStreamTest, CsvBarStream_rejectsSourceManifestHashMismatch) {
+  constexpr std::string_view contents =
+      "symbol,ts,open,high,low,close,volume\n"
+      "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000\n";
+  const ScopedCsvFixture fixture{"AAPL", contents};
+  fixture.writeManifest("ohlcv-1h", std::string(64, '0'));
+  auto request = fixture.request();
+  request.schemaName = "ohlcv-1h";
+
+  const auto stream = bte::data::CsvBarStream::open(request);
+
+  ASSERT_FALSE(stream.ok());
+  EXPECT_EQ(stream.error().code, bte::core::ErrorCode::dataSnapshotUnavailable);
+  EXPECT_NE(stream.error().message.find("SHA-256"), std::string::npos);
+}
+
+TEST(CsvBarStreamTest, CsvBarStream_rejectsUnsafeSourceSymbol) {
+  bte::test_support::ScopedTemporaryDirectory temporary{"csv-path-traversal"};
+  const auto csvDirectory = temporary.path() / "Extracted";
+  std::filesystem::create_directories(csvDirectory);
+  std::ofstream outside{temporary.path() / "outside.csv"};
+  outside << "symbol,ts,open,high,low,close,volume\n"
+             "../outside,2024-01-01 00:00:00+00:00,100,105,99,104,1000\n";
+  outside.close();
+
+  const auto source = bte::data::CsvBarStream::inspectSource(
+      csvDirectory, "../outside");
+
+  ASSERT_FALSE(source.ok());
+  EXPECT_EQ(source.error().code, bte::core::ErrorCode::invalidArgument);
 }

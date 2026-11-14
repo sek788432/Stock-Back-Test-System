@@ -1,6 +1,7 @@
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Data/SegmentRetention.h"
 
+#include "../Support/ScopedTemporaryDirectory.h"
 #include "ReleaseSnapshotTestHooks.h"
 #include "SegmentRetentionTestHooks.h"
 
@@ -29,14 +30,11 @@ namespace {
 class ScopedSnapshotFixture final {
 public:
   explicit ScopedSnapshotFixture(std::string name)
-      : root_(std::filesystem::temp_directory_path() /
-              ("bte-release-snapshot-" + std::move(name))),
-        source_(root_ / "Source"), store_(root_ / "Store") {
-    std::filesystem::remove_all(root_);
+      : temporaryDirectory_("bte-release-snapshot-" + name),
+        root_(temporaryDirectory_.path()), source_(root_ / "Source"),
+        store_(root_ / "Store") {
     std::filesystem::create_directories(source_);
   }
-
-  ~ScopedSnapshotFixture() { std::filesystem::remove_all(root_); }
 
   ScopedSnapshotFixture(const ScopedSnapshotFixture &) = delete;
   ScopedSnapshotFixture &operator=(const ScopedSnapshotFixture &) = delete;
@@ -81,6 +79,7 @@ public:
   }
 
 private:
+  bte::test_support::ScopedTemporaryDirectory temporaryDirectory_;
   std::filesystem::path root_;
   std::filesystem::path source_;
   std::filesystem::path store_;
@@ -158,6 +157,130 @@ std::string publishSegmentMutation(const ScopedSnapshotFixture &fixture,
 
 } // namespace
 
+TEST(ReleaseSnapshotTest, exactReadIgnoresUnreferencedMissingSegments) {
+  ScopedSnapshotFixture fixture{"exact-unrelated-missing"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok());
+  auto reader = bte::data::ReleaseSnapshotReader::open(
+      fixture.store(), built.value().snapshotId);
+  ASSERT_TRUE(reader.ok());
+  const auto selected = reader.value()->select(
+      {.symbols = {"SYN"},
+       .range = {.start = timestamp("2024-01-02 01:00:00+00:00"),
+                 .end = timestamp("2024-01-02 02:00:00+00:00")},
+       .timeframe = "ohlcv-1h"});
+  ASSERT_TRUE(selected.ok());
+  ASSERT_EQ(selected.value().identity.spans.size(), 1U);
+  ASSERT_TRUE(
+      std::filesystem::remove(fixture.store() / "Segments" /
+                              (built.value().segments.front() + ".btedata")));
+  EXPECT_FALSE(bte::data::ReleaseSnapshotReader::open(fixture.store(),
+                                                      built.value().snapshotId)
+                   .ok());
+  const auto exact = bte::data::ReleaseSnapshotReader::openExact(
+      fixture.store(), selected.value().identity);
+  ASSERT_TRUE(exact.ok()) << exact.error().message;
+  const auto reopened = exact.value()->readExact(selected.value().identity);
+  ASSERT_TRUE(reopened.ok());
+  EXPECT_EQ(reopened.value().bars, selected.value().bars);
+  EXPECT_FALSE(
+      exact.value()
+          ->select({.symbols = {"SYN"},
+                    .range = {.start = timestamp("2024-01-01 00:00:00+00:00"),
+                              .end = timestamp("2024-01-03 00:00:00+00:00")},
+                    .timeframe = "ohlcv-1h"})
+          .ok());
+  writeFile(fixture.store() / "Segments" /
+                (built.value().segments.back() + ".btedata"),
+            "corrupt");
+  EXPECT_FALSE(bte::data::ReleaseSnapshotReader::openExact(
+                   fixture.store(), selected.value().identity)
+                   .ok());
+}
+
+TEST(ReleaseSnapshotTest, removingSnapshotKeepsSegmentsPinnedByResult) {
+  ScopedSnapshotFixture fixture{"remove-snapshot"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok());
+  const auto fullReader = bte::data::ReleaseSnapshotReader::open(
+      fixture.store(), built.value().snapshotId);
+  ASSERT_TRUE(fullReader.ok());
+  const auto selection = fullReader.value()->select(
+      {.symbols = {"SYN"},
+       .range = {.start = timestamp("2024-01-01 00:00:00+00:00"),
+                 .end = timestamp("2024-01-03 00:00:00+00:00")},
+       .timeframe = "ohlcv-1h"});
+  ASSERT_TRUE(selection.ok());
+  auto retention = bte::data::SegmentRetentionStore::open(fixture.store());
+  ASSERT_TRUE(retention.ok());
+  ASSERT_TRUE(
+      retention.value()->acquire("result-a", built.value().segments).ok());
+  EXPECT_FALSE(
+      bte::data::removeReleaseSnapshot(fixture.store(), "invalid").ok());
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(fixture.store(),
+                                               built.value().snapshotId)
+                  .ok());
+  const auto archived = bte::data::ReleaseSnapshotReader::openExact(
+      fixture.store(), selection.value().identity);
+  ASSERT_TRUE(archived.ok()) << archived.error().message;
+  EXPECT_EQ(
+      archived.value()->readExact(selection.value().identity).value().bars,
+      selection.value().bars);
+  EXPECT_FALSE(bte::data::ReleaseSnapshotReader::open(fixture.store(),
+                                                      built.value().snapshotId)
+                   .ok());
+  for (const auto &id : built.value().segments) {
+    EXPECT_TRUE(std::filesystem::exists(fixture.store() / "Segments" /
+                                        (id + ".btedata")));
+  }
+  EXPECT_FALSE(bte::data::removeReleaseSnapshot(fixture.store(),
+                                                built.value().snapshotId)
+                   .ok());
+  const auto rebuilt = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(rebuilt.ok()) << rebuilt.error().message;
+  EXPECT_EQ(rebuilt.value().snapshotId, built.value().snapshotId);
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(fixture.store(),
+                                               built.value().snapshotId)
+                  .ok());
+  EXPECT_TRUE(bte::data::ReleaseSnapshotReader::openExact(
+                  fixture.store(), selection.value().identity)
+                  .ok());
+  const auto released = retention.value()->release("result-a");
+  ASSERT_TRUE(released.ok());
+  EXPECT_EQ(released.value().size(), built.value().segments.size());
+}
+
+TEST(ReleaseSnapshotTest, failedPublicationReleasesItsProvisionalSnapshotPins) {
+  ScopedSnapshotFixture reference{"snapshot-publication-reference"};
+  reference.writeSymbol("SYN", threeHourlyRows);
+  const auto expected =
+      bte::data::buildReleaseSnapshot(reference.buildRequest());
+  ASSERT_TRUE(expected.ok());
+  ScopedSnapshotFixture failed{"snapshot-publication-failed"};
+  failed.writeSymbol("SYN", threeHourlyRows);
+  bte::data::testing::failSnapshotAt(
+      bte::data::testing::SnapshotFailurePoint::manifestWrite);
+  const auto result = bte::data::buildReleaseSnapshot(failed.buildRequest());
+  bte::data::testing::clearSnapshotFailure();
+  ASSERT_FALSE(result.ok());
+  auto retention = bte::data::SegmentRetentionStore::open(failed.store());
+  ASSERT_TRUE(retention.ok());
+  const auto pins =
+      retention.value()->references("snapshot-" + expected.value().snapshotId);
+  ASSERT_TRUE(pins.ok());
+  EXPECT_TRUE(pins.value().empty());
+  EXPECT_FALSE(std::filesystem::exists(failed.store() / "Snapshots" /
+                                       expected.value().snapshotId));
+  const auto retry = bte::data::buildReleaseSnapshot(failed.buildRequest());
+  ASSERT_TRUE(retry.ok()) << retry.error().message;
+  EXPECT_EQ(retry.value().snapshotId, expected.value().snapshotId);
+  EXPECT_TRUE(
+      bte::data::removeReleaseSnapshot(failed.store(), retry.value().snapshotId)
+          .ok());
+}
+
 TEST(ReleaseSnapshotTest,
      buildAndSelect_preservesFixedPointBarsAndExactHalfOpenRowSpans) {
   ScopedSnapshotFixture fixture{"selection"};
@@ -172,6 +295,12 @@ TEST(ReleaseSnapshotTest,
   auto reader = bte::data::ReleaseSnapshotReader::open(
       fixture.store(), built.value().snapshotId);
   ASSERT_TRUE(reader.ok()) << reader.error().message;
+  const auto summary = reader.value()->summary();
+  EXPECT_EQ(summary.snapshotId, built.value().snapshotId);
+  EXPECT_EQ(summary.profile, "vendorExtendedHours");
+  EXPECT_EQ(summary.timeframe, "ohlcv-1h");
+  EXPECT_EQ(summary.symbols, (std::vector<std::string>{"SYN"}));
+  EXPECT_EQ(summary.barCount, 3U);
 
   const auto selected = reader.value()->select(bte::data::SnapshotSelectRequest{
       .symbols = {"SYN"},
@@ -921,11 +1050,16 @@ TEST(ReleaseSnapshotTest,
   ASSERT_TRUE(exact.ok()) << exact.error().message;
   EXPECT_EQ(exact.value().bars, selected.value().bars);
   EXPECT_EQ(exact.value().identity, selected.value().identity);
+  EXPECT_TRUE(reader.value()->validateExact(selected.value().identity).ok());
 
   const auto expectRejected = [&](bte::data::DataSelectionIdentity identity) {
     const auto rejected = reader.value()->readExact(identity);
     ASSERT_FALSE(rejected.ok());
     EXPECT_EQ(rejected.error().code,
+              bte::core::ErrorCode::dataSnapshotUnavailable);
+    const auto validation = reader.value()->validateExact(identity);
+    ASSERT_FALSE(validation.ok());
+    EXPECT_EQ(validation.error().code,
               bte::core::ErrorCode::dataSnapshotUnavailable);
   };
   auto mutate = selected.value().identity;
@@ -996,6 +1130,11 @@ TEST(ReleaseSnapshotTest,
   ASSERT_FALSE(emptySpan.ok());
   EXPECT_EQ(emptySpan.error().code,
             bte::core::ErrorCode::dataSnapshotUnavailable);
+  const auto invalidEmptySpan =
+      reader.value()->validateExact(emptySpanIdentity);
+  ASSERT_FALSE(invalidEmptySpan.ok());
+  EXPECT_EQ(invalidEmptySpan.error().code,
+            bte::core::ErrorCode::dataSnapshotUnavailable);
 
   bte::core::CancellationSource cancellation;
   cancellation.requestCancellation();
@@ -1003,6 +1142,10 @@ TEST(ReleaseSnapshotTest,
                                                    cancellation.token());
   ASSERT_FALSE(cancelled.ok());
   EXPECT_EQ(cancelled.error().code, bte::core::ErrorCode::cancelled);
+  const auto cancelledValidation = reader.value()->validateExact(
+      selected.value().identity, cancellation.token());
+  ASSERT_FALSE(cancelledValidation.ok());
+  EXPECT_EQ(cancelledValidation.error().code, bte::core::ErrorCode::cancelled);
 }
 
 TEST(ReleaseSnapshotTest,
@@ -1226,8 +1369,33 @@ TEST(ReleaseSnapshotTest,
 
   ScopedSnapshotFixture trimmed{"trimmed-row"};
   trimmed.writeSymbol(
-      "SYN", "SYN,2024-01-01 00:00:00+00:00,100.,102,99,101,1,ohlcv-1h   \n");
+      "SYN", "SYN,2024-01-01 00:00:00+00:00,100.0,102,99,101,1,ohlcv-1h   \n");
   EXPECT_TRUE(bte::data::buildReleaseSnapshot(trimmed.buildRequest()).ok());
+}
+
+TEST(ReleaseSnapshotTest, rejectsMalformedDecimalsWithoutPublishingSnapshot) {
+  const std::vector<std::string> values{"100.-1", "100.+1", "100.1-1",
+                                        "100.",   ".5",     "100..1"};
+  for (std::size_t index = 0; index < values.size(); ++index) {
+    ScopedSnapshotFixture fixture{"fraction-sign-" + std::to_string(index)};
+    fixture.writeSymbol("SYN", "SYN,2024-01-01 00:00:00+00:00," +
+                                   values[index] + ",102,99,101,1,ohlcv-1h\n");
+    const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+    ASSERT_FALSE(built.ok()) << values[index];
+    EXPECT_EQ(built.error().code, bte::core::ErrorCode::invalidArgument);
+    EXPECT_FALSE(std::filesystem::exists(fixture.store() / "Snapshots"));
+  }
+}
+
+TEST(ReleaseSnapshotTest,
+     rejectsUnsupportedTimestampWithoutPublishingSnapshot) {
+  ScopedSnapshotFixture fixture{"invalid-timestamp-no-publication"};
+  fixture.writeSymbol("SYN",
+                      "SYN,2024-01-01T00:00:00+08:00,1,2,1,1,1,ohlcv-1h\n");
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_FALSE(built.ok());
+  EXPECT_EQ(built.error().code, bte::core::ErrorCode::invalidArgument);
+  EXPECT_FALSE(std::filesystem::exists(fixture.store() / "Snapshots"));
 }
 
 TEST(ReleaseSnapshotTest,
@@ -1338,6 +1506,12 @@ TEST(ReleaseSnapshotTest,
   duplicateTimestamp.replace(headerBytes + 48, 8,
                              duplicateTimestamp.substr(headerBytes, 8));
   corruptions.push_back(duplicateTimestamp);
+  auto negativeOpen = originalBytes;
+  negativeOpen[headerBytes + 8] = static_cast<char>(0xff);
+  corruptions.push_back(negativeOpen);
+  auto negativeVolume = originalBytes;
+  negativeVolume[headerBytes + 40] = static_cast<char>(0xff);
+  corruptions.push_back(negativeVolume);
 
   for (std::size_t index = 0; index < corruptions.size(); ++index) {
     const auto snapshotId =
@@ -1349,6 +1523,23 @@ TEST(ReleaseSnapshotTest,
               bte::core::ErrorCode::dataSnapshotUnavailable)
         << index;
   }
+
+  auto oversizedCount = originalBytes;
+  constexpr std::size_t countOffset = 8 + 8 + 8 + 3;
+  oversizedCount.replace(countOffset, 8, "\x7f\xff\xff\xff\xff\xff\xff\xff", 8);
+  const auto oversizedId = bte::core::sha256(oversizedCount);
+  writeFile(fixture.store() / "Segments" / (oversizedId + ".btedata"),
+            oversizedCount);
+  auto oversizedManifest = manifest;
+  replaceFirst(oversizedManifest, built.value().segments.front(), oversizedId);
+  replaceFirst(oversizedManifest, "|2|", "|9223372036854775807|");
+  const auto oversizedSnapshot =
+      publishManifest(fixture.store(), oversizedManifest);
+  const auto oversizedOpen = bte::data::ReleaseSnapshotReader::open(
+      fixture.store(), oversizedSnapshot);
+  ASSERT_FALSE(oversizedOpen.ok());
+  EXPECT_EQ(oversizedOpen.error().code,
+            bte::core::ErrorCode::dataSnapshotUnavailable);
 
   const auto firstStart = manifest.find("segment=");
   const auto firstEnd = manifest.find('\n', firstStart);
@@ -1438,6 +1629,9 @@ TEST(SegmentRetentionTest,
       retention.value()->acquire("result-b", {built.value().segments[0]});
   ASSERT_TRUE(secondAcquire.ok()) << secondAcquire.error().message;
   EXPECT_EQ(secondAcquire.value(), 1);
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(fixture.store(),
+                                               built.value().snapshotId)
+                  .ok());
 
   const auto firstRelease = retention.value()->release("result-a");
   ASSERT_TRUE(firstRelease.ok()) << firstRelease.error().message;
@@ -1491,6 +1685,9 @@ TEST(SegmentRetentionTest,
   auto retention = bte::data::SegmentRetentionStore::open(fixture.store());
   ASSERT_TRUE(retention.ok()) << retention.error().message;
   ASSERT_TRUE(retention.value()->acquire("result-a", {segmentId}).ok());
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(fixture.store(),
+                                               built.value().snapshotId)
+                  .ok());
 
   ASSERT_TRUE(std::filesystem::remove(segmentPath));
   std::filesystem::create_directories(segmentPath);
@@ -1529,6 +1726,9 @@ TEST(SegmentRetentionTest,
       firstRetention.value()->acquire("result-a", built.value().segments).ok());
   ASSERT_TRUE(
       firstRetention.value()->acquire("result-b", built.value().segments).ok());
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(fixture.store(),
+                                               built.value().snapshotId)
+                  .ok());
 
   auto releaseFirst = std::async(std::launch::async, [&] {
     return firstRetention.value()->release("result-a");
@@ -1612,9 +1812,9 @@ TEST(SegmentRetentionTest,
 TEST(SegmentRetentionTest,
      injectedStorageFaultsReachOpenAcquireReleaseAndCommitBoundaries) {
   using bte::data::testing::RetentionFailurePoint;
-  const auto openFaultRoot = std::filesystem::temp_directory_path() /
-                             "bte-retention-injected-open-faults";
-  std::filesystem::remove_all(openFaultRoot);
+  bte::test_support::ScopedTemporaryDirectory openFaultDirectory{
+      "bte-retention-injected-open-faults"};
+  const auto openFaultRoot = openFaultDirectory.path();
   for (std::uint32_t occurrence = 0; occurrence < 4; ++occurrence) {
     bte::data::testing::failRetentionAfter(RetentionFailurePoint::sqlExecution,
                                            occurrence);
@@ -1627,8 +1827,6 @@ TEST(SegmentRetentionTest,
   EXPECT_FALSE(
       bte::data::SegmentRetentionStore::open(openFaultRoot / "database").ok());
   bte::data::testing::clearRetentionFailure();
-  std::filesystem::remove_all(openFaultRoot);
-
   ScopedSnapshotFixture fixture{"retention-injected-faults"};
   fixture.writeSymbol("SYN", threeHourlyRows);
   const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
@@ -1691,6 +1889,9 @@ TEST(SegmentRetentionTest,
   const auto commitId = std::string{"release-commit"};
   ASSERT_TRUE(commitRetention.value()
                   ->acquire(commitId, commitBuilt.value().segments)
+                  .ok());
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(commitFixture.store(),
+                                               commitBuilt.value().snapshotId)
                   .ok());
   bte::data::testing::failRetentionAfter(RetentionFailurePoint::sqlExecution,
                                          1);
