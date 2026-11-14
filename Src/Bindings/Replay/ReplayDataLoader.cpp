@@ -2,6 +2,9 @@
 
 #include "Bte/Core/Time.h"
 #include "Bte/Data/BarStream.h"
+#if defined(BTE_ENABLE_TEST_HOOKS)
+#include "ReplayDataLoaderTestHooks.h"
+#endif
 
 #include <QCoreApplication>
 #include <QDate>
@@ -13,6 +16,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string> // IWYU pragma: keep
 #include <system_error>
@@ -20,6 +24,16 @@
 
 namespace bte::bindings {
 namespace {
+
+#if defined(BTE_ENABLE_TEST_HOOKS)
+std::mutex replayCsvDataDirectoryOverrideMutex;
+std::optional<std::filesystem::path> replayCsvDataDirectoryOverride;
+
+std::optional<std::filesystem::path> replayCsvDataDirectoryOverrideForTests() {
+  const std::scoped_lock lock{replayCsvDataDirectoryOverrideMutex};
+  return replayCsvDataDirectoryOverride;
+}
+#endif
 
 std::optional<std::filesystem::path>
 findCsvDataDirFrom(std::filesystem::path cursor) {
@@ -43,6 +57,12 @@ findCsvDataDirFrom(std::filesystem::path cursor) {
 }
 
 std::filesystem::path findCsvDataDir() {
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  if (const auto override = replayCsvDataDirectoryOverrideForTests();
+      override.has_value()) {
+    return *override;
+  }
+#endif
   std::error_code errorCode;
   const auto currentDirectory = std::filesystem::current_path(errorCode);
   std::vector<std::filesystem::path> searchRoots;
@@ -118,15 +138,23 @@ aggregateDailyBars(const std::vector<bte::core::Bar> &bars) {
   return daily;
 }
 
-std::vector<bte::core::Bar> barsForSchema(std::vector<bte::core::Bar> &&bars,
-                                          const QString &schemaName) {
-  if (schemaName == "ohlcv-1d") {
-    return aggregateDailyBars(bars);
-  }
-  return std::move(bars);
+} // namespace
+
+#if defined(BTE_ENABLE_TEST_HOOKS)
+namespace testing {
+
+void setReplayCsvDataDirectoryForTests(std::filesystem::path directory) {
+  const std::scoped_lock lock{replayCsvDataDirectoryOverrideMutex};
+  replayCsvDataDirectoryOverride = std::move(directory);
 }
 
-} // namespace
+void clearReplayCsvDataDirectoryForTests() noexcept {
+  const std::scoped_lock lock{replayCsvDataDirectoryOverrideMutex};
+  replayCsvDataDirectoryOverride.reset();
+}
+
+} // namespace testing
+#endif
 
 core::Result<std::vector<core::Bar>>
 // Symbol and schema remain separate because they map directly to StreamRequest.
@@ -145,15 +173,43 @@ loadBacktestBars(const QString &symbol, const QString &schemaName,
       return core::makeError(core::ErrorCode::cancelled,
                              "backtest data loading was cancelled");
     }
+    if (schemaName != "ohlcv-1h" && schemaName != "ohlcv-1d") {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "requested replay timeframe is unsupported: " +
+                                 schemaName.toStdString());
+    }
+    const auto csvDirectory = findCsvDataDir();
+    const auto source = bte::data::CsvBarStream::inspectSource(
+        csvDirectory, symbol.toStdString());
+    if (!source.ok()) {
+      return source.error();
+    }
+    const auto sourceTimeframe =
+        QString::fromStdString(source.value().timeframe);
+    if (sourceTimeframe.isEmpty()) {
+      return core::makeError(
+          core::ErrorCode::schemaMismatch,
+          "CSV source requires a timeframe declaration or schemaName column");
+    }
+    if (sourceTimeframe != "ohlcv-1h" && sourceTimeframe != "ohlcv-1d") {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "CSV source timeframe is unsupported: " +
+                                 sourceTimeframe.toStdString());
+    }
+    if (schemaName == "ohlcv-1h" && sourceTimeframe != "ohlcv-1h") {
+      return core::makeError(
+          core::ErrorCode::schemaMismatch,
+          "Daily CSV source cannot be loaded as hourly data");
+    }
     const bte::data::StreamRequest request{
         .symbol = symbol.toStdString(),
-        .schemaName = "ohlcv-1h",
+        .schemaName = sourceTimeframe.toStdString(),
         .range =
             bte::core::DateRange{
                 .start = timestampFromDate(start),
                 .end = timestampFromDate(exclusiveEnd),
             },
-        .csvDir = findCsvDataDir(),
+        .csvDir = csvDirectory,
     };
 
     auto stream = bte::data::CsvBarStream::open(request, cancellation);
@@ -169,11 +225,32 @@ loadBacktestBars(const QString &symbol, const QString &schemaName,
       }
       bars.push_back(*bar);
     }
-    return barsForSchema(std::move(bars), schemaName);
+    if (schemaName == "ohlcv-1d" && sourceTimeframe == "ohlcv-1h") {
+      return aggregateDailyBars(bars);
+    }
+    return bars;
   } catch (...) {
     return core::makeError(core::ErrorCode::internal,
                            "backtest data loading failed");
   }
+}
+
+core::Result<std::vector<QString>> loadBacktestSymbols() {
+  const auto csvDirectory = findCsvDataDir();
+  const auto sources = bte::data::CsvBarStream::availableSources(csvDirectory);
+  if (!sources.ok()) {
+    return sources.error();
+  }
+  std::vector<QString> result;
+  result.reserve(sources.value().size());
+  for (const auto &source : sources.value()) {
+    if (source.source.timeframe != "ohlcv-1h" &&
+        source.source.timeframe != "ohlcv-1d") {
+      continue;
+    }
+    result.push_back(QString::fromStdString(source.symbol));
+  }
+  return result;
 }
 
 std::vector<bte::core::Bar> loadReplayBars(const QString &symbol,

@@ -1,44 +1,7 @@
 #include "Bte/Bindings/ReplaySessionVm.h"
 
-#include "Bte/Data/BarStream.h"
-#include "Bte/Engine/Replay.h"
-
 #include <algorithm>
-#include <cstdint>
-#include <memory>
-#include <optional>
 #include <utility>
-
-namespace {
-
-class ReplayVectorBarStream final : public bte::data::BarStream {
-public:
-  explicit ReplayVectorBarStream(std::vector<bte::core::Bar> bars)
-      : bars_(std::move(bars)) {}
-
-  std::optional<bte::core::Bar> next() override {
-    if (consumed_ >= static_cast<std::int64_t>(bars_.size())) {
-      return std::nullopt;
-    }
-    return bars_[static_cast<std::size_t>(consumed_++)];
-  }
-
-  [[nodiscard]] std::int64_t totalBars() const noexcept override {
-    return static_cast<std::int64_t>(bars_.size());
-  }
-
-  [[nodiscard]] std::int64_t consumed() const noexcept override {
-    return consumed_;
-  }
-
-  void reset() noexcept override { consumed_ = 0; }
-
-private:
-  std::vector<bte::core::Bar> bars_;
-  std::int64_t consumed_ = 0;
-};
-
-} // namespace
 
 namespace bte::bindings {
 
@@ -56,36 +19,31 @@ double ReplaySessionVm::initialCapital() const noexcept {
 
 void ReplaySessionVm::reset(std::vector<bte::core::Bar> bars) {
   bars_ = std::move(bars);
+  rewind();
+}
+
+void ReplaySessionVm::rewind() noexcept {
   visibleBars_.clear();
   currentIndex_ = 0;
-  replay_ = std::make_unique<bte::engine::Replay>(
-      std::make_unique<ReplayVectorBarStream>(bars_));
 }
 
 bool ReplaySessionVm::stepForward() {
-  if (replay_ == nullptr) {
+  if (currentIndex_ >= bars_.size()) {
     return false;
   }
 
-  auto progress = replay_->step();
-  if (!progress.has_value()) {
-    currentIndex_ = bars_.size();
-    return false;
-  }
-
-  visibleBars_.push_back(progress->bar);
-  currentIndex_ = static_cast<std::size_t>(progress->barIndex);
+  visibleBars_.push_back(bars_[currentIndex_]);
+  ++currentIndex_;
   return true;
 }
 
 bool ReplaySessionVm::stepBack() {
-  if (visibleBars_.empty()) {
+  if (currentIndex_ == 0U) {
     return false;
   }
 
-  visibleBars_.pop_back();
-  currentIndex_ = visibleBars_.size();
-  rewindReplayToCurrentIndex();
+  --currentIndex_;
+  visibleBars_.resize(currentIndex_);
   return true;
 }
 
@@ -132,13 +90,6 @@ ReplaySessionVm::makePortfolioSnapshot() const noexcept {
       .lastPrice = lastPrice,
       .hasLastPrice = hasLastPrice,
   };
-}
-
-void ReplaySessionVm::rewindReplayToCurrentIndex() {
-  replay_->reset();
-  for (std::size_t index = 0; index < currentIndex_; ++index) {
-    (void)replay_->step();
-  }
 }
 
 } // namespace bte::bindings

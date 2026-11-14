@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <QTemporaryDir>
+
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -15,12 +17,8 @@ namespace {
 class ReplayFixture : public testing::Test {
 protected:
   void SetUp() override {
-    root_ =
-        std::filesystem::temp_directory_path() /
-        ("bte-issue10-" +
-         std::string{
-             testing::UnitTest::GetInstance()->current_test_info()->name()});
-    std::filesystem::remove_all(root_);
+    ASSERT_TRUE(temporary_.isValid());
+    root_ = temporary_.path().toStdString();
     const auto built = bte::data::buildReleaseSnapshot({
         .sourceDirectory = std::filesystem::path{BTE_TEST_SOURCE_DIR} /
                            "Tests/Fixtures/Replay",
@@ -66,8 +64,6 @@ protected:
     ASSERT_TRUE(finalized.ok()) << finalized.error().message;
     resultId_ = finalized.value().resultId;
   }
-
-  void TearDown() override { std::filesystem::remove_all(root_); }
 
   static bte::core::Timestamp timestamp(const std::string &text) {
     return bte::core::time::parseIso8601(text).value();
@@ -304,6 +300,7 @@ protected:
     };
   }
 
+  QTemporaryDir temporary_;
   std::filesystem::path root_;
   std::string snapshotId_;
   std::string resultId_;

@@ -3,12 +3,7 @@
 #include "Bte/Core/Bar.h"
 
 #include <cstddef>
-#include <memory>
 #include <vector>
-
-namespace bte::engine {
-class Replay;
-} // namespace bte::engine
 
 namespace bte::bindings {
 
@@ -37,6 +32,7 @@ public:
   [[nodiscard]] double initialCapital() const noexcept;
 
   void reset(std::vector<bte::core::Bar> bars);
+  void rewind() noexcept;
   [[nodiscard]] bool stepForward();
   [[nodiscard]] bool stepBack();
 
@@ -48,11 +44,9 @@ public:
 
 private:
   [[nodiscard]] ReplayPortfolioSnapshot makePortfolioSnapshot() const noexcept;
-  void rewindReplayToCurrentIndex();
 
   std::vector<bte::core::Bar> bars_;
   std::vector<bte::core::Bar> visibleBars_;
-  std::unique_ptr<bte::engine::Replay> replay_;
   std::size_t currentIndex_ = 0;
   double initialCapital_ = 100'000.0;
 };

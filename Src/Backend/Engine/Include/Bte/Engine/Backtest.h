@@ -3,6 +3,7 @@
 #include "Bte/Core/Bar.h"
 #include "Bte/Core/Cancellation.h"
 #include "Bte/Core/Result.h"
+#include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Results/ResultStore.h"
 #include "Bte/Strategy/SelectableStrategy.h"
 #include "Bte/Strategy/Strategy.h"
@@ -50,6 +51,9 @@ struct BacktestRequest {
   /// When supplied, a different last actual bar produces an Incomplete
   /// StaleFinalMark diagnostic instead of eligible final metrics.
   std::optional<core::Timestamp> requiredFinalMarkTimestamp = std::nullopt;
+  /// Exact snapshot values corresponding to `bars` when executing recorded
+  /// immutable data; empty for the floating-point developer path.
+  std::vector<data::SnapshotBar> authoritativeBars{};
 };
 
 struct BacktestFill {

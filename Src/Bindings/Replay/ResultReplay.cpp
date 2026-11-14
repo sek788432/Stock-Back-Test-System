@@ -215,6 +215,7 @@ makeHourlyFrames(const results::OpenedResult &result,
 struct DailyBarSets final {
   std::span<const data::SnapshotBar> selected;
   std::span<const data::SnapshotBar> fullSource;
+  bool sourceCoverageKnown = false;
 };
 
 core::Result<std::vector<ResultReplayFrame>>
@@ -260,10 +261,13 @@ makeDailyFrames(const results::OpenedResult &result,
     const auto sourceEnd =
         std::ranges::lower_bound(sourceBegin, fullSourceBars.end(), bucketEnd,
                                  {}, &data::SnapshotBar::timestamp);
-    const auto completeSourceDay = std::ranges::equal(
-        std::ranges::subrange{bars.begin() + static_cast<std::ptrdiff_t>(begin),
-                              bars.begin() + static_cast<std::ptrdiff_t>(end)},
-        std::ranges::subrange{sourceBegin, sourceEnd});
+    const auto completeSourceDay =
+        barSets.sourceCoverageKnown &&
+        std::ranges::equal(
+            std::ranges::subrange{
+                bars.begin() + static_cast<std::ptrdiff_t>(begin),
+                bars.begin() + static_cast<std::ptrdiff_t>(end)},
+            std::ranges::subrange{sourceBegin, sourceEnd});
     const auto rangeCutsUtcDay = result.descriptor.range.start > day ||
                                  result.descriptor.range.end < bucketEnd;
     const auto portfolio = records.portfolioAt(bars[end - 1].timestamp);
@@ -635,29 +639,29 @@ ResultReplay::open(const std::filesystem::path &resultStore,
   }
   auto bars = std::move(resultAndData.selection.bars);
   std::vector<data::SnapshotBar> fullDailySourceBars;
+  auto dailyCoverageKnown = false;
   if (timeframe == ResultReplayTimeframe::dailyUtc && !bars.empty()) {
     using namespace std::chrono;
     const auto firstDay = floor<days>(bars.front().timestamp);
     const auto afterLastDay = floor<days>(bars.back().timestamp) + days{1};
     auto reader = data::ReleaseSnapshotReader::open(
         dataStore, result.descriptor.dataSelection.snapshotId, cancellation);
-    if (!reader.ok()) {
+    if (reader.ok()) {
+      auto fullSource = reader.value()->select(
+          {.symbols = {result.descriptor.universe.front()},
+           .range = {.start = core::Timestamp{firstDay},
+                     .end = core::Timestamp{afterLastDay}},
+           .timeframe = result.descriptor.dataSelection.timeframe},
+          cancellation);
+      if (!fullSource.ok()) {
+        return fullSource.error();
+      }
+      fullDailySourceBars = std::move(fullSource).value().bars;
+      dailyCoverageKnown = true;
+    } else if (reader.error().code !=
+               core::ErrorCode::dataSnapshotUnavailable) {
       return reader.error();
     }
-    auto fullSource = reader.value()->select(
-        {.symbols = {result.descriptor.universe.front()},
-         .range = {.start = core::Timestamp{firstDay},
-                   .end = core::Timestamp{afterLastDay}},
-         .timeframe = result.descriptor.dataSelection.timeframe},
-        cancellation);
-    // The exact saved rows above remain authoritative. This wider read only
-    // supplies complete UTC-day source coverage for Daily aggregation.
-    // GCOVR_EXCL_START
-    if (!fullSource.ok()) {
-      return fullSource.error();
-    }
-    // GCOVR_EXCL_STOP
-    fullDailySourceBars = std::move(fullSource).value().bars;
   }
   if (result.status != results::RunStatus::completed) {
     const auto checkpoint = std::ranges::find_if(
@@ -681,9 +685,11 @@ ResultReplay::open(const std::filesystem::path &resultStore,
     frames = makeHourlyFrames(result, bars, cancellation);
     break;
   case ResultReplayTimeframe::dailyUtc:
-    frames = makeDailyFrames(
-        result, {.selected = bars, .fullSource = fullDailySourceBars},
-        cancellation);
+    frames = makeDailyFrames(result,
+                             {.selected = bars,
+                              .fullSource = fullDailySourceBars,
+                              .sourceCoverageKnown = dailyCoverageKnown},
+                             cancellation);
     break;
   }
   if (!frames.ok()) {

@@ -1,3 +1,4 @@
+#include "../Support/ScopedTemporaryDirectory.h"
 #include "RuntimeProfile.h"
 #include "RuntimeProfileTestHooks.h"
 #include "StrategyProtocol.h"
@@ -53,28 +54,12 @@ public:
 
 class TemporaryDirectory {
 public:
-  TemporaryDirectory() {
-    static std::atomic_uint64_t nextId{0};
-    const auto unique = nextId.fetch_add(1, std::memory_order_relaxed);
-    const auto stamp =
-        std::chrono::steady_clock::now().time_since_epoch().count();
-    path_ = std::filesystem::temp_directory_path() /
-            ("bte-python-profile-" + std::to_string(stamp) + "-" +
-             std::to_string(unique));
-    std::filesystem::create_directories(path_);
-  }
-
-  ~TemporaryDirectory() {
-    std::error_code ignored;
-    std::filesystem::remove_all(path_, ignored);
-  }
-
   [[nodiscard]] const std::filesystem::path &path() const noexcept {
-    return path_;
+    return directory_.path();
   }
 
 private:
-  std::filesystem::path path_;
+  bte::test_support::ScopedTemporaryDirectory directory_{"bte-python-profile"};
 };
 
 void writeText(const std::filesystem::path &path, const std::string &text) {

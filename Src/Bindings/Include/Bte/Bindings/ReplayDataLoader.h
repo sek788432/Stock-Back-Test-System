@@ -15,6 +15,8 @@ namespace bte::bindings {
 loadBacktestBars(const QString &symbol, const QString &schemaName, QDate start,
                  QDate end, const core::CancellationToken &cancellation = {});
 
+[[nodiscard]] core::Result<std::vector<QString>> loadBacktestSymbols();
+
 std::vector<bte::core::Bar> loadReplayBars(const QString &symbol,
                                            const QString &schemaName,
                                            QDate start, QDate end);

@@ -1,3 +1,4 @@
+#include "../Support/ScopedTemporaryDirectory.h"
 #include "ManagedWorkerProcess.h"
 #include "ManagedWorkerProcessTestHooks.h"
 
@@ -167,25 +168,13 @@ private:
 
 class TemporaryDirectory final {
 public:
-  TemporaryDirectory() {
-    const auto stamp =
-        std::chrono::steady_clock::now().time_since_epoch().count();
-    path_ = std::filesystem::temp_directory_path() /
-            ("bte-managed-worker-test-" + std::to_string(stamp));
-    std::filesystem::create_directories(path_);
-  }
-
-  ~TemporaryDirectory() {
-    std::error_code ignored;
-    std::filesystem::remove_all(path_, ignored);
-  }
-
   [[nodiscard]] const std::filesystem::path &path() const noexcept {
-    return path_;
+    return directory_.path();
   }
 
 private:
-  std::filesystem::path path_;
+  bte::test_support::ScopedTemporaryDirectory directory_{
+      "bte-managed-worker-test"};
 };
 #endif
 
