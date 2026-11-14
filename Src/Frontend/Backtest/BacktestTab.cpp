@@ -78,6 +78,32 @@ snapshotSummaryFailureResult() noexcept {
   return error;
 }
 
+core::Result<bindings::BacktestDataSnapshotSummary>
+loadSnapshotSummaryWithoutExceptions(
+    const bindings::PersistedBacktestStorage &storage) noexcept {
+  try {
+    return bindings::loadBacktestDataSnapshotSummary(storage.dataStore,
+                                                     storage.snapshotId);
+  } catch (const std::exception &error) {
+    try {
+      return core::Result<bindings::BacktestDataSnapshotSummary>{
+          core::makeError(core::ErrorCode::internal,
+                          "Unable to load Backtest snapshot summary: " +
+                              std::string{error.what()})};
+    } catch (...) {
+      return snapshotSummaryFailureResult();
+    }
+  } catch (...) {
+    try {
+      return core::Result<bindings::BacktestDataSnapshotSummary>{
+          core::makeError(core::ErrorCode::internal,
+                          "Unable to load Backtest snapshot summary")};
+    } catch (...) {
+      return snapshotSummaryFailureResult();
+    }
+  }
+}
+
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): distinct Qt fields
 QLabel *makeLabel(const QString &text, const QString &objectName,
                   QWidget *parent) {
@@ -1322,29 +1348,8 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
                 .arg(summary.symbols.size())
                 .arg(static_cast<qulonglong>(summary.barCount)));
       });
-  sourceWatcher->setFuture(QtConcurrent::run([storage]() noexcept {
-    try {
-      return bindings::loadBacktestDataSnapshotSummary(storage.dataStore,
-                                                       storage.snapshotId);
-    } catch (const std::exception &error) {
-      try {
-        return core::Result<bindings::BacktestDataSnapshotSummary>{
-            core::makeError(core::ErrorCode::internal,
-                            "Unable to load Backtest snapshot summary: " +
-                                std::string{error.what()})};
-      } catch (...) {
-        return snapshotSummaryFailureResult();
-      }
-    } catch (...) {
-      try {
-        return core::Result<bindings::BacktestDataSnapshotSummary>{
-            core::makeError(core::ErrorCode::internal,
-                            "Unable to load Backtest snapshot summary")};
-      } catch (...) {
-        return snapshotSummaryFailureResult();
-      }
-    }
-  }));
+  sourceWatcher->setFuture(
+      QtConcurrent::run(loadSnapshotSummaryWithoutExceptions, storage));
   return tab;
 }
 
