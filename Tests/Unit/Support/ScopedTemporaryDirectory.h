@@ -22,10 +22,10 @@ public:
     for (auto attempt = 0; attempt < 32; ++attempt) {
       const auto stamp =
           std::chrono::steady_clock::now().time_since_epoch().count();
-      path_ = base / (std::string{prefix} + "-" + std::to_string(stamp) +
-                      "-" + std::to_string(random()) + "-" +
-                      std::to_string(
-                          nextId.fetch_add(1, std::memory_order_relaxed)));
+      path_ = base /
+              (std::string{prefix} + "-" + std::to_string(stamp) + "-" +
+               std::to_string(random()) + "-" +
+               std::to_string(nextId.fetch_add(1, std::memory_order_relaxed)));
       std::error_code error;
       if (std::filesystem::create_directory(path_, error)) {
         return;
@@ -44,8 +44,8 @@ public:
   }
 
   ScopedTemporaryDirectory(const ScopedTemporaryDirectory &) = delete;
-  ScopedTemporaryDirectory &operator=(const ScopedTemporaryDirectory &) =
-      delete;
+  ScopedTemporaryDirectory &
+  operator=(const ScopedTemporaryDirectory &) = delete;
   ScopedTemporaryDirectory(ScopedTemporaryDirectory &&) = delete;
   ScopedTemporaryDirectory &operator=(ScopedTemporaryDirectory &&) = delete;
 

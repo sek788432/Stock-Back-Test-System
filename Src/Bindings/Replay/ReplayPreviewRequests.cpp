@@ -79,9 +79,8 @@ ReplayPreviewRequests::~ReplayPreviewRequests() {
   }
 }
 
-std::uint64_t ReplayPreviewRequests::request(QString symbol,
-                                             QString schemaName, QDate start,
-                                             QDate end,
+std::uint64_t ReplayPreviewRequests::request(QString symbol, QString schemaName,
+                                             QDate start, QDate end,
                                              PreviewCallback callback) {
 #if defined(BTE_ENABLE_TEST_HOOKS)
   ++previewRequestCount;
@@ -92,10 +91,10 @@ std::uint64_t ReplayPreviewRequests::request(QString symbol,
   const auto token = impl_->cancellation.token();
   const auto generation = ++impl_->generation;
   auto *const owner = this;
-  impl_->futures.push_back(QtConcurrent::run(
-      [owner, generation, token, symbol = std::move(symbol),
-       schemaName = std::move(schemaName), start, end,
-       callback = std::move(callback)]() mutable {
+  impl_->futures.push_back(
+      QtConcurrent::run([owner, generation, token, symbol = std::move(symbol),
+                         schemaName = std::move(schemaName), start, end,
+                         callback = std::move(callback)]() mutable {
 #if defined(BTE_ENABLE_TEST_HOOKS)
         if (blockNextPreview.exchange(false)) {
           previewWorkerStarted.store(true);
@@ -108,19 +107,20 @@ std::uint64_t ReplayPreviewRequests::request(QString symbol,
           try {
             return loadBacktestBars(symbol, schemaName, start, end, token);
           } catch (...) {
-            return core::makeError(core::ErrorCode::internal,
-                                   "Replay preview request failed unexpectedly");
+            return core::makeError(
+                core::ErrorCode::internal,
+                "Replay preview request failed unexpectedly");
           }
         };
         auto result = std::make_shared<PreviewResult>(load());
-        QTimer::singleShot(
-            0, owner,
-            [owner, generation, callback = std::move(callback),
-             result]() mutable {
-              if (generation == owner->impl_->generation.load()) {
-                callback(std::move(*result));
-              }
-            });
+        QTimer::singleShot(0, owner,
+                           [owner, generation, callback = std::move(callback),
+                            result]() mutable {
+                             if (generation ==
+                                 owner->impl_->generation.load()) {
+                               callback(std::move(*result));
+                             }
+                           });
       }));
   return generation;
 }

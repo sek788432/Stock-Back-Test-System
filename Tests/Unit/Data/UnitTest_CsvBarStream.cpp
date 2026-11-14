@@ -1,8 +1,8 @@
 #include "Bte/Data/BarStream.h"
 
+#include "../Support/ScopedTemporaryDirectory.h"
 #include "Bte/Core/Cancellation.h"
 #include "Bte/Core/Digest.h"
-#include "../Support/ScopedTemporaryDirectory.h"
 
 #include <gtest/gtest.h>
 
@@ -400,8 +400,8 @@ TEST(CsvBarStreamTest, CsvBarStream_rejectsUnsafeSourceSymbol) {
              "../outside,2024-01-01 00:00:00+00:00,100,105,99,104,1000\n";
   outside.close();
 
-  const auto source = bte::data::CsvBarStream::inspectSource(
-      csvDirectory, "../outside");
+  const auto source =
+      bte::data::CsvBarStream::inspectSource(csvDirectory, "../outside");
 
   ASSERT_FALSE(source.ok());
   EXPECT_EQ(source.error().code, bte::core::ErrorCode::invalidArgument);

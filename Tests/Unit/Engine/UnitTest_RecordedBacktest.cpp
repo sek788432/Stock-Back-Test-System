@@ -55,9 +55,7 @@ protected:
     selection_ = std::move(selected).value().identity;
   }
 
-  void TearDown() override {
-    bte::results::testing::clearFailure();
-  }
+  void TearDown() override { bte::results::testing::clearFailure(); }
 
   static bte::core::Timestamp timestamp(const std::string &text) {
     return bte::core::time::parseIso8601(text).value();

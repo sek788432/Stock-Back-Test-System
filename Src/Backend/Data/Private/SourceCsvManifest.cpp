@@ -50,10 +50,9 @@ bool validHash(const std::string &hash) {
 }
 
 bool validSymbol(const std::string_view symbol) {
-  if (symbol.empty() ||
-      !((symbol.front() >= 'A' && symbol.front() <= 'Z') ||
-        (symbol.front() >= 'a' && symbol.front() <= 'z') ||
-        (symbol.front() >= '0' && symbol.front() <= '9'))) {
+  if (symbol.empty() || !((symbol.front() >= 'A' && symbol.front() <= 'Z') ||
+                          (symbol.front() >= 'a' && symbol.front() <= 'z') ||
+                          (symbol.front() >= '0' && symbol.front() <= '9'))) {
     return false;
   }
   return std::ranges::all_of(symbol, [](const char character) {
@@ -83,7 +82,8 @@ readSourceManifest(const std::filesystem::path &sourceDirectory) {
 
   std::ifstream input{manifestPath, std::ios::binary};
   std::string line;
-  if (!input || !std::getline(input, line) || trim(line) != sourceManifestMagic) {
+  if (!input || !std::getline(input, line) ||
+      trim(line) != sourceManifestMagic) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Source manifest header is invalid: " +
                                manifestPath.string());
@@ -102,12 +102,14 @@ readSourceManifest(const std::filesystem::path &sourceDirectory) {
         std::string_view{entry}.substr(std::string_view{"file="}.size()), '|');
     if (fields.size() != 3 || fields[0].size() <= 4 ||
         !fields[0].ends_with(".csv") ||
-        !std::ranges::all_of(fields[0], [](const char character) {
-          return (character >= 'a' && character <= 'z') ||
-                 (character >= 'A' && character <= 'Z') ||
-                 (character >= '0' && character <= '9') || character == '.' ||
-                 character == '_' || character == '-';
-        }) ||
+        !std::ranges::all_of(fields[0],
+                             [](const char character) {
+                               return (character >= 'a' && character <= 'z') ||
+                                      (character >= 'A' && character <= 'Z') ||
+                                      (character >= '0' && character <= '9') ||
+                                      character == '.' || character == '_' ||
+                                      character == '-';
+                             }) ||
         std::ranges::find(supportedTimeframes, fields[1]) ==
             supportedTimeframes.end() ||
         !validHash(fields[2])) {
