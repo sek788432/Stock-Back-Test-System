@@ -71,6 +71,13 @@ namespace {
 
 constexpr auto yearSelectorMinimumWidth = 96;
 
+core::Result<bindings::BacktestDataSnapshotSummary>
+snapshotSummaryFailureResult() noexcept {
+  auto error = core::Error{};
+  error.code = core::ErrorCode::internal;
+  return error;
+}
+
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): distinct Qt fields
 QLabel *makeLabel(const QString &text, const QString &objectName,
                   QWidget *parent) {
@@ -1326,8 +1333,7 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
                             "Unable to load Backtest snapshot summary: " +
                                 std::string{error.what()})};
       } catch (...) {
-        return core::Result<bindings::BacktestDataSnapshotSummary>{
-            core::Error{.code = core::ErrorCode::internal}};
+        return snapshotSummaryFailureResult();
       }
     } catch (...) {
       try {
@@ -1335,8 +1341,7 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
             core::makeError(core::ErrorCode::internal,
                             "Unable to load Backtest snapshot summary")};
       } catch (...) {
-        return core::Result<bindings::BacktestDataSnapshotSummary>{
-            core::Error{.code = core::ErrorCode::internal}};
+        return snapshotSummaryFailureResult();
       }
     }
   }));
