@@ -50,9 +50,11 @@ bool validHash(const std::string &hash) {
 }
 
 bool validSymbol(const std::string_view symbol) {
-  if (symbol.empty() || !((symbol.front() >= 'A' && symbol.front() <= 'Z') ||
-                          (symbol.front() >= 'a' && symbol.front() <= 'z') ||
-                          (symbol.front() >= '0' && symbol.front() <= '9'))) {
+  const auto first = symbol.empty() ? '\0' : symbol.front();
+  const auto startsWithAllowedCharacter = (first >= 'A' && first <= 'Z') ||
+                                          (first >= 'a' && first <= 'z') ||
+                                          (first >= '0' && first <= '9');
+  if (symbol.empty() || !startsWithAllowedCharacter) {
     return false;
   }
   return std::ranges::all_of(symbol, [](const char character) {

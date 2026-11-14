@@ -749,6 +749,328 @@ bool validHash(const std::string &hash) {
          });
 }
 
+struct EncodedSegment final {
+  SegmentMetadata metadata;
+  std::vector<std::byte> bytes;
+};
+
+struct EncodedSnapshot final {
+  std::vector<EncodedSegment> segments;
+  std::size_t barCount = 0;
+};
+
+core::Result<EncodedSnapshot>
+encodeSnapshotSegments(const SnapshotBuildRequest &request,
+                       const std::vector<std::string> &symbols,
+                       const detail::SourceManifest &sourceManifest,
+                       const core::CancellationToken &cancellation) {
+  auto sourceFiles =
+      resolveSourceCsvFiles(request.sourceDirectory, symbols, sourceManifest);
+  if (!sourceFiles.ok()) {
+    return sourceFiles.error();
+  }
+
+  EncodedSnapshot snapshot;
+  for (const auto &[symbol, sourcePath] : sourceFiles.value()) {
+    auto bars =
+        readSourceBars(sourcePath, symbol, sourceManifest, cancellation);
+    if (!bars.ok()) {
+      return bars.error();
+    }
+    snapshot.barCount += bars.value().size();
+    for (std::size_t offset = 0; offset < bars.value().size();
+         offset += request.rowsPerSegment) {
+      const auto count =
+          std::min(request.rowsPerSegment, bars.value().size() - offset);
+      const auto window =
+          std::span<const SnapshotBar>{bars.value()}.subspan(offset, count);
+      auto bytes = encodeSegment(symbol, window);
+      const auto segmentId = core::sha256(bytes);
+      snapshot.segments.push_back(EncodedSegment{
+          .metadata = {.ordinal = snapshot.segments.size(),
+                       .symbol = symbol,
+                       .id = segmentId,
+                       .rowCount = count,
+                       .firstTimestamp = window.front().timestamp,
+                       .lastTimestamp = window.back().timestamp},
+          .bytes = std::move(bytes),
+      });
+    }
+  }
+  return snapshot;
+}
+
+std::vector<SegmentMetadata>
+snapshotSegmentMetadata(const std::vector<EncodedSegment> &segments) {
+  std::vector<SegmentMetadata> metadata;
+  metadata.reserve(segments.size());
+  for (const auto &segment : segments) {
+    metadata.push_back(segment.metadata);
+  }
+  return metadata;
+}
+
+core::Result<void>
+writeSnapshotSegments(const SnapshotBuildRequest &request,
+                      const std::vector<EncodedSegment> &segments) {
+  const auto segmentDirectory = request.storeDirectory / "Segments";
+  const auto snapshotDirectory = request.storeDirectory / "Snapshots";
+  std::filesystem::create_directories(segmentDirectory);
+  std::filesystem::create_directories(snapshotDirectory);
+  for (const auto &segment : segments) {
+    const auto path = segmentDirectory / (segment.metadata.id + ".btedata");
+    if (std::filesystem::exists(path)) {
+      auto existing = readBytes(path);
+      if (!existing.ok() ||
+          core::sha256(existing.value()) != segment.metadata.id) {
+        return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                               "Existing Data Segment is corrupt");
+      }
+      continue;
+    }
+    auto written = writeBytes(path, segment.bytes);
+    if (!written.ok()) {
+      return written.error();
+    }
+  }
+  return {};
+}
+
+core::Result<std::unique_ptr<SegmentRetentionStore>>
+pinSnapshotSegments(const std::filesystem::path &storeDirectory,
+                    const std::string &snapshotId,
+                    const std::vector<EncodedSegment> &segments) {
+  auto retention = std::unique_ptr<SegmentRetentionStore>{};
+  if (segments.empty()) {
+    return retention;
+  }
+  std::vector<std::string> segmentIds;
+  segmentIds.reserve(segments.size());
+  for (const auto &segment : segments) {
+    segmentIds.push_back(segment.metadata.id);
+  }
+  std::ranges::sort(segmentIds);
+  segmentIds.erase(std::ranges::unique(segmentIds).begin(), segmentIds.end());
+  auto opened = SegmentRetentionStore::open(storeDirectory);
+  if (!opened.ok()) {
+    return opened.error();
+  }
+  retention = std::move(opened).value();
+  const auto pinned = retention->acquire("snapshot-" + snapshotId, segmentIds);
+  if (!pinned.ok()) {
+    return pinned.error();
+  }
+  return std::move(retention);
+}
+
+core::Result<void>
+releaseUnpublishedSnapshotPin(SegmentRetentionStore *retention,
+                              const std::filesystem::path &finalDirectory,
+                              const std::string &snapshotId) {
+  if (retention == nullptr) {
+    return {};
+  }
+  std::error_code error;
+  const auto published = std::filesystem::exists(finalDirectory, error);
+  if (error) {
+    return core::makeError(core::ErrorCode::permissionDenied,
+                           "Unable to inspect snapshot publication: " +
+                               error.message());
+  }
+  if (published) {
+    return {};
+  }
+  return retention->abandonUnpublishedSnapshot(snapshotId);
+}
+
+core::Result<void>
+publishSnapshotManifest(const std::filesystem::path &snapshotDirectory,
+                        const std::filesystem::path &finalDirectory,
+                        const std::string &snapshotId,
+                        const std::string &manifest) {
+  if (std::filesystem::exists(finalDirectory)) {
+    return {};
+  }
+  const auto stagingDirectory =
+      snapshotDirectory / ("." + snapshotId + ".staging");
+  std::filesystem::remove_all(stagingDirectory);
+  std::filesystem::create_directories(stagingDirectory);
+  std::ofstream output{stagingDirectory / "Manifest.btesnapshot",
+                       std::ios::binary | std::ios::trunc};
+  output << manifest;
+  output.close();
+  if (consumeFailure(testing::SnapshotFailurePoint::manifestWrite) || !output) {
+    std::filesystem::remove_all(stagingDirectory);
+    return core::makeError(core::ErrorCode::permissionDenied,
+                           "Unable to write snapshot manifest");
+  }
+  std::filesystem::rename(stagingDirectory, finalDirectory);
+  return {};
+}
+
+core::Result<void>
+resolveUnpublishedSnapshotFailure(SegmentRetentionStore *retention,
+                                  const std::filesystem::path &finalDirectory,
+                                  const std::string &snapshotId,
+                                  core::Error failure) {
+  auto released =
+      releaseUnpublishedSnapshotPin(retention, finalDirectory, snapshotId);
+  if (!released.ok()) {
+    return released.error();
+  }
+  return failure;
+}
+
+core::Result<void>
+publishSnapshot(const SnapshotBuildRequest &request,
+                const std::string &snapshotId, const std::string &manifest,
+                const std::vector<EncodedSegment> &segments) {
+  auto publication = lockSnapshotPublication(request.storeDirectory);
+  if (!publication.ok()) {
+    return publication.error();
+  }
+  const auto snapshotDirectory = request.storeDirectory / "Snapshots";
+  const auto finalDirectory = snapshotDirectory / snapshotId;
+  auto retentionStore = std::unique_ptr<SegmentRetentionStore>{};
+  try {
+    auto written = writeSnapshotSegments(request, segments);
+    if (!written.ok()) {
+      return written.error();
+    }
+    auto retention =
+        pinSnapshotSegments(request.storeDirectory, snapshotId, segments);
+    if (!retention.ok()) {
+      return retention.error();
+    }
+    retentionStore = std::move(retention).value();
+    auto published = publishSnapshotManifest(snapshotDirectory, finalDirectory,
+                                             snapshotId, manifest);
+    if (!published.ok()) {
+      return resolveUnpublishedSnapshotFailure(
+          retentionStore.get(), finalDirectory, snapshotId, published.error());
+    }
+  } catch (const std::filesystem::filesystem_error &error) {
+    return resolveUnpublishedSnapshotFailure(
+        retentionStore.get(), finalDirectory, snapshotId,
+        core::makeError(core::ErrorCode::permissionDenied,
+                        "Unable to publish Release Snapshot: " +
+                            std::string{error.what()}));
+  }
+  return {};
+}
+
+core::Result<std::string>
+readValidatedSnapshotManifest(const std::filesystem::path &directory,
+                              const std::string &snapshotId) {
+  std::ifstream input{directory / "Manifest.btesnapshot", std::ios::binary};
+  if (!input) {
+    return core::makeError(core::ErrorCode::notFound,
+                           "Release Snapshot manifest is unavailable");
+  }
+  std::string manifest{std::istreambuf_iterator<char>{input},
+                       std::istreambuf_iterator<char>{}};
+  if (input.bad() || core::sha256(manifest) != snapshotId) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Release Snapshot manifest hash is invalid");
+  }
+  return manifest;
+}
+
+core::Result<std::vector<std::string>>
+snapshotSegmentIds(const std::string &manifest) {
+  std::string calendarHash;
+  std::string splitHash;
+  auto metadata = parseManifest(manifest, calendarHash, splitHash);
+  if (!metadata.ok()) {
+    return metadata.error();
+  }
+  std::vector<std::string> segmentIds;
+  for (const auto &segment : metadata.value()) {
+    segmentIds.push_back(segment.id);
+  }
+  std::ranges::sort(segmentIds);
+  segmentIds.erase(std::ranges::unique(segmentIds).begin(), segmentIds.end());
+  return segmentIds;
+}
+
+struct SnapshotRemovalStage final {
+  std::filesystem::path stagedDirectory;
+  bool alreadyArchived = false;
+};
+
+core::Result<SnapshotRemovalStage>
+stageSnapshotRemoval(const std::filesystem::path &directory,
+                     const std::filesystem::path &archiveRoot,
+                     const std::string &snapshotId,
+                     const std::string &manifest) {
+  std::error_code error;
+  std::filesystem::create_directories(archiveRoot, error);
+  if (error) {
+    return core::makeError(core::ErrorCode::permissionDenied,
+                           "Unable to prepare snapshot archive: " +
+                               error.message());
+  }
+  const auto archived = archiveRoot / snapshotId;
+  const auto alreadyArchived = std::filesystem::exists(archived, error);
+  if (error) {
+    return core::makeError(core::ErrorCode::permissionDenied,
+                           "Unable to inspect snapshot archive: " +
+                               error.message());
+  }
+  if (alreadyArchived) {
+    std::ifstream previous{archived / "Manifest.btesnapshot", std::ios::binary};
+    const std::string archivedManifest{std::istreambuf_iterator<char>{previous},
+                                       std::istreambuf_iterator<char>{}};
+    if (!previous || archivedManifest != manifest) {
+      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                             "Existing snapshot archive is invalid");
+    }
+  }
+  const auto stagedDirectory =
+      alreadyArchived
+          ? directory.parent_path() / ("." + snapshotId + ".removing")
+          : archived;
+  if (std::filesystem::exists(stagedDirectory, error) || error) {
+    return core::makeError(core::ErrorCode::resourceBusy,
+                           "Snapshot removal is already in progress");
+  }
+  std::filesystem::rename(directory, stagedDirectory, error);
+  if (error) {
+    return core::makeError(core::ErrorCode::permissionDenied,
+                           "Unable to stage snapshot removal: " +
+                               error.message());
+  }
+  return SnapshotRemovalStage{.stagedDirectory = stagedDirectory,
+                              .alreadyArchived = alreadyArchived};
+}
+
+core::Result<void> completeSnapshotRemoval(
+    SegmentRetentionStore &retention, const std::string &pinId,
+    const std::filesystem::path &directory, const SnapshotRemovalStage &stage) {
+  const auto released = retention.release(pinId);
+  if (!released.ok()) {
+    std::error_code rollbackError;
+    std::filesystem::rename(stage.stagedDirectory, directory, rollbackError);
+    if (rollbackError) {
+      return core::makeError(
+          core::ErrorCode::internal,
+          "Unable to restore snapshot after removal failure: " +
+              rollbackError.message());
+    }
+    return released.error();
+  }
+  if (stage.alreadyArchived) {
+    std::error_code error;
+    std::filesystem::remove_all(stage.stagedDirectory, error);
+    if (error) {
+      return core::makeError(core::ErrorCode::permissionDenied,
+                             "Unable to clean up removed snapshot: " +
+                                 error.message());
+    }
+  }
+  return {};
+}
+
 } // namespace
 
 core::Result<std::unordered_set<std::string>>
@@ -772,8 +1094,8 @@ publishedSnapshotSegments(const std::filesystem::path &storeDirectory) {
                              "Unable to inspect published snapshots: " +
                                  error.message());
     }
-    const auto id = entry->path().filename().string();
-    if (!validHash(id)) {
+    const auto snapshotId = entry->path().filename().string();
+    if (!validHash(snapshotId)) {
       continue;
     }
     const auto status = entry->symlink_status(error);
@@ -789,7 +1111,7 @@ publishedSnapshotSegments(const std::filesystem::path &storeDirectory) {
     }
     const std::string manifest{std::istreambuf_iterator<char>{input},
                                std::istreambuf_iterator<char>{}};
-    if (input.bad() || core::sha256(manifest) != id) {
+    if (input.bad() || core::sha256(manifest) != snapshotId) {
       return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
                              "Published snapshot manifest hash is invalid");
     }
@@ -882,164 +1204,28 @@ buildReleaseSnapshot(const SnapshotBuildRequest &request,
     return sourceManifest.error();
   }
 
-  auto sourceFiles = resolveSourceCsvFiles(
-      request.sourceDirectory, symbols.value(), sourceManifest.value());
-  if (!sourceFiles.ok()) {
-    return sourceFiles.error();
+  auto encoded = encodeSnapshotSegments(request, symbols.value(),
+                                        sourceManifest.value(), cancellation);
+  if (!encoded.ok()) {
+    return encoded.error();
   }
-
-  struct EncodedSegment {
-    SegmentMetadata metadata;
-    std::vector<std::byte> bytes;
-  };
-  std::vector<EncodedSegment> encodedSegments;
-  std::size_t totalBars = 0;
-  for (const auto &[symbol, sourcePath] : sourceFiles.value()) {
-    auto bars = readSourceBars(sourcePath, symbol, sourceManifest.value(),
-                               cancellation);
-    if (!bars.ok()) {
-      return bars.error();
-    }
-    totalBars += bars.value().size();
-    for (std::size_t offset = 0; offset < bars.value().size();
-         offset += request.rowsPerSegment) {
-      const auto count =
-          std::min(request.rowsPerSegment, bars.value().size() - offset);
-      const auto window =
-          std::span<const SnapshotBar>{bars.value()}.subspan(offset, count);
-      auto bytes = encodeSegment(symbol, window);
-      const auto segmentId = core::sha256(bytes);
-      encodedSegments.push_back(EncodedSegment{
-          .metadata = {.ordinal = encodedSegments.size(),
-                       .symbol = symbol,
-                       .id = segmentId,
-                       .rowCount = count,
-                       .firstTimestamp = window.front().timestamp,
-                       .lastTimestamp = window.back().timestamp},
-          .bytes = std::move(bytes),
-      });
-    }
-  }
-
-  std::vector<SegmentMetadata> metadata;
-  metadata.reserve(encodedSegments.size());
-  for (const auto &segment : encodedSegments) {
-    metadata.push_back(segment.metadata);
-  }
+  const auto metadata = snapshotSegmentMetadata(encoded.value().segments);
   const auto manifest = makeManifest(request, metadata);
   const auto snapshotId = core::sha256(manifest);
-
-  auto publication = lockSnapshotPublication(request.storeDirectory);
-  if (!publication.ok()) {
-    return publication.error();
-  }
-
-  const auto finalDirectory = request.storeDirectory / "Snapshots" / snapshotId;
-  std::unique_ptr<SegmentRetentionStore> publicationRetention;
-  const auto releaseUnpublishedPin = [&]() -> core::Result<void> {
-    if (publicationRetention == nullptr) {
-      return {};
-    }
-    std::error_code error;
-    const auto published = std::filesystem::exists(finalDirectory, error);
-    if (error) {
-      return core::makeError(core::ErrorCode::permissionDenied,
-                             "Unable to inspect snapshot publication: " +
-                                 error.message());
-    }
-    if (!published) {
-      const auto released =
-          publicationRetention->abandonUnpublishedSnapshot(snapshotId);
-      if (!released.ok()) {
-        return released.error();
-      }
-    }
-    return {};
-  };
-
-  try {
-    const auto segmentDirectory = request.storeDirectory / "Segments";
-    const auto snapshotDirectory = request.storeDirectory / "Snapshots";
-    std::filesystem::create_directories(segmentDirectory);
-    std::filesystem::create_directories(snapshotDirectory);
-
-    for (const auto &segment : encodedSegments) {
-      const auto path = segmentDirectory / (segment.metadata.id + ".btedata");
-      if (std::filesystem::exists(path)) {
-        auto existing = readBytes(path);
-        if (!existing.ok() ||
-            core::sha256(existing.value()) != segment.metadata.id) {
-          return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                                 "Existing Data Segment is corrupt");
-        }
-        continue;
-      }
-      auto written = writeBytes(path, segment.bytes);
-      if (!written.ok()) {
-        return written.error();
-      }
-    }
-
-    if (!encodedSegments.empty()) {
-      std::vector<std::string> segmentIds;
-      segmentIds.reserve(encodedSegments.size());
-      for (const auto &segment : encodedSegments) {
-        segmentIds.push_back(segment.metadata.id);
-      }
-      std::ranges::sort(segmentIds);
-      segmentIds.erase(std::ranges::unique(segmentIds).begin(),
-                       segmentIds.end());
-      auto retention = SegmentRetentionStore::open(request.storeDirectory);
-      if (!retention.ok()) {
-        return retention.error();
-      }
-      publicationRetention = std::move(retention).value();
-      const auto pinned =
-          publicationRetention->acquire("snapshot-" + snapshotId, segmentIds);
-      if (!pinned.ok()) {
-        return pinned.error();
-      }
-    }
-
-    if (!std::filesystem::exists(finalDirectory)) {
-      const auto stagingDirectory =
-          snapshotDirectory / ("." + snapshotId + ".staging");
-      std::filesystem::remove_all(stagingDirectory);
-      std::filesystem::create_directories(stagingDirectory);
-      std::ofstream output{stagingDirectory / "Manifest.btesnapshot",
-                           std::ios::binary | std::ios::trunc};
-      output << manifest;
-      output.close();
-      if (consumeFailure(testing::SnapshotFailurePoint::manifestWrite) ||
-          !output) {
-        std::filesystem::remove_all(stagingDirectory);
-        const auto released = releaseUnpublishedPin();
-        if (!released.ok()) {
-          return released.error();
-        }
-        return core::makeError(core::ErrorCode::permissionDenied,
-                               "Unable to write snapshot manifest");
-      }
-      std::filesystem::rename(stagingDirectory, finalDirectory);
-    }
-  } catch (const std::filesystem::filesystem_error &error) {
-    const auto released = releaseUnpublishedPin();
-    if (!released.ok()) {
-      return released.error();
-    }
-    return core::makeError(core::ErrorCode::permissionDenied,
-                           "Unable to publish Release Snapshot: " +
-                               std::string{error.what()});
+  auto published =
+      publishSnapshot(request, snapshotId, manifest, encoded.value().segments);
+  if (!published.ok()) {
+    return published.error();
   }
 
   SnapshotBuildResult result{
       .snapshotId = snapshotId,
       .segments = {},
-      .segmentCount = encodedSegments.size(),
-      .barCount = totalBars,
+      .segmentCount = encoded.value().segments.size(),
+      .barCount = encoded.value().barCount,
   };
-  result.segments.reserve(encodedSegments.size());
-  for (const auto &segment : encodedSegments) {
+  result.segments.reserve(encoded.value().segments.size());
+  for (const auto &segment : encoded.value().segments) {
     result.segments.push_back(segment.metadata.id);
   }
   return result;
@@ -1057,98 +1243,33 @@ removeReleaseSnapshot(const std::filesystem::path &storeDirectory,
     return publication.error();
   }
   const auto directory = storeDirectory / "Snapshots" / snapshotId;
-  std::ifstream input{directory / "Manifest.btesnapshot", std::ios::binary};
-  if (!input) {
-    return core::makeError(core::ErrorCode::notFound,
-                           "Release Snapshot manifest is unavailable");
+  auto manifest = readValidatedSnapshotManifest(directory, snapshotId);
+  if (!manifest.ok()) {
+    return manifest.error();
   }
-  const std::string manifest{std::istreambuf_iterator<char>{input},
-                             std::istreambuf_iterator<char>{}};
-  if (input.bad() || core::sha256(manifest) != snapshotId) {
-    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                           "Release Snapshot manifest hash is invalid");
+  auto segmentIds = snapshotSegmentIds(manifest.value());
+  if (!segmentIds.ok()) {
+    return segmentIds.error();
   }
-  std::string calendarHash;
-  std::string splitHash;
-  const auto metadata = parseManifest(manifest, calendarHash, splitHash);
-  if (!metadata.ok()) {
-    return metadata.error();
-  }
-  std::vector<std::string> segmentIds;
-  for (const auto &segment : metadata.value()) {
-    segmentIds.push_back(segment.id);
-  }
-  std::ranges::sort(segmentIds);
-  segmentIds.erase(std::ranges::unique(segmentIds).begin(), segmentIds.end());
   auto retention = SegmentRetentionStore::open(storeDirectory);
   if (!retention.ok()) {
     return retention.error();
   }
   const auto pinId = "snapshot-" + snapshotId;
-  if (!segmentIds.empty()) {
-    const auto pinned = retention.value()->acquire(pinId, segmentIds);
+  if (!segmentIds.value().empty()) {
+    const auto pinned = retention.value()->acquire(pinId, segmentIds.value());
     if (!pinned.ok()) {
       return pinned.error();
     }
   }
   const auto archiveRoot = storeDirectory / "ArchivedSnapshots";
-  std::error_code error;
-  std::filesystem::create_directories(archiveRoot, error);
-  if (error) {
-    return core::makeError(core::ErrorCode::permissionDenied,
-                           "Unable to prepare snapshot archive: " +
-                               error.message());
+  auto staged = stageSnapshotRemoval(directory, archiveRoot, snapshotId,
+                                     manifest.value());
+  if (!staged.ok()) {
+    return staged.error();
   }
-  const auto archived = archiveRoot / snapshotId;
-  const auto alreadyArchived = std::filesystem::exists(archived, error);
-  if (error) {
-    return core::makeError(core::ErrorCode::permissionDenied,
-                           "Unable to inspect snapshot archive: " +
-                               error.message());
-  }
-  if (alreadyArchived) {
-    std::ifstream previous{archived / "Manifest.btesnapshot", std::ios::binary};
-    const std::string archivedManifest{std::istreambuf_iterator<char>{previous},
-                                       std::istreambuf_iterator<char>{}};
-    if (!previous || archivedManifest != manifest) {
-      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                             "Existing snapshot archive is invalid");
-    }
-  }
-  const auto staged = alreadyArchived ? directory.parent_path() /
-                                            ("." + snapshotId + ".removing")
-                                      : archived;
-  if (std::filesystem::exists(staged, error) || error) {
-    return core::makeError(core::ErrorCode::resourceBusy,
-                           "Snapshot removal is already in progress");
-  }
-  std::filesystem::rename(directory, staged, error);
-  if (error) {
-    return core::makeError(core::ErrorCode::permissionDenied,
-                           "Unable to stage snapshot removal: " +
-                               error.message());
-  }
-  const auto released = retention.value()->release(pinId);
-  if (!released.ok()) {
-    std::error_code rollbackError;
-    std::filesystem::rename(staged, directory, rollbackError);
-    if (rollbackError) {
-      return core::makeError(
-          core::ErrorCode::internal,
-          "Unable to restore snapshot after removal failure: " +
-              rollbackError.message());
-    }
-    return released.error();
-  }
-  if (alreadyArchived) {
-    std::filesystem::remove_all(staged, error);
-    if (error) {
-      return core::makeError(core::ErrorCode::permissionDenied,
-                             "Unable to clean up removed snapshot: " +
-                                 error.message());
-    }
-  }
-  return {};
+  return completeSnapshotRemoval(*retention.value(), pinId, directory,
+                                 staged.value());
 }
 
 ReleaseSnapshotReader::ReleaseSnapshotReader(ConstructionKey,

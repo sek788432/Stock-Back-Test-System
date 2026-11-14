@@ -226,11 +226,11 @@ enum class MetricDomainSource : std::uint8_t {
 };
 
 struct MetricDefinition final {
-  ConditionMetric metric;
-  const char *label;
-  const char *suffix;
-  const char *meaning;
-  const char *example;
+  ConditionMetric metric = ConditionMetric::close;
+  const char *label = "";
+  const char *suffix = "";
+  const char *meaning = "";
+  const char *example = "";
   strategy::ConditionSource source = strategy::ConditionSource::indicator;
   indicators::IndicatorKind indicator = indicators::IndicatorKind::sma;
   indicators::IndicatorOutput output = indicators::IndicatorOutput::value;
@@ -254,10 +254,12 @@ MetricDefinition indicatorMetric(const ConditionMetric metric,
                                  const indicators::IndicatorOutput output,
                                  const char *suffix, const char *meaning,
                                  const char *example, const bool usesPeriod) {
-  const auto periodMeaning = metric == ConditionMetric::macdHistogram
-                                 ? MetricPeriodMeaning::macdSlowBars
-                             : usesPeriod ? MetricPeriodMeaning::indicatorBars
-                                          : MetricPeriodMeaning::identityOnly;
+  auto periodMeaning = MetricPeriodMeaning::identityOnly;
+  if (metric == ConditionMetric::macdHistogram) {
+    periodMeaning = MetricPeriodMeaning::macdSlowBars;
+  } else if (usesPeriod) {
+    periodMeaning = MetricPeriodMeaning::indicatorBars;
+  }
   return {.metric = metric,
           .label = label,
           .suffix = suffix,
@@ -643,12 +645,12 @@ ConditionMetric metricFrom(const QComboBox *combo) {
   return static_cast<ConditionMetric>(combo->currentData().toInt());
 }
 
-bool isHistoricalDataDayMetric(const ConditionMetric metric) noexcept {
+bool isHistoricalDataDayMetric(const ConditionMetric metric) {
   return metricDefinition(metric).periodMeaning ==
          MetricPeriodMeaning::utcDataDays;
 }
 
-bool isBreakoutMetric(const ConditionMetric metric) noexcept {
+bool isBreakoutMetric(const ConditionMetric metric) {
   return metricDefinition(metric).fixedThreshold;
 }
 
@@ -1313,9 +1315,20 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
                 .arg(summary.symbols.size())
                 .arg(static_cast<qulonglong>(summary.barCount)));
       });
-  sourceWatcher->setFuture(QtConcurrent::run([storage] {
-    return bindings::loadBacktestDataSnapshotSummary(storage.dataStore,
-                                                     storage.snapshotId);
+  sourceWatcher->setFuture(QtConcurrent::run([storage]() noexcept {
+    try {
+      return bindings::loadBacktestDataSnapshotSummary(storage.dataStore,
+                                                       storage.snapshotId);
+    } catch (const std::exception &error) {
+      return core::Result<bindings::BacktestDataSnapshotSummary>{
+          core::makeError(core::ErrorCode::internal,
+                          "Unable to load Backtest snapshot summary: " +
+                              std::string{error.what()})};
+    } catch (...) {
+      return core::Result<bindings::BacktestDataSnapshotSummary>{
+          core::makeError(core::ErrorCode::internal,
+                          "Unable to load Backtest snapshot summary")};
+    }
   }));
   return tab;
 }

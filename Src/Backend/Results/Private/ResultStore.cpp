@@ -1201,7 +1201,7 @@ hashArtifactFile(const std::filesystem::path &path,
     return storageError("Unable to read Result artifact for summary index");
   }
   core::Sha256Accumulator digest;
-  std::array<char, 64 * 1024> buffer{};
+  std::array<char, std::size_t{64} * 1024> buffer{};
   while (input) {
     if (cancellation.isCancellationRequested()) {
       return core::makeError(core::ErrorCode::cancelled,
@@ -2890,22 +2890,26 @@ struct IndexedResultSummary final {
   data::DataSelectionIdentity dataSelection;
 };
 
-std::string validatedSummaryIndexDigest(const std::string_view resultId,
-                                        const std::string_view artifactHash,
-                                        const std::string_view displayName,
-                                        const std::string_view canonicalHash,
-                                        const std::int64_t status,
-                                        const std::int64_t savedUtcMillis,
-                                        const std::string_view selectionHash) {
+struct SummaryIndexDigestInput final {
+  std::string_view resultId;
+  std::string_view artifactHash;
+  std::string_view displayName;
+  std::string_view canonicalHash;
+  std::int64_t status;
+  std::int64_t savedUtcMillis;
+  std::string_view selectionHash;
+};
+
+std::string validatedSummaryIndexDigest(const SummaryIndexDigestInput &input) {
   std::string bytes;
   appendFrame(bytes, 'v', "1");
-  appendFrame(bytes, 'i', resultId);
-  appendFrame(bytes, 'a', artifactHash);
-  appendFrame(bytes, 'n', displayName);
-  appendFrame(bytes, 'h', canonicalHash);
-  appendInteger(bytes, 's', status);
-  appendInteger(bytes, 't', savedUtcMillis);
-  appendFrame(bytes, 'd', selectionHash);
+  appendFrame(bytes, 'i', input.resultId);
+  appendFrame(bytes, 'a', input.artifactHash);
+  appendFrame(bytes, 'n', input.displayName);
+  appendFrame(bytes, 'h', input.canonicalHash);
+  appendInteger(bytes, 's', input.status);
+  appendInteger(bytes, 't', input.savedUtcMillis);
+  appendFrame(bytes, 'd', input.selectionHash);
   return core::sha256(bytes);
 }
 
@@ -2929,10 +2933,13 @@ std::optional<IndexedResultSummary> findValidatedSummaryIndex(
       (!entry.displayName.empty() && !validDisplayName(entry.displayName)) ||
       !validHash(entry.selectionHash) ||
       entry.entryHash !=
-          validatedSummaryIndexDigest(expectedResultId, entry.artifactHash,
-                                      entry.displayName, entry.canonicalHash,
-                                      entry.status, entry.savedUtcMillis,
-                                      entry.selectionHash)) {
+          validatedSummaryIndexDigest({.resultId = expectedResultId,
+                                       .artifactHash = entry.artifactHash,
+                                       .displayName = entry.displayName,
+                                       .canonicalHash = entry.canonicalHash,
+                                       .status = entry.status,
+                                       .savedUtcMillis = entry.savedUtcMillis,
+                                       .selectionHash = entry.selectionHash})) {
     return std::nullopt;
   }
   auto selectionHash = selectionHashCache.find(entry.selectionJson);
@@ -2979,10 +2986,14 @@ storeValidatedSummaryIndex(detail::ResultCatalogSummaryIndex &index,
   }
   const auto statusValue = static_cast<std::int64_t>(summary.status);
   const auto selectionHash = core::sha256(serializedSelection.value());
-  const auto entryHash = validatedSummaryIndexDigest(
-      summary.resultId, artifactHash, summary.displayName,
-      summary.canonicalResultHash, statusValue, summary.savedUtcMillis,
-      selectionHash);
+  const auto entryHash =
+      validatedSummaryIndexDigest({.resultId = summary.resultId,
+                                   .artifactHash = artifactHash,
+                                   .displayName = summary.displayName,
+                                   .canonicalHash = summary.canonicalResultHash,
+                                   .status = statusValue,
+                                   .savedUtcMillis = summary.savedUtcMillis,
+                                   .selectionHash = selectionHash});
   return index.replaceEntry(summary.resultId,
                             detail::CatalogSummaryIndexEntry{
                                 .artifactHash = std::string{artifactHash},
@@ -4027,10 +4038,156 @@ core::Result<void> ResultStore::validateSelectedBars(
   return {};
 }
 
+namespace {
+
 struct ArtifactLocations final {
   std::filesystem::path directory;
   std::filesystem::path resultRoot;
   std::filesystem::path dataStore;
+};
+
+ResultSummary unavailableSummary(const std::string &resultId,
+                                 const std::string &reason) {
+  return ResultSummary{.resultId = resultId,
+                       .displayName = {},
+                       .canonicalResultHash = {},
+                       .status = RunStatus::incomplete,
+                       .savedUtcMillis = 0,
+                       .available = false,
+                       .unavailableReason = reason};
+}
+
+class ArtifactSummaryLoader final {
+public:
+  ArtifactSummaryLoader(const ArtifactLocations &locations,
+                        const std::string &description,
+                        const core::CancellationToken &cancellation)
+      : locations_{locations}, description_{description},
+        cancellation_{cancellation} {
+    auto opened = detail::ResultCatalogSummaryIndex::open(
+        locations_.resultRoot / "Catalog.sqlite3");
+    if (!opened.ok()) {
+      return;
+    }
+    summaryIndex_ = std::move(opened).value();
+    indexedEntries_ = summaryIndex_->readEntries();
+    std::erase_if(indexedEntries_, [](const auto &entry) {
+      return !validResultId(entry.first);
+    });
+  }
+
+  core::Result<ResultSummary> load(const std::filesystem::path &path,
+                                   const std::string &resultId) {
+    auto artifactHash = hashArtifactFile(path, cancellation_);
+    if (!artifactHash.ok() &&
+        artifactHash.error().code == core::ErrorCode::cancelled) {
+      return artifactHash.error();
+    }
+    if (summaryIndex_ != nullptr && artifactHash.ok()) {
+      auto indexed = loadIndexedSummary(resultId, artifactHash.value());
+      if (!indexed.ok()) {
+        return indexed.error();
+      }
+      if (indexed.value().has_value()) {
+        return std::move(*indexed.value());
+      }
+    }
+    return loadFullyValidatedSummary(path, resultId, artifactHash);
+  }
+
+private:
+  core::Result<std::optional<ResultSummary>>
+  loadIndexedSummary(const std::string &resultId,
+                     const std::string &artifactHash) {
+    auto indexed =
+        findValidatedSummaryIndex(indexedEntries_, selectionIdentityCache_,
+                                  selectionHashCache_, resultId, artifactHash);
+    if (!indexed.has_value()) {
+      return std::optional<ResultSummary>{};
+    }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    const auto selectionStarted = std::chrono::steady_clock::now();
+#endif
+    auto exact =
+        validateDataSelection(locations_.dataStore, indexed->dataSelection,
+                              cancellation_, &selectionCache_);
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    catalogSelectionCheckMicroseconds().fetch_add(static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - selectionStarted)
+            .count()));
+#endif
+    if (!exact.ok()) {
+      if (cancellation_.isCancellationRequested()) {
+        return core::makeError(core::ErrorCode::cancelled,
+                               description_ + " load was cancelled");
+      }
+      return std::optional<ResultSummary>{
+          unavailableSummary(resultId, exact.error().message)};
+    }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    catalogSummaryIndexHitCount().fetch_add(1);
+#endif
+    return std::optional<ResultSummary>{std::move(indexed->summary)};
+  }
+
+  core::Result<ResultSummary>
+  loadFullyValidatedSummary(const std::filesystem::path &path,
+                            const std::string &resultId,
+                            const core::Result<std::string> &artifactHash) {
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    catalogFullValidationCount().fetch_add(1);
+#endif
+    auto opened = readManagedResult(path, locations_.dataStore, resultId,
+                                    DataValidationPolicy::validateExact,
+                                    cancellation_, &selectionCache_);
+    if (!opened.ok()) {
+      if (cancellation_.isCancellationRequested()) {
+        return core::makeError(core::ErrorCode::cancelled,
+                               description_ + " load was cancelled");
+      }
+      return unavailableSummary(resultId, opened.error().message);
+    }
+    auto summary = ResultSummary{
+        .resultId = resultId,
+        .displayName = opened.value().displayName,
+        .canonicalResultHash = opened.value().canonicalResultHash,
+        .status = opened.value().status,
+        .savedUtcMillis = opened.value().savedUtcMillis,
+        .available = true,
+        .unavailableReason = {},
+    };
+    updateSummaryIndex(path, summary, opened.value(), artifactHash);
+    return summary;
+  }
+
+  void updateSummaryIndex(const std::filesystem::path &path,
+                          const ResultSummary &summary,
+                          const OpenedResult &opened,
+                          const core::Result<std::string> &artifactHash) {
+    if (summaryIndex_ == nullptr) {
+      return;
+    }
+    auto hashAfterValidation = hashArtifactFile(path, cancellation_);
+    if (!hashAfterValidation.ok() || !artifactHash.ok() ||
+        hashAfterValidation.value() != artifactHash.value()) {
+      return;
+    }
+    const auto ignored = storeValidatedSummaryIndex(
+        *summaryIndex_, summary, opened.descriptor.dataSelection,
+        hashAfterValidation.value());
+    static_cast<void>(ignored);
+  }
+
+  const ArtifactLocations &locations_;
+  const std::string &description_;
+  const core::CancellationToken &cancellation_;
+  DataSelectionValidationCache selectionCache_;
+  std::unordered_map<std::string, data::DataSelectionIdentity>
+      selectionIdentityCache_;
+  std::unordered_map<std::string, std::string> selectionHashCache_;
+  std::unique_ptr<detail::ResultCatalogSummaryIndex> summaryIndex_;
+  detail::ResultCatalogSummaryIndex::EntryMap indexedEntries_;
 };
 
 core::Result<std::vector<ResultSummary>>
@@ -4042,23 +4199,7 @@ listArtifacts(const ArtifactLocations &locations,
                            description + " load was cancelled");
   }
   std::vector<ResultSummary> summaries;
-  DataSelectionValidationCache selectionCache;
-  std::unordered_map<std::string, data::DataSelectionIdentity>
-      selectionIdentityCache;
-  std::unordered_map<std::string, std::string> selectionHashCache;
-  std::unique_ptr<detail::ResultCatalogSummaryIndex> summaryIndex;
-  auto indexDatabase = detail::ResultCatalogSummaryIndex::open(
-      locations.resultRoot / "Catalog.sqlite3");
-  if (indexDatabase.ok()) {
-    summaryIndex = std::move(indexDatabase).value();
-  }
-  auto indexedEntries = detail::ResultCatalogSummaryIndex::EntryMap{};
-  if (summaryIndex != nullptr) {
-    indexedEntries = summaryIndex->readEntries();
-    std::erase_if(indexedEntries, [](const auto &entry) {
-      return !validResultId(entry.first);
-    });
-  }
+  auto loader = ArtifactSummaryLoader{locations, description, cancellation};
   std::error_code errorCode;
   auto entries =
       std::filesystem::directory_iterator(locations.directory, errorCode);
@@ -4087,90 +4228,11 @@ listArtifacts(const ArtifactLocations &locations,
       continue;
     }
     const auto resultId = entry.path().stem().string();
-    auto artifactHash = hashArtifactFile(entry.path(), cancellation);
-    if (!artifactHash.ok() &&
-        artifactHash.error().code == core::ErrorCode::cancelled) {
-      return artifactHash.error();
+    auto summary = loader.load(entry.path(), resultId);
+    if (!summary.ok()) {
+      return summary.error();
     }
-    if (summaryIndex != nullptr && artifactHash.ok()) {
-      auto indexed = findValidatedSummaryIndex(
-          indexedEntries, selectionIdentityCache, selectionHashCache, resultId,
-          artifactHash.value());
-      if (indexed.has_value()) {
-#if defined(BTE_ENABLE_TEST_HOOKS)
-        const auto selectionStarted = std::chrono::steady_clock::now();
-#endif
-        auto exact =
-            validateDataSelection(locations.dataStore, indexed->dataSelection,
-                                  cancellation, &selectionCache);
-#if defined(BTE_ENABLE_TEST_HOOKS)
-        catalogSelectionCheckMicroseconds().fetch_add(
-            static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::microseconds>(
-                    std::chrono::steady_clock::now() - selectionStarted)
-                    .count()));
-#endif
-        if (!exact.ok()) {
-          if (cancellation.isCancellationRequested()) {
-            return core::makeError(core::ErrorCode::cancelled,
-                                   description + " load was cancelled");
-          }
-          summaries.push_back({.resultId = resultId,
-                               .displayName = {},
-                               .canonicalResultHash = {},
-                               .status = RunStatus::incomplete,
-                               .savedUtcMillis = 0,
-                               .available = false,
-                               .unavailableReason = exact.error().message});
-          continue;
-        }
-#if defined(BTE_ENABLE_TEST_HOOKS)
-        catalogSummaryIndexHitCount().fetch_add(1);
-#endif
-        summaries.push_back(std::move(indexed->summary));
-        continue;
-      }
-    }
-#if defined(BTE_ENABLE_TEST_HOOKS)
-    catalogFullValidationCount().fetch_add(1);
-#endif
-    auto opened = readManagedResult(entry.path(), locations.dataStore, resultId,
-                                    DataValidationPolicy::validateExact,
-                                    cancellation, &selectionCache);
-    if (!opened.ok()) {
-      if (cancellation.isCancellationRequested()) {
-        return core::makeError(core::ErrorCode::cancelled,
-                               description + " load was cancelled");
-      }
-      summaries.push_back({.resultId = resultId,
-                           .displayName = {},
-                           .canonicalResultHash = {},
-                           .status = RunStatus::incomplete,
-                           .savedUtcMillis = 0,
-                           .available = false,
-                           .unavailableReason = opened.error().message});
-      continue;
-    }
-    auto summary = ResultSummary{
-        .resultId = resultId,
-        .displayName = opened.value().displayName,
-        .canonicalResultHash = opened.value().canonicalResultHash,
-        .status = opened.value().status,
-        .savedUtcMillis = opened.value().savedUtcMillis,
-        .available = true,
-        .unavailableReason = {},
-    };
-    if (summaryIndex != nullptr) {
-      auto hashAfterValidation = hashArtifactFile(entry.path(), cancellation);
-      if (hashAfterValidation.ok() && artifactHash.ok() &&
-          hashAfterValidation.value() == artifactHash.value()) {
-        const auto ignored = storeValidatedSummaryIndex(
-            *summaryIndex, summary, opened.value().descriptor.dataSelection,
-            hashAfterValidation.value());
-        static_cast<void>(ignored);
-      }
-    }
-    summaries.push_back(std::move(summary));
+    summaries.push_back(std::move(summary).value());
   }
   if (errorCode) {
     return storageError("Unable to inspect " + description + ": " +
@@ -4188,6 +4250,8 @@ listArtifacts(const ArtifactLocations &locations,
   });
   return summaries;
 }
+
+} // namespace
 
 core::Result<std::vector<ResultSummary>>
 ResultStore::list(const core::CancellationToken &cancellation) const {

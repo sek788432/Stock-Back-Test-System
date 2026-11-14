@@ -19,8 +19,12 @@ std::string columnText(sqlite3_stmt *statement, const int column) {
   if (text == nullptr || length <= 0) {
     return {};
   }
-  return {reinterpret_cast<const char *>(text),
-          static_cast<std::size_t>(length)};
+  std::string value;
+  value.reserve(static_cast<std::size_t>(length));
+  for (int index = 0; index < length; ++index) {
+    value.push_back(static_cast<char>(text[index]));
+  }
+  return value;
 }
 
 core::Error databaseError(sqlite3 *database, const std::string_view operation) {

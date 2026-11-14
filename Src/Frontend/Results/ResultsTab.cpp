@@ -89,6 +89,55 @@ QString moneyText(const std::optional<std::int64_t> microdollars) {
              : QString{"Unavailable"};
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
 
+bool populateResultRows(
+    QTableWidget *table,
+    const std::vector<bindings::ResultCatalogEntry> &summaries,
+    const QString &selectedId) {
+  table->clearSelection();
+  table->setRowCount(static_cast<int>(summaries.size()));
+  auto restoreDetails = false;
+  for (auto row = 0; row < table->rowCount(); ++row) {
+    const auto &entry = summaries.at(static_cast<std::size_t>(row));
+    auto *name = std::make_unique<QTableWidgetItem>(
+                     entry.displayName.empty()
+                         ? QString::fromStdString(entry.resultId)
+                         : QString::fromStdString(entry.displayName))
+                     .release();
+    name->setData(Qt::UserRole, QString::fromStdString(entry.resultId));
+    table->setItem(row, 0, name);
+    auto *saved = std::make_unique<QTableWidgetItem>(
+                      entry.available
+                          ? QDateTime::fromMSecsSinceEpoch(entry.savedUtcMillis,
+                                                           QTimeZone::UTC)
+                                .toString(Qt::ISODate)
+                          : ResultsTab::tr("—"))
+                      .release();
+    table->setItem(row, 1, saved);
+    table->setItem(row, 2,
+                   std::make_unique<QTableWidgetItem>(
+                       QString::fromStdString(entry.resultId))
+                       .release());
+    table->setItem(row, 3,
+                   std::make_unique<QTableWidgetItem>(
+                       entry.available ? statusText(entry.status)
+                                       : ResultsTab::tr("Unknown"))
+                       .release());
+    table->setItem(row, 4,
+                   std::make_unique<QTableWidgetItem>(
+                       entry.available ? ResultsTab::tr("Available")
+                                       : ResultsTab::tr("Unavailable — %1")
+                                             .arg(QString::fromStdString(
+                                                 entry.unavailableReason)))
+                       .release());
+    if (!selectedId.isEmpty() &&
+        QString::fromStdString(entry.resultId) == selectedId) {
+      table->selectRow(row);
+      restoreDetails = entry.available;
+    }
+  }
+  return restoreDetails;
+}
+
 template <typename Capabilities>
 void appendCapabilityLines(QStringList &lines,
                            const Capabilities &capabilities) {
@@ -483,74 +532,33 @@ void ResultsTab::refresh() {
   state_->loading = true;
   state_->message->setText(tr("Loading results…"));
   state_->updateActions();
-  state_->catalogRequests->requestCatalog(requestedTrash, [this, requestedTrash,
-                                                           selectedId,
-                                                           previousDetails](
-                                                              auto result) {
-    state_->loading = false;
-    if (!result.ok()) {
-      state_->message->setText(
-          tr("Cannot load results — %1")
-              .arg(QString::fromStdString(result.error().message)));
-      state_->updateActions();
-      return;
-    }
-    auto snapshot = std::move(result).value();
-    state_->recoveryNotices->present(snapshot.notices);
-    state_->summaries = std::move(snapshot.entries);
-    state_->displayedTrash = requestedTrash;
-    state_->table->clearSelection();
-    state_->table->setRowCount(static_cast<int>(state_->summaries.size()));
-    auto restoreDetails = false;
-    for (auto row = 0; row < state_->table->rowCount(); ++row) {
-      const auto &entry = state_->summaries.at(static_cast<std::size_t>(row));
-      auto *name = std::make_unique<QTableWidgetItem>(
-                       entry.displayName.empty()
-                           ? QString::fromStdString(entry.resultId)
-                           : QString::fromStdString(entry.displayName))
-                       .release();
-      name->setData(Qt::UserRole, QString::fromStdString(entry.resultId));
-      state_->table->setItem(row, 0, name);
-      auto *saved =
-          std::make_unique<QTableWidgetItem>(
-              entry.available ? QDateTime::fromMSecsSinceEpoch(
-                                    entry.savedUtcMillis, QTimeZone::UTC)
-                                    .toString(Qt::ISODate)
-                              : tr("—"))
-              .release();
-      state_->table->setItem(row, 1, saved);
-      state_->table->setItem(row, 2,
-                             std::make_unique<QTableWidgetItem>(
-                                 QString::fromStdString(entry.resultId))
-                                 .release());
-      state_->table->setItem(
-          row, 3,
-          std::make_unique<QTableWidgetItem>(
-              entry.available ? statusText(entry.status) : tr("Unknown"))
-              .release());
-      state_->table->setItem(
-          row, 4,
-          std::make_unique<QTableWidgetItem>(
-              entry.available
-                  ? tr("Available")
-                  : tr("Unavailable — %1")
-                        .arg(QString::fromStdString(entry.unavailableReason)))
-              .release());
-      if (!selectedId.isEmpty() &&
-          QString::fromStdString(entry.resultId) == selectedId) {
-        state_->table->selectRow(row);
-        restoreDetails = entry.available;
-      }
-    }
-    if (restoreDetails && previousDetails != tr("Loading result details…")) {
-      state_->details->setText(previousDetails);
-    }
-    state_->message->setText(
-        state_->summaries.empty()
-            ? tr("No results in this location.")
-            : tr("%1 results").arg(state_->summaries.size()));
-    state_->updateActions();
-  });
+  state_->catalogRequests->requestCatalog(
+      requestedTrash,
+      [this, requestedTrash, selectedId, previousDetails](auto result) {
+        state_->loading = false;
+        if (!result.ok()) {
+          state_->message->setText(
+              tr("Cannot load results — %1")
+                  .arg(QString::fromStdString(result.error().message)));
+          state_->updateActions();
+          return;
+        }
+        auto snapshot = std::move(result).value();
+        state_->recoveryNotices->present(snapshot.notices);
+        state_->summaries = std::move(snapshot.entries);
+        state_->displayedTrash = requestedTrash;
+        const auto restoreDetails =
+            populateResultRows(state_->table, state_->summaries, selectedId);
+        if (restoreDetails &&
+            previousDetails != tr("Loading result details…")) {
+          state_->details->setText(previousDetails);
+        }
+        state_->message->setText(
+            state_->summaries.empty()
+                ? tr("No results in this location.")
+                : tr("%1 results").arg(state_->summaries.size()));
+        state_->updateActions();
+      });
 }
 
 } // namespace bte::frontend

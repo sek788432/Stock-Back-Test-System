@@ -124,6 +124,52 @@ QTableWidgetItem *makeItem(const QString &text,
   return item.release();
 }
 
+std::optional<std::size_t> replayFrameIndexAtOrBefore(
+    const std::span<const bindings::ResultReplayFrame> timeline,
+    const core::Timestamp timestamp) {
+  if (timeline.empty()) {
+    return std::nullopt;
+  }
+  const auto day = std::chrono::floor<std::chrono::days>(timestamp);
+  const auto firstOnDay = std::ranges::lower_bound(
+      timeline, day, {}, [](const auto &frame) { return frame.candle.ts; });
+  const auto position =
+      std::ranges::upper_bound(timeline, timestamp, {}, [](const auto &frame) {
+        return frame.candle.ts;
+      });
+  const auto hasDay = firstOnDay != timeline.end() &&
+                      firstOnDay->candle.ts < day + std::chrono::days{1};
+  if (hasDay && position == firstOnDay) {
+    return static_cast<std::size_t>(firstOnDay - timeline.begin());
+  }
+  if (position != timeline.begin()) {
+    return static_cast<std::size_t>(position - timeline.begin() - 1);
+  }
+  return std::size_t{0};
+}
+
+void appendResultCatalogEntries(
+    QComboBox *combo,
+    const std::vector<bindings::ResultCatalogEntry> &entries) {
+  combo->clear();
+  for (const auto &summary : entries) {
+    const auto resultId = QString::fromStdString(summary.resultId);
+    const auto displayName = QString::fromStdString(summary.displayName);
+    combo->addItem(displayName.isEmpty() ? resultId
+                                         : ReplayTab::tr("%1 — %2").arg(
+                                               displayName, resultId.left(8)),
+                   resultId);
+    const auto index = combo->count() - 1;
+    combo->setItemData(index, summary.available, Qt::UserRole + 1);
+    combo->setItemData(index, QString::fromStdString(summary.unavailableReason),
+                       Qt::ToolTipRole);
+    auto *model = qobject_cast<QStandardItemModel *>(combo->model());
+    if (model != nullptr && model->item(index) != nullptr) {
+      model->item(index)->setEnabled(summary.available);
+    }
+  }
+}
+
 } // namespace
 
 struct ReplayTab::State final {
@@ -788,26 +834,10 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
           state_->resultReplay = opened.value();
           state_->resultMode = true;
           if (cursorAnchor.has_value()) {
-            const auto timeline = state_->resultReplay->timeline();
-            const auto day =
-                std::chrono::floor<std::chrono::days>(*cursorAnchor);
-            const auto firstOnDay = std::ranges::lower_bound(
-                timeline, day, {},
-                [](const auto &frame) { return frame.candle.ts; });
-            const auto position = std::ranges::upper_bound(
-                timeline, *cursorAnchor, {},
-                [](const auto &frame) { return frame.candle.ts; });
-            const auto hasDay =
-                firstOnDay != timeline.end() &&
-                firstOnDay->candle.ts < day + std::chrono::days{1};
-            const auto selected = hasDay && position == firstOnDay ? firstOnDay
-                                  : position != timeline.begin()
-                                      ? position - 1
-                                      : timeline.begin();
-            if (selected != timeline.end()) {
-              const auto index =
-                  static_cast<std::size_t>(selected - timeline.begin());
-              (void)state_->resultReplay->seek(index);
+            const auto index = replayFrameIndexAtOrBefore(
+                state_->resultReplay->timeline(), *cursorAnchor);
+            if (index.has_value()) {
+              (void)state_->resultReplay->seek(*index);
             }
           }
           setLabelText(
@@ -914,28 +944,8 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
               state_->requestedResultId.isEmpty()
                   ? setup.resultCombo->currentData(Qt::UserRole).toString()
                   : state_->requestedResultId;
-          setup.resultCombo->clear();
-          for (const auto &summary : catalog.value().entries) {
-            const auto resultId = QString::fromStdString(summary.resultId);
-            const auto displayName =
-                QString::fromStdString(summary.displayName);
-            setup.resultCombo->addItem(
-                displayName.isEmpty()
-                    ? resultId
-                    : tr("%1 — %2").arg(displayName, resultId.left(8)),
-                resultId);
-            const auto index = setup.resultCombo->count() - 1;
-            setup.resultCombo->setItemData(index, summary.available,
-                                           Qt::UserRole + 1);
-            setup.resultCombo->setItemData(
-                index, QString::fromStdString(summary.unavailableReason),
-                Qt::ToolTipRole);
-            if (auto *model = qobject_cast<QStandardItemModel *>(
-                    setup.resultCombo->model());
-                model != nullptr && model->item(index) != nullptr) {
-              model->item(index)->setEnabled(summary.available);
-            }
-          }
+          appendResultCatalogEntries(setup.resultCombo,
+                                     catalog.value().entries);
           if (!state_->resultRequestMade && state_->resultMode) {
             setLabelText(setup.resultStatusLabel,
                          catalog.value().entries.empty()

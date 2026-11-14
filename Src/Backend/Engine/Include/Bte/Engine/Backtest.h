@@ -53,7 +53,7 @@ struct BacktestRequest {
   std::optional<core::Timestamp> requiredFinalMarkTimestamp = std::nullopt;
   /// Exact snapshot values corresponding to `bars` when executing recorded
   /// immutable data; empty for the floating-point developer path.
-  std::vector<data::SnapshotBar> authoritativeBars{};
+  std::vector<data::SnapshotBar> authoritativeBars;
 };
 
 struct BacktestFill {
