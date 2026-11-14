@@ -850,7 +850,8 @@ pinSnapshotSegments(const std::filesystem::path &storeDirectory,
     segmentIds.push_back(segment.metadata.id);
   }
   std::ranges::sort(segmentIds);
-  segmentIds.erase(std::ranges::unique(segmentIds).begin(), segmentIds.end());
+  const auto uniqueSegmentIds = std::ranges::unique(segmentIds);
+  segmentIds.erase(uniqueSegmentIds.begin(), uniqueSegmentIds.end());
   auto opened = SegmentRetentionStore::open(storeDirectory);
   if (!opened.ok()) {
     return opened.error();
@@ -860,7 +861,7 @@ pinSnapshotSegments(const std::filesystem::path &storeDirectory,
   if (!pinned.ok()) {
     return pinned.error();
   }
-  return std::move(retention);
+  return retention;
 }
 
 core::Result<void>
@@ -923,7 +924,7 @@ resolveUnpublishedSnapshotFailure(SegmentRetentionStore *retention,
   if (!released.ok()) {
     return released.error();
   }
-  return failure;
+  return std::move(failure);
 }
 
 core::Result<void>
@@ -997,7 +998,8 @@ snapshotSegmentIds(const std::string &manifest) {
     segmentIds.push_back(segment.id);
   }
   std::ranges::sort(segmentIds);
-  segmentIds.erase(std::ranges::unique(segmentIds).begin(), segmentIds.end());
+  const auto uniqueSegmentIds = std::ranges::unique(segmentIds);
+  segmentIds.erase(uniqueSegmentIds.begin(), uniqueSegmentIds.end());
   return segmentIds;
 }
 

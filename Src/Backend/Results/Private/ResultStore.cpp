@@ -2895,8 +2895,8 @@ struct SummaryIndexDigestInput final {
   std::string_view artifactHash;
   std::string_view displayName;
   std::string_view canonicalHash;
-  std::int64_t status;
-  std::int64_t savedUtcMillis;
+  std::int64_t status{};
+  std::int64_t savedUtcMillis{};
   std::string_view selectionHash;
 };
 
@@ -4089,7 +4089,7 @@ public:
       }
       auto indexedSummary = std::move(indexed).value();
       if (indexedSummary.has_value()) {
-        return std::move(indexedSummary.value());
+        return core::Result<ResultSummary>{std::move(indexedSummary.value())};
       }
     }
     return loadFullyValidatedSummary(path, resultId, artifactHash);
