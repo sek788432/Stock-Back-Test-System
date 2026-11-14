@@ -4059,11 +4059,10 @@ ResultSummary unavailableSummary(const std::string &resultId,
 
 class ArtifactSummaryLoader final {
 public:
-  ArtifactSummaryLoader(const ArtifactLocations &locations,
-                        const std::string &description,
-                        const core::CancellationToken &cancellation)
-      : locations_{locations}, description_{description},
-        cancellation_{cancellation} {
+  ArtifactSummaryLoader(ArtifactLocations locations, std::string description,
+                        core::CancellationToken cancellation)
+      : locations_{std::move(locations)}, description_{std::move(description)},
+        cancellation_{std::move(cancellation)} {
     auto opened = detail::ResultCatalogSummaryIndex::open(
         locations_.resultRoot / "Catalog.sqlite3");
     if (!opened.ok()) {

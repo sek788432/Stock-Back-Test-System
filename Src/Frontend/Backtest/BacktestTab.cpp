@@ -1315,19 +1315,29 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
                 .arg(summary.symbols.size())
                 .arg(static_cast<qulonglong>(summary.barCount)));
       });
-  sourceWatcher->setFuture(QtConcurrent::run([storage] {
+  sourceWatcher->setFuture(QtConcurrent::run([storage]() noexcept {
     try {
       return bindings::loadBacktestDataSnapshotSummary(storage.dataStore,
                                                        storage.snapshotId);
     } catch (const std::exception &error) {
-      return core::Result<bindings::BacktestDataSnapshotSummary>{
-          core::makeError(core::ErrorCode::internal,
-                          "Unable to load Backtest snapshot summary: " +
-                              std::string{error.what()})};
+      try {
+        return core::Result<bindings::BacktestDataSnapshotSummary>{
+            core::makeError(core::ErrorCode::internal,
+                            "Unable to load Backtest snapshot summary: " +
+                                std::string{error.what()})};
+      } catch (...) {
+        return core::Result<bindings::BacktestDataSnapshotSummary>{
+            core::Error{.code = core::ErrorCode::internal}};
+      }
     } catch (...) {
-      return core::Result<bindings::BacktestDataSnapshotSummary>{
-          core::makeError(core::ErrorCode::internal,
-                          "Unable to load Backtest snapshot summary")};
+      try {
+        return core::Result<bindings::BacktestDataSnapshotSummary>{
+            core::makeError(core::ErrorCode::internal,
+                            "Unable to load Backtest snapshot summary")};
+      } catch (...) {
+        return core::Result<bindings::BacktestDataSnapshotSummary>{
+            core::Error{.code = core::ErrorCode::internal}};
+      }
     }
   }));
   return tab;
