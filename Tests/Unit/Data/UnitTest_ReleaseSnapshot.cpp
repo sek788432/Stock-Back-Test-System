@@ -143,6 +143,34 @@ std::string publishManifest(const std::filesystem::path &store,
   return snapshotId;
 }
 
+struct RetainedSegmentFixture final {
+  std::filesystem::path store;
+  std::string segmentId;
+  std::unique_ptr<bte::data::SegmentRetentionStore> retention;
+};
+
+RetainedSegmentFixture
+makeRetainedSegmentFixture(const std::filesystem::path &root,
+                           const std::string &name) {
+  const auto store = root / name;
+  constexpr std::string_view bytes = "retention-catalog-segment";
+  const auto segmentId = bte::core::sha256(bytes);
+  std::filesystem::create_directories(store / "Segments");
+  writeFile(store / "Segments" / (segmentId + ".btedata"), std::string{bytes});
+  auto opened = bte::data::SegmentRetentionStore::open(store);
+  if (!opened.ok()) {
+    throw std::runtime_error{opened.error().message};
+  }
+  auto retention = std::move(opened).value();
+  const auto acquired = retention->acquire("result-catalog", {segmentId});
+  if (!acquired.ok()) {
+    throw std::runtime_error{acquired.error().message};
+  }
+  return RetainedSegmentFixture{.store = store,
+                                .segmentId = segmentId,
+                                .retention = std::move(retention)};
+}
+
 std::string publishSegmentMutation(const ScopedSnapshotFixture &fixture,
                                    const bte::data::SnapshotBuildResult &built,
                                    std::string bytes) {
@@ -281,6 +309,59 @@ TEST(ReleaseSnapshotTest, failedPublicationReleasesItsProvisionalSnapshotPins) {
           .ok());
 }
 
+TEST(SegmentRetentionTest,
+     abandonUnpublishedSnapshotValidatesAndRollsBackStorageFailures) {
+  using bte::data::testing::RetentionFailurePoint;
+  bte::test_support::ScopedTemporaryDirectory temporary{
+      "abandon-unpublished-snapshot-failures"};
+  const auto storeDirectory = temporary.path() / "Store";
+  auto retention = bte::data::SegmentRetentionStore::open(storeDirectory);
+  ASSERT_TRUE(retention.ok()) << retention.error().message;
+
+  const auto invalidIdentity =
+      retention.value()->abandonUnpublishedSnapshot("../invalid");
+  ASSERT_FALSE(invalidIdentity.ok());
+  EXPECT_EQ(invalidIdentity.error().code,
+            bte::core::ErrorCode::invalidArgument);
+
+  bte::data::testing::failRetentionAfter(RetentionFailurePoint::databaseOpen);
+  const auto openFailure =
+      retention.value()->abandonUnpublishedSnapshot(std::string(64, 'f'));
+  bte::data::testing::clearRetentionFailure();
+  ASSERT_FALSE(openFailure.ok());
+
+  bte::data::testing::failRetentionAfter(RetentionFailurePoint::sqlExecution);
+  const auto beginFailure =
+      retention.value()->abandonUnpublishedSnapshot(std::string(64, 'e'));
+  bte::data::testing::clearRetentionFailure();
+  ASSERT_FALSE(beginFailure.ok());
+
+  const auto absent =
+      retention.value()->abandonUnpublishedSnapshot(std::string(64, 'a'));
+  ASSERT_TRUE(absent.ok()) << absent.error().message;
+
+  const auto publishedId = std::string(64, 'b');
+  std::filesystem::create_directories(storeDirectory / "Snapshots" /
+                                      publishedId);
+  const auto published =
+      retention.value()->abandonUnpublishedSnapshot(publishedId);
+  ASSERT_FALSE(published.ok());
+  EXPECT_EQ(published.error().code, bte::core::ErrorCode::invalidArgument);
+
+  bte::data::testing::failRetentionAfter(RetentionFailurePoint::boundExecution);
+  const auto deleteFailure =
+      retention.value()->abandonUnpublishedSnapshot(std::string(64, 'c'));
+  bte::data::testing::clearRetentionFailure();
+  ASSERT_FALSE(deleteFailure.ok());
+
+  bte::data::testing::failRetentionAfter(RetentionFailurePoint::sqlExecution,
+                                         1);
+  const auto commitFailure =
+      retention.value()->abandonUnpublishedSnapshot(std::string(64, 'd'));
+  bte::data::testing::clearRetentionFailure();
+  ASSERT_FALSE(commitFailure.ok());
+}
+
 TEST(ReleaseSnapshotTest, failedRetentionReleaseRestoresSnapshotForRetry) {
   ScopedSnapshotFixture fixture{"remove-snapshot-release-failure"};
   fixture.writeSymbol("SYN", threeHourlyRows);
@@ -328,6 +409,211 @@ TEST(ReleaseSnapshotTest,
                                        built.value().snapshotId));
   EXPECT_TRUE(std::filesystem::is_directory(
       fixture.store() / "ArchivedSnapshots" / built.value().snapshotId));
+}
+
+TEST(ReleaseSnapshotTest, removesSnapshotWithMatchingExistingArchive) {
+  ScopedSnapshotFixture fixture{"matching-existing-snapshot-archive"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  const auto manifest =
+      readFile(fixture.store() / "Snapshots" / built.value().snapshotId /
+               "Manifest.btesnapshot");
+  const auto archivedDirectory =
+      fixture.store() / "ArchivedSnapshots" / built.value().snapshotId;
+  std::filesystem::create_directories(archivedDirectory);
+  writeFile(archivedDirectory / "Manifest.btesnapshot", manifest);
+
+  const auto removed = bte::data::removeReleaseSnapshot(
+      fixture.store(), built.value().snapshotId);
+
+  ASSERT_TRUE(removed.ok()) << removed.error().message;
+  EXPECT_FALSE(std::filesystem::exists(fixture.store() / "Snapshots" /
+                                       built.value().snapshotId));
+  EXPECT_TRUE(std::filesystem::is_directory(archivedDirectory));
+  EXPECT_EQ(readFile(archivedDirectory / "Manifest.btesnapshot"), manifest);
+}
+
+TEST(ReleaseSnapshotTest, snapshotPublicationReportsRetentionPinFailures) {
+  using bte::data::testing::RetentionFailurePoint;
+
+  ScopedSnapshotFixture openFailure{"publication-retention-open-failure"};
+  openFailure.writeSymbol("SYN", threeHourlyRows);
+  bte::data::testing::failRetentionAfter(RetentionFailurePoint::databaseOpen);
+  const auto failedOpen =
+      bte::data::buildReleaseSnapshot(openFailure.buildRequest());
+  bte::data::testing::clearRetentionFailure();
+  ASSERT_FALSE(failedOpen.ok());
+  EXPECT_EQ(failedOpen.error().code, bte::core::ErrorCode::internal);
+
+  ScopedSnapshotFixture acquireFailure{"publication-retention-pin-failure"};
+  acquireFailure.writeSymbol("SYN", threeHourlyRows);
+  bte::data::testing::failRetentionAfter(RetentionFailurePoint::sqlExecution,
+                                         4);
+  const auto failedPin =
+      bte::data::buildReleaseSnapshot(acquireFailure.buildRequest());
+  bte::data::testing::clearRetentionFailure();
+  ASSERT_FALSE(failedPin.ok());
+  EXPECT_EQ(failedPin.error().code, bte::core::ErrorCode::internal);
+}
+
+TEST(ReleaseSnapshotTest,
+     failedEmptySnapshotPublicationDoesNotRequireRetentionStore) {
+  ScopedSnapshotFixture fixture{"empty-snapshot-publication-failure"};
+  fixture.writeSymbol("SYN", "");
+  bte::data::testing::failSnapshotAt(
+      bte::data::testing::SnapshotFailurePoint::manifestWrite);
+
+  const auto failed = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+
+  bte::data::testing::clearSnapshotFailure();
+  ASSERT_FALSE(failed.ok());
+  EXPECT_EQ(failed.error().code, bte::core::ErrorCode::permissionDenied);
+}
+
+TEST(ReleaseSnapshotTest,
+     failedUnpublishedSnapshotCleanupReportsRetentionFailure) {
+  ScopedSnapshotFixture fixture{"publication-cleanup-retention-failure"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  bte::data::testing::failRetentionAfter(
+      bte::data::testing::RetentionFailurePoint::databaseOpen, 2);
+  bte::data::testing::failSnapshotAt(
+      bte::data::testing::SnapshotFailurePoint::manifestWrite);
+
+  const auto failed = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+
+  bte::data::testing::clearRetentionFailure();
+  bte::data::testing::clearSnapshotFailure();
+  ASSERT_FALSE(failed.ok());
+  EXPECT_EQ(failed.error().code, bte::core::ErrorCode::internal);
+  EXPECT_NE(
+      failed.error().message.find("Unable to open segment retention database"),
+      std::string::npos);
+  const auto snapshotsDirectory = fixture.store() / "Snapshots";
+  EXPECT_TRUE(!std::filesystem::exists(snapshotsDirectory) ||
+              std::filesystem::is_empty(snapshotsDirectory));
+}
+
+TEST(ReleaseSnapshotTest,
+     publishedSnapshotSegmentCatalogRejectsMalformedEntries) {
+  bte::test_support::ScopedTemporaryDirectory temporary{
+      "published-snapshot-catalog-errors"};
+  const auto missing =
+      makeRetainedSegmentFixture(temporary.path(), "MissingSnapshots");
+  const auto releasedMissing = missing.retention->release("result-catalog");
+  ASSERT_TRUE(releasedMissing.ok()) << releasedMissing.error().message;
+  EXPECT_EQ(releasedMissing.value().size(), 1U);
+
+  const auto invalidName =
+      makeRetainedSegmentFixture(temporary.path(), "InvalidName");
+  std::filesystem::create_directories(invalidName.store / "Snapshots" /
+                                      "not-a-hash");
+  const auto releasedInvalidName =
+      invalidName.retention->release("result-catalog");
+  ASSERT_TRUE(releasedInvalidName.ok()) << releasedInvalidName.error().message;
+
+  const auto notDirectory =
+      makeRetainedSegmentFixture(temporary.path(), "SnapshotsIsAFile");
+  writeFile(notDirectory.store / "Snapshots", "not a directory");
+  const auto iteratorError = notDirectory.retention->release("result-catalog");
+  ASSERT_FALSE(iteratorError.ok());
+
+  const auto hashNamedFile =
+      makeRetainedSegmentFixture(temporary.path(), "HashNamedFile");
+  const auto hashFile =
+      hashNamedFile.store / "Snapshots" / std::string(64, 'a');
+  std::filesystem::create_directories(hashFile.parent_path());
+  writeFile(hashFile, "not a snapshot directory");
+  const auto notDirectoryError =
+      hashNamedFile.retention->release("result-catalog");
+  ASSERT_FALSE(notDirectoryError.ok());
+
+  const auto missingManifest =
+      makeRetainedSegmentFixture(temporary.path(), "MissingManifest");
+  std::filesystem::create_directories(missingManifest.store / "Snapshots" /
+                                      std::string(64, 'b'));
+  const auto manifestError =
+      missingManifest.retention->release("result-catalog");
+  ASSERT_FALSE(manifestError.ok());
+
+  const auto mismatched =
+      makeRetainedSegmentFixture(temporary.path(), "MismatchedManifest");
+  const auto mismatchedDirectory =
+      mismatched.store / "Snapshots" / std::string(64, 'c');
+  std::filesystem::create_directories(mismatchedDirectory);
+  writeFile(mismatchedDirectory / "Manifest.btesnapshot", "mismatched");
+  const auto mismatchedError = mismatched.retention->release("result-catalog");
+  ASSERT_FALSE(mismatchedError.ok());
+
+  const auto malformed =
+      makeRetainedSegmentFixture(temporary.path(), "MalformedManifest");
+  publishManifest(malformed.store, "not-a-manifest\n");
+  const auto parseError = malformed.retention->release("result-catalog");
+  ASSERT_FALSE(parseError.ok());
+
+  const auto invalidSegment =
+      makeRetainedSegmentFixture(temporary.path(), "InvalidSegmentIdentity");
+  const auto invalidManifest = std::string{"BTE-SNAPSHOT-MANIFEST-V1\n"} +
+                               "profile=vendorExtendedHours\n"
+                               "timeframe=ohlcv-1h\n"
+                               "calendarHash=" +
+                               std::string(64, 'a') +
+                               "\n"
+                               "splitManifestHash=" +
+                               std::string(64, 'b') +
+                               "\n"
+                               "segment=0|SYN|" +
+                               std::string(64, 'z') +
+                               "|1|1704150000000|1704150000000\n";
+  publishManifest(invalidSegment.store, invalidManifest);
+  const auto segmentIdentityError =
+      invalidSegment.retention->release("result-catalog");
+  ASSERT_FALSE(segmentIdentityError.ok());
+  EXPECT_NE(
+      segmentIdentityError.error().message.find("segment identity is invalid"),
+      std::string::npos);
+}
+
+TEST(ReleaseSnapshotTest, removalRejectsManifestThatCannotBeParsed) {
+  bte::test_support::ScopedTemporaryDirectory temporary{
+      "remove-unparseable-manifest"};
+  const auto store = temporary.path() / "Store";
+  const auto snapshotId = publishManifest(store, "not-a-manifest\n");
+
+  const auto removed = bte::data::removeReleaseSnapshot(store, snapshotId);
+
+  ASSERT_FALSE(removed.ok());
+  EXPECT_EQ(removed.error().code,
+            bte::core::ErrorCode::dataSnapshotUnavailable);
+}
+
+TEST(ReleaseSnapshotTest, exactReaderRejectsRangeAndHistoryOperations) {
+  ScopedSnapshotFixture fixture{"exact-reader-operation-contract"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  auto reader = bte::data::ReleaseSnapshotReader::open(
+      fixture.store(), built.value().snapshotId);
+  ASSERT_TRUE(reader.ok()) << reader.error().message;
+  const auto selected = reader.value()->select(
+      {.symbols = {"SYN"},
+       .range = {.start = timestamp("2024-01-01 00:00:00+00:00"),
+                 .end = timestamp("2024-01-03 00:00:00+00:00")},
+       .timeframe = "ohlcv-1h"});
+  ASSERT_TRUE(selected.ok()) << selected.error().message;
+  auto exact = bte::data::ReleaseSnapshotReader::openExact(
+      fixture.store(), selected.value().identity);
+  ASSERT_TRUE(exact.ok()) << exact.error().message;
+
+  const auto lastClose = exact.value()->lastCloseBeforeUtcDate(
+      "SYN", timestamp("2024-01-02 00:00:00+00:00"));
+  const auto lastDays = exact.value()->lastDataDaysBeforeUtcDate(
+      "SYN", timestamp("2024-01-02 00:00:00+00:00"), 1);
+
+  ASSERT_FALSE(lastClose.ok());
+  EXPECT_EQ(lastClose.error().code, bte::core::ErrorCode::invalidArgument);
+  ASSERT_FALSE(lastDays.ok());
+  EXPECT_EQ(lastDays.error().code, bte::core::ErrorCode::invalidArgument);
 }
 
 TEST(ReleaseSnapshotTest,

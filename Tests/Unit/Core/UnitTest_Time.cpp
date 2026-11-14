@@ -47,6 +47,10 @@ TEST(TimeTest, unixMillisRoundTrip_preservesTimestamp) {
 }
 
 TEST(TimeTest, parsesCompleteUtcMillisecondsAndRejectsUnsupportedInput) {
+  const auto dateOnly = bte::core::time::parseIso8601("2024-01-02");
+  ASSERT_TRUE(dateOnly.ok()) << dateOnly.error().message;
+  EXPECT_EQ(bte::core::time::toUnixMillis(dateOnly.value()), 1'704'153'600'000);
+
   const auto parsed = bte::core::time::parseIso8601("2024-01-02T00:00:00.125Z");
   ASSERT_TRUE(parsed.ok());
   EXPECT_EQ(bte::core::time::toUnixMillis(parsed.value()), 1'704'153'600'125);

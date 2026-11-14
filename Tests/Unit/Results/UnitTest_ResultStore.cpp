@@ -12,6 +12,7 @@
 #include "../Support/ScopedTemporaryDirectory.h"
 #include "ReleaseSnapshotTestHooks.h"
 #include "ReproducibilityStoreTestHooks.h"
+#include "ResultCatalogSummaryIndex.h"
 #include "ResultStoreTestHooks.h"
 #include "SegmentRetentionTestHooks.h"
 
@@ -5385,6 +5386,60 @@ TEST_F(ResultStoreFixture,
   ASSERT_TRUE(writeFailure.ok()) << writeFailure.error().message;
   ASSERT_EQ(writeFailure.value().size(), 1U);
   EXPECT_TRUE(writeFailure.value().front().available);
+}
+
+TEST_F(ResultStoreFixture,
+       catalogSummaryIndexReportsEveryPersistenceBoundaryFailure) {
+  using bte::results::detail::CatalogSummaryIndexEntry;
+  using bte::results::detail::ResultCatalogSummaryIndex;
+  using bte::results::testing::FailurePoint;
+  const auto catalogRoot = root_ / "CatalogIndexBoundaries";
+  auto store = bte::results::ResultStore::open(catalogRoot, root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  const auto catalogPath = catalogRoot / "Catalog.sqlite3";
+  auto index = ResultCatalogSummaryIndex::open(catalogPath);
+  ASSERT_TRUE(index.ok()) << index.error().message;
+  const CatalogSummaryIndexEntry entry{
+      .artifactHash = std::string(64, 'a'),
+      .displayName = "Boundary test",
+      .canonicalHash = std::string(64, 'b'),
+      .status = 1,
+      .savedUtcMillis = 1,
+      .selectionJson = "{}",
+      .selectionHash = std::string(64, 'c'),
+      .entryHash = std::string(64, 'd'),
+  };
+
+  for (const auto point :
+       {FailurePoint::statementPreparation, FailurePoint::textBinding,
+        FailurePoint::integerBinding, FailurePoint::statementExecution}) {
+    bte::results::testing::failNext(point);
+    const auto failed = index.value()->replaceEntry("result-boundary", entry);
+    bte::results::testing::clearFailure();
+    EXPECT_FALSE(failed.ok()) << static_cast<int>(point);
+  }
+
+  executeSql(catalogPath, "DROP TABLE validated_artifacts");
+  EXPECT_TRUE(index.value()->readEntries().empty());
+  const auto missingTable =
+      index.value()->replaceEntry("result-boundary", entry);
+  ASSERT_FALSE(missingTable.ok());
+
+  const auto triggerRoot = root_ / "CatalogIndexExecutionFailure";
+  auto triggerStore =
+      bte::results::ResultStore::open(triggerRoot, root_ / "Data");
+  ASSERT_TRUE(triggerStore.ok()) << triggerStore.error().message;
+  const auto triggerPath = triggerRoot / "Catalog.sqlite3";
+  executeSql(triggerPath,
+             "CREATE TRIGGER reject_catalog_insert BEFORE INSERT ON "
+             "validated_artifacts BEGIN SELECT RAISE(ABORT, 'injected'); END");
+  auto triggerIndex = ResultCatalogSummaryIndex::open(triggerPath);
+  ASSERT_TRUE(triggerIndex.ok()) << triggerIndex.error().message;
+  const auto executionFailure =
+      triggerIndex.value()->replaceEntry("result-boundary", entry);
+  ASSERT_FALSE(executionFailure.ok());
+  EXPECT_NE(executionFailure.error().message.find("Unable to write"),
+            std::string::npos);
 }
 
 TEST_F(ResultStoreFixture, cachedSummaryMarksMissingSnapshotDataUnavailable) {

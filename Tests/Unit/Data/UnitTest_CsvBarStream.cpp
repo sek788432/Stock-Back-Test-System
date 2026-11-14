@@ -408,6 +408,156 @@ TEST(CsvBarStreamTest, CsvBarStream_rejectsUnsafeSourceSymbol) {
   EXPECT_EQ(source.error().code, bte::core::ErrorCode::invalidArgument);
 }
 
+TEST(CsvBarStreamTest, CsvBarStream_acceptsSourceWithoutTrailingNewline) {
+  constexpr std::string_view contents =
+      "symbol,ts,open,high,low,close,volume,schemaName\n"
+      "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000,ohlcv-1d";
+  const ScopedCsvFixture fixture{"AAPL", contents};
+
+  const auto stream = bte::data::CsvBarStream::open(fixture.request());
+
+  ASSERT_TRUE(stream.ok()) << stream.error().message;
+  ASSERT_EQ(stream.value()->totalBars(), 1U);
+  EXPECT_EQ(stream.value()->next()->close, 104.0);
+}
+
+TEST(CsvBarStreamTest, inspectSourceRejectsDottedSymbolUndeclaredByManifest) {
+  constexpr std::string_view contents =
+      "symbol,ts,open,high,low,close,volume,schemaName\n"
+      "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000,ohlcv-1h\n";
+  const ScopedCsvFixture fixture{"AAPL", contents};
+  fixture.writeManifest("ohlcv-1h");
+
+  const auto source =
+      bte::data::CsvBarStream::inspectSource(fixture.request().csvDir, "BRK.B");
+
+  ASSERT_FALSE(source.ok());
+  EXPECT_EQ(source.error().code, bte::core::ErrorCode::notFound);
+}
+
+TEST(CsvBarStreamTest, inspectAndListRejectMalformedSourceManifest) {
+  constexpr std::string_view contents =
+      "symbol,ts,open,high,low,close,volume,schemaName\n"
+      "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000,ohlcv-1h\n";
+  const ScopedCsvFixture fixture{"AAPL", contents};
+  std::ofstream manifest{fixture.request().csvDir / "SourceManifest.btesource"};
+  manifest << "invalid manifest header\n";
+  manifest.close();
+
+  const auto source =
+      bte::data::CsvBarStream::inspectSource(fixture.request().csvDir, "AAPL");
+  const auto sources =
+      bte::data::CsvBarStream::availableSources(fixture.request().csvDir);
+
+  ASSERT_FALSE(source.ok());
+  EXPECT_EQ(source.error().code, bte::core::ErrorCode::schemaMismatch);
+  ASSERT_FALSE(sources.ok());
+  EXPECT_EQ(sources.error().code, bte::core::ErrorCode::schemaMismatch);
+}
+
+TEST(CsvBarStreamTest,
+     availableSourcesRequiresSymbolsWhenSourceManifestIsPresent) {
+  bte::test_support::ScopedTemporaryDirectory temporary{
+      "csv-manifest-requires-symbols"};
+  const auto csvDirectory = temporary.path() / "Extracted";
+  std::filesystem::create_directories(csvDirectory);
+  std::ofstream manifest{csvDirectory / "SourceManifest.btesource"};
+  manifest << "BTE-SOURCE-MANIFEST-V1\n";
+  manifest.close();
+
+  const auto sources = bte::data::CsvBarStream::availableSources(csvDirectory);
+
+  ASSERT_FALSE(sources.ok());
+  EXPECT_EQ(sources.error().code, bte::core::ErrorCode::schemaMismatch);
+  EXPECT_NE(sources.error().message.find("symbol catalog is missing"),
+            std::string::npos);
+}
+
+TEST(CsvBarStreamTest,
+     availableSourcesReadsSymbolCatalogAndSkipsBlankAndMissingSymbols) {
+  bte::test_support::ScopedTemporaryDirectory temporary{
+      "csv-symbol-catalog-scan"};
+  const auto csvDirectory = temporary.path() / "Extracted";
+  std::filesystem::create_directories(csvDirectory);
+  std::ofstream csv{csvDirectory / "AAPL.csv"};
+  csv << "symbol,ts,open,high,low,close,volume,schemaName\n\n"
+         "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000";
+  csv.close();
+  std::ofstream symbols{temporary.path() / "Symbols.txt"};
+  symbols << "\nAAPL\n";
+  symbols.close();
+
+  const auto sources = bte::data::CsvBarStream::availableSources(csvDirectory);
+
+  ASSERT_TRUE(sources.ok()) << sources.error().message;
+  ASSERT_EQ(sources.value().size(), 1U);
+  EXPECT_EQ(sources.value().front().symbol, "AAPL");
+  EXPECT_TRUE(sources.value().front().source.timeframe.empty());
+
+  auto request = makeRequest("AAPL");
+  request.csvDir = csvDirectory;
+  const auto stream = bte::data::CsvBarStream::open(request);
+  ASSERT_TRUE(stream.ok()) << stream.error().message;
+  EXPECT_EQ(stream.value()->totalBars(), 1U);
+}
+
+TEST(CsvBarStreamTest, availableSourcesSkipsSymbolsUndeclaredByManifest) {
+  bte::test_support::ScopedTemporaryDirectory temporary{
+      "csv-manifest-symbol-catalog"};
+  const auto csvDirectory = temporary.path() / "Extracted";
+  std::filesystem::create_directories(csvDirectory);
+  constexpr std::string_view csvContents =
+      "symbol,ts,open,high,low,close,volume,schemaName\n"
+      "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000,ohlcv-1h\n";
+  std::ofstream csv{csvDirectory / "AAPL.csv"};
+  csv << csvContents;
+  csv.close();
+  std::ofstream manifest{csvDirectory / "SourceManifest.btesource"};
+  manifest << "BTE-SOURCE-MANIFEST-V1\nfile=AAPL.csv|ohlcv-1h|"
+           << bte::core::sha256(csvContents) << '\n';
+  manifest.close();
+  std::ofstream symbols{temporary.path() / "Symbols.txt"};
+  symbols << "MISSING\nAAPL\n";
+  symbols.close();
+
+  const auto sources = bte::data::CsvBarStream::availableSources(csvDirectory);
+
+  ASSERT_TRUE(sources.ok()) << sources.error().message;
+  ASSERT_EQ(sources.value().size(), 1U);
+  EXPECT_EQ(sources.value().front().symbol, "AAPL");
+}
+
+TEST(CsvBarStreamTest, availableSourcesPropagatesSymbolCatalogErrors) {
+  bte::test_support::ScopedTemporaryDirectory temporary{"csv-symbol-errors"};
+  const auto csvDirectory = temporary.path() / "Extracted";
+  std::filesystem::create_directories(csvDirectory);
+  std::ofstream malformed{csvDirectory / "BROKEN.csv"};
+  malformed << "not,a,valid,csv,header\n";
+  malformed.close();
+  std::ofstream symbols{temporary.path() / "Symbols.txt"};
+  symbols << "BROKEN\n";
+  symbols.close();
+
+  const auto sources = bte::data::CsvBarStream::availableSources(csvDirectory);
+
+  ASSERT_FALSE(sources.ok());
+  EXPECT_EQ(sources.error().code, bte::core::ErrorCode::schemaMismatch);
+}
+
+TEST(CsvBarStreamTest, availableSourcesRejectsUnsafeSymbolCatalogEntries) {
+  bte::test_support::ScopedTemporaryDirectory temporary{"csv-unsafe-symbol"};
+  const auto csvDirectory = temporary.path() / "Extracted";
+  std::filesystem::create_directories(csvDirectory);
+  std::ofstream symbols{temporary.path() / "Symbols.txt"};
+  symbols << "../outside\n";
+  symbols.close();
+
+  const auto sources = bte::data::CsvBarStream::availableSources(csvDirectory);
+
+  ASSERT_FALSE(sources.ok());
+  EXPECT_EQ(sources.error().code, bte::core::ErrorCode::invalidArgument);
+}
+
 TEST(CsvBarStreamTest, availableSourcesAndSymbolsScanCsvFilesOnly) {
   constexpr std::string_view contents =
       "symbol,ts,open,high,low,close,volume,schemaName\n"
