@@ -1,10 +1,13 @@
 #include "ResultCatalogSummaryIndex.h"
 
 #include "Bte/Core/Result.h"
+#if defined(BTE_ENABLE_TEST_HOOKS)
 #include "ResultStoreTestHooks.h"
+#endif
 
 #include <sqlite3.h>
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -35,11 +38,13 @@ core::Error databaseError(sqlite3 *database, const std::string_view operation) {
                                   : sqlite3_errmsg(database)));
 }
 
+#if defined(BTE_ENABLE_TEST_HOOKS)
 core::Error injectedFailure(const std::string_view operation) {
   return core::makeError(core::ErrorCode::internal,
                          "Injected Result store failure at " +
                              std::string{operation});
 }
+#endif
 
 bool bindText(sqlite3_stmt *statement, const int index,
               const std::string_view value) {

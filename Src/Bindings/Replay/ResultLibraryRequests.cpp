@@ -16,7 +16,6 @@
 #include <filesystem>
 #include <memory>
 #include <span>
-#include <stdexcept>
 #include <string>
 #if defined(BTE_ENABLE_TEST_HOOKS)
 #include <thread>

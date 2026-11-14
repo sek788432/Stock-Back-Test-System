@@ -16,7 +16,9 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#if defined(BTE_ENABLE_TEST_HOOKS)
 #include <mutex>
+#endif
 #include <optional>
 #include <string> // IWYU pragma: keep
 #include <system_error>

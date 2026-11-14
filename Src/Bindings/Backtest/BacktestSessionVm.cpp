@@ -25,6 +25,7 @@
 #include <cmath>
 #include <compare> // IWYU pragma: keep
 #include <cstdint>
+#include <exception>
 #include <iterator>
 #include <map>
 #include <memory>

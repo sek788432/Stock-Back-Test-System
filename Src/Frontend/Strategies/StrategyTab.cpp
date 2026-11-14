@@ -28,7 +28,9 @@
 #include <QVariant>
 #include <QWidget>
 #include <QtConcurrent/QtConcurrentRun>
+#include <QtCore/Qt>
 #include <QtCore/qbytearray.h>
+#include <QtCore/qfiledevice.h>
 #include <QtCore/qiodevice.h>
 #include <QtGlobal>
 #include <cstdint>

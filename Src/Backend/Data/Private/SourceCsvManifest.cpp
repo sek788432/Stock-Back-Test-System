@@ -4,10 +4,10 @@
 #include <array>
 #include <cctype>
 #include <fstream>
-#include <ranges>
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace bte::data::detail {
 namespace {

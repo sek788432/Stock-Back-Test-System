@@ -24,6 +24,7 @@
 #include <ranges> // IWYU pragma: keep
 #include <string>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
