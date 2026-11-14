@@ -6,15 +6,21 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
 verbose=0
+runtime_profile=OFF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -v | --verbose)
       verbose=1
       shift
       ;;
+    --managed-runtime)
+      runtime_profile=ON
+      shift
+      ;;
     -h | --help)
-      echo "Usage: $0 [-v|--verbose] [-h|--help]"
+      echo "Usage: $0 [-v|--verbose] [--managed-runtime] [-h|--help]"
       echo "  Runs the qt-dev configure, build, and complete registered CTest suite"
+      echo "  --managed-runtime enables the locked macOS Apple Silicon profile"
       exit 0
       ;;
     --)
@@ -23,15 +29,17 @@ while [[ $# -gt 0 ]]; do
       ;;
     *)
       echo "Unknown option: $1" >&2
-      echo "Usage: $0 [-v|--verbose] [-h|--help]" >&2
+      echo "Usage: $0 [-v|--verbose] [--managed-runtime] [-h|--help]" >&2
       exit 1
       ;;
   esac
 done
 
+echo "Managed Python runtime: ${runtime_profile}"
 cmake --preset qt-dev \
   -DBTE_BUILD_TESTS=ON \
-  -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+  -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
+  "-DBTE_BUNDLE_MANAGED_PYTHON_RUNTIME=${runtime_profile}"
 cmake --build --preset qt-dev --parallel
 
 if [[ "${verbose}" -eq 1 ]]; then

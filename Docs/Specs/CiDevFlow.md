@@ -25,7 +25,7 @@ pull requests, pushes to `main`, a weekly schedule, and manual dispatch.
 
 | Workflow job | Verified behavior | Status |
 | --- | --- | --- |
-| `all-tests` | Installs Qt 6.9 with Qt Charts; configures and builds the `qt-dev` preset with tests and compiler warnings as errors; runs every registered CTest test on Ubuntu and macOS. | Implemented / merge-blocking |
+| `all-tests` | Sets up Python 3.12, installs the pinned `DataFetcher/requirements.txt` packages in a venv, then installs Qt 6.9 with Qt Charts; configures and builds the `qt-dev` preset with that venv interpreter, tests, and compiler warnings as errors; runs every registered CTest test on Ubuntu and macOS. CTest requires the DataFetcher dependencies so its discovered unit tests cannot silently skip. | Implemented / merge-blocking |
 | `project-standards` | Runs `Tools/CheckProjectStandards.py --full-tree --clang-format` against the submitted Git revision on Ubuntu, including repository policy, module-direction, suppression, and formatting checks. | Implemented / merge-blocking |
 | `static-analysis` | Configures the complete Qt source tree with Clang 18 and stronger warnings, then runs clang-tidy (including selected `misc-*` checks), cppcheck, IWYU, and scan-build across every project translation unit on every event. Analyzer findings fail the job; scan-build reports are uploaded. | Implemented / merge-blocking |
 | `sanitizers` | Builds and runs every registered non-Qt CTest test with Clang 18 in separate ASan/UBSan/LSan and TSan matrix entries. Any sanitizer report fails the job. | Implemented / merge-blocking |
@@ -53,6 +53,17 @@ vcpkg manifest provenance. The same setup is documented in
 Whether GitHub branch protection requires the aggregate status, signed commits,
 reviews, or linear history is **External / unverified**. Those settings must be
 checked in GitHub; repository files alone cannot prove them.
+
+### 2.1 Changed-code coverage range
+
+The local changed-line and changed-branch gates use the same explicit Git
+range: resolve `git merge-base <base> <head>`, then compare that commit with
+`<head>` (the `base...head` review range). `RunQuality.sh` passes the resolved
+merge-base commit to both diff-cover and `CheckDiffBranchCoverage.py`; the
+branch checker also resolves the merge base when invoked directly. This keeps
+the changed-line set and changed-decision denominator aligned for ancestor,
+diverged, and same-tree histories. The submitted head must remain the checked
+out `HEAD`, and the quality workflow requires a clean tree.
 
 ## 3. Implemented project-standards check
 

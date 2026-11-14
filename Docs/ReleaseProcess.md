@@ -1,7 +1,8 @@
 # Release Process
 
-> **Status:** Target process. Release packaging, signing, managed-runtime
-> assembly, and manual publication are not implemented yet.
+> **Status:** Target release process. The locked managed-runtime builder and
+> local macOS Apple Silicon app-bundle integration are implemented; signed
+> installers, clean-machine release verification, and publication remain open.
 
 ## Versioning
 
@@ -40,7 +41,8 @@ There is no emergency bypass. A bad release is withdrawn or followed by a tested
 - Windows CI and complete supported-platform release matrix.
 - Installer generation and clean-machine smoke automation.
 - Code signing, notarization, and signed manifest flow.
-- Managed Python-runtime assembly and package lock validation.
+- Release acceptance of the managed runtime on clean supported machines and
+  runtime profiles for other supported platforms.
 - Managed-data licensing and release validation gates.
 - Manual artifact publication and withdrawal procedure.
 
