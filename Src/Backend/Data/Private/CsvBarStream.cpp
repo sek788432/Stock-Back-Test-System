@@ -398,11 +398,6 @@ appendDirectoryCatalog(const std::filesystem::path &csvDirectory,
   std::error_code error;
   for (std::filesystem::directory_iterator entry{csvDirectory, error}, end;
        entry != end; entry.increment(error)) {
-    if (error) {
-      return core::makeError(core::ErrorCode::schemaMismatch,
-                             "Unable to enumerate CSV sources: " +
-                                 error.message());
-    }
     if (!entry->is_regular_file(error)) {
       if (error) {
         return core::makeError(core::ErrorCode::schemaMismatch,

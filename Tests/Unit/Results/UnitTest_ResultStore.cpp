@@ -5358,6 +5358,62 @@ TEST_F(ResultStoreFixture,
 }
 
 TEST_F(ResultStoreFixture,
+       catalogSummaryIndexFailuresFallBackToValidatedArtifacts) {
+  auto store = bte::results::ResultStore::open(root_ / "CatalogIndexFailures",
+                                               root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  auto writer = store.value()->begin(descriptor());
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+  ASSERT_TRUE(writer.value()->append(records()).ok());
+  const auto finalized = writer.value()->finalizeAndPromote(
+      bte::results::RunStatus::completed,
+      {.finalEquityMicrodollars = 100'009'900'000, .pnlMicrodollars = 9'900});
+  ASSERT_TRUE(finalized.ok()) << finalized.error().message;
+
+  bte::results::testing::failNext(
+      bte::results::testing::FailurePoint::databaseOpen);
+  const auto openFailure = store.value()->list();
+  bte::results::testing::clearFailure();
+  ASSERT_TRUE(openFailure.ok()) << openFailure.error().message;
+  ASSERT_EQ(openFailure.value().size(), 1U);
+  EXPECT_TRUE(openFailure.value().front().available);
+
+  bte::results::testing::failNext(
+      bte::results::testing::FailurePoint::statementPreparation);
+  const auto writeFailure = store.value()->list();
+  bte::results::testing::clearFailure();
+  ASSERT_TRUE(writeFailure.ok()) << writeFailure.error().message;
+  ASSERT_EQ(writeFailure.value().size(), 1U);
+  EXPECT_TRUE(writeFailure.value().front().available);
+}
+
+TEST_F(ResultStoreFixture, cachedSummaryMarksMissingSnapshotDataUnavailable) {
+  auto store = bte::results::ResultStore::open(root_ / "MissingSnapshotCatalog",
+                                               root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  auto writer = store.value()->begin(descriptor());
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+  ASSERT_TRUE(writer.value()->append(records()).ok());
+  const auto finalized = writer.value()->finalizeAndPromote(
+      bte::results::RunStatus::completed,
+      {.finalEquityMicrodollars = 100'009'900'000, .pnlMicrodollars = 9'900});
+  ASSERT_TRUE(finalized.ok()) << finalized.error().message;
+
+  const auto initial = store.value()->list();
+  ASSERT_TRUE(initial.ok()) << initial.error().message;
+  ASSERT_EQ(initial.value().size(), 1U);
+  ASSERT_TRUE(initial.value().front().available);
+  std::filesystem::remove_all(root_ / "Data" / "Snapshots" /
+                              selection_.snapshotId);
+
+  const auto refreshed = store.value()->list();
+  ASSERT_TRUE(refreshed.ok()) << refreshed.error().message;
+  ASSERT_EQ(refreshed.value().size(), 1U);
+  EXPECT_FALSE(refreshed.value().front().available);
+  EXPECT_FALSE(refreshed.value().front().unavailableReason.empty());
+}
+
+TEST_F(ResultStoreFixture,
        delayedFaultInjectionExercisesFinalizationValidationAndCatalogStages) {
   using bte::results::testing::FailurePoint;
   const std::vector<std::pair<FailurePoint, std::uint32_t>> faultCounts{

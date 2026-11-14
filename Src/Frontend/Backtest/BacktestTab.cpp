@@ -1,5 +1,6 @@
 #include "Bte/Frontend/BacktestTab.h"
 
+#include "BacktestSnapshotSummaryWorker.h"
 #include "ResultRecoveryNoticeLabel.h"
 
 #include "Bte/Bindings/BacktestSessionVm.h"
@@ -72,39 +73,6 @@ namespace bte::frontend {
 namespace {
 
 constexpr auto yearSelectorMinimumWidth = 96;
-
-core::Result<bindings::BacktestDataSnapshotSummary>
-snapshotSummaryFailureResult() noexcept {
-  auto error = core::Error{};
-  error.code = core::ErrorCode::internal;
-  return error;
-}
-
-core::Result<bindings::BacktestDataSnapshotSummary>
-loadSnapshotSummaryWithoutExceptions(
-    const bindings::PersistedBacktestStorage &storage) noexcept {
-  try {
-    return bindings::loadBacktestDataSnapshotSummary(storage.dataStore,
-                                                     storage.snapshotId);
-  } catch (const std::exception &error) {
-    try {
-      return core::Result<bindings::BacktestDataSnapshotSummary>{
-          core::makeError(core::ErrorCode::internal,
-                          "Unable to load Backtest snapshot summary: " +
-                              std::string{error.what()})};
-    } catch (...) {
-      return snapshotSummaryFailureResult();
-    }
-  } catch (...) {
-    try {
-      return core::Result<bindings::BacktestDataSnapshotSummary>{
-          core::makeError(core::ErrorCode::internal,
-                          "Unable to load Backtest snapshot summary")};
-    } catch (...) {
-      return snapshotSummaryFailureResult();
-    }
-  }
-}
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): distinct Qt fields
 QLabel *makeLabel(const QString &text, const QString &objectName,
@@ -1350,8 +1318,11 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
                 .arg(summary.symbols.size())
                 .arg(static_cast<qulonglong>(summary.barCount)));
       });
-  sourceWatcher->setFuture(
-      QtConcurrent::run(loadSnapshotSummaryWithoutExceptions, storage));
+  using SnapshotSummaryLoader = detail::SnapshotSummaryResult (*)(
+      const bindings::PersistedBacktestStorage &) noexcept;
+  const auto snapshotSummaryLoader = static_cast<SnapshotSummaryLoader>(
+      &detail::loadSnapshotSummaryWithoutExceptions);
+  sourceWatcher->setFuture(QtConcurrent::run(snapshotSummaryLoader, storage));
   return tab;
 }
 
@@ -1720,7 +1691,7 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   root->addWidget(strategyDiagnostics);
   QObject::connect(diagnosticsToggle, &QToolButton::clicked, this,
                    [diagnosticsToggle, strategyDiagnostics] {
-                     const auto show = !strategyDiagnostics->isVisible();
+                     const auto show = strategyDiagnostics->isHidden();
                      strategyDiagnostics->setVisible(show);
                      diagnosticsToggle->setText(
                          show ? BacktestTab::tr("Hide diagnostics")

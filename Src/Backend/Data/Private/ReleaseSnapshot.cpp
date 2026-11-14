@@ -1065,7 +1065,12 @@ core::Result<void> completeSnapshotRemoval(
   const auto released = retention.release(pinId);
   if (!released.ok()) {
     std::error_code rollbackError;
-    std::filesystem::rename(stage.stagedDirectory, directory, rollbackError);
+    if (consumeFailure(
+            testing::SnapshotFailurePoint::snapshotRemovalRollback)) {
+      rollbackError = std::make_error_code(std::errc::permission_denied);
+    } else {
+      std::filesystem::rename(stage.stagedDirectory, directory, rollbackError);
+    }
     if (rollbackError) {
       return core::makeError(
           core::ErrorCode::internal,

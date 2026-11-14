@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -405,4 +406,84 @@ TEST(CsvBarStreamTest, CsvBarStream_rejectsUnsafeSourceSymbol) {
 
   ASSERT_FALSE(source.ok());
   EXPECT_EQ(source.error().code, bte::core::ErrorCode::invalidArgument);
+}
+
+TEST(CsvBarStreamTest, availableSourcesAndSymbolsScanCsvFilesOnly) {
+  constexpr std::string_view contents =
+      "symbol,ts,open,high,low,close,volume,schemaName\n"
+      "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000,ohlcv-1h\n";
+  const ScopedCsvFixture fixture{"AAPL", contents};
+  std::ofstream note{fixture.request().csvDir / "readme.txt"};
+  note << "not a market data file";
+  note.close();
+  std::filesystem::create_directory(fixture.request().csvDir / "nested");
+
+  const auto sources =
+      bte::data::CsvBarStream::availableSources(fixture.request().csvDir);
+  ASSERT_TRUE(sources.ok()) << sources.error().message;
+  ASSERT_EQ(sources.value().size(), 1U);
+  EXPECT_EQ(sources.value().front().symbol, "AAPL");
+
+  const auto symbols =
+      bte::data::CsvBarStream::availableSymbols(fixture.request().csvDir);
+  ASSERT_TRUE(symbols.ok()) << symbols.error().message;
+  EXPECT_EQ(symbols.value(), std::vector<std::string>{"AAPL"});
+}
+
+TEST(CsvBarStreamTest, availableSourcesReportsAFileThatCannotBeInspected) {
+  constexpr std::string_view contents =
+      "symbol,ts,open,high,low,close,volume,schemaName\n"
+      "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000,ohlcv-1h\n";
+  const ScopedCsvFixture fixture{"AAPL", contents};
+  std::error_code linkError;
+  std::filesystem::create_symlink(
+      "Loop.csv", fixture.request().csvDir / "Loop.csv", linkError);
+  ASSERT_FALSE(linkError) << linkError.message();
+
+  const auto sources =
+      bte::data::CsvBarStream::availableSources(fixture.request().csvDir);
+
+  ASSERT_FALSE(sources.ok());
+  EXPECT_EQ(sources.error().code, bte::core::ErrorCode::schemaMismatch);
+}
+
+TEST(CsvBarStreamTest, availableSourcesReportsMalformedCsvAndMissingDirectory) {
+  constexpr std::string_view contents =
+      "symbol,ts,open,high,low,close,volume,schemaName\n"
+      "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000,ohlcv-1h\n";
+  const ScopedCsvFixture fixture{"AAPL", contents};
+  std::ofstream malformed{fixture.request().csvDir / "BROKEN.csv"};
+  malformed << "not,a,valid,market,data,header\n";
+  malformed.close();
+
+  const auto malformedSources =
+      bte::data::CsvBarStream::availableSources(fixture.request().csvDir);
+  ASSERT_FALSE(malformedSources.ok());
+  EXPECT_EQ(malformedSources.error().code,
+            bte::core::ErrorCode::schemaMismatch);
+
+  bte::test_support::ScopedTemporaryDirectory temporary{"csv-missing-catalog"};
+  const auto missingDirectory = temporary.path() / "missing";
+  const auto missingSources =
+      bte::data::CsvBarStream::availableSources(missingDirectory);
+  ASSERT_FALSE(missingSources.ok());
+  EXPECT_EQ(missingSources.error().code, bte::core::ErrorCode::schemaMismatch);
+  const auto missingSymbols =
+      bte::data::CsvBarStream::availableSymbols(missingDirectory);
+  ASSERT_FALSE(missingSymbols.ok());
+  EXPECT_EQ(missingSymbols.error().code, bte::core::ErrorCode::schemaMismatch);
+}
+
+TEST(CsvBarStreamTest, inspectSourceRejectsSymbolsMissingFromManifest) {
+  constexpr std::string_view contents =
+      "symbol,ts,open,high,low,close,volume,schemaName\n"
+      "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000,ohlcv-1h\n";
+  const ScopedCsvFixture fixture{"AAPL", contents};
+  fixture.writeManifest("ohlcv-1h");
+
+  const auto source =
+      bte::data::CsvBarStream::inspectSource(fixture.request().csvDir, "MSFT");
+
+  ASSERT_FALSE(source.ok());
+  EXPECT_EQ(source.error().code, bte::core::ErrorCode::notFound);
 }

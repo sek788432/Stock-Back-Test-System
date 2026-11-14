@@ -10,6 +10,7 @@ add_library(
     Include/Bte/Frontend/StrategyTab.h
     Charts/ReplayBarViewport.cpp
     Charts/QtChartsCandlestickView.cpp
+    Backtest/BacktestSnapshotSummaryWorker.h
     Backtest/BacktestTab.cpp
     Replay/ReplayTab.cpp
     Replay/ReplayTabSections.cpp

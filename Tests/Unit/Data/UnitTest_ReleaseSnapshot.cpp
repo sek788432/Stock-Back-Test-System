@@ -281,6 +281,55 @@ TEST(ReleaseSnapshotTest, failedPublicationReleasesItsProvisionalSnapshotPins) {
           .ok());
 }
 
+TEST(ReleaseSnapshotTest, failedRetentionReleaseRestoresSnapshotForRetry) {
+  ScopedSnapshotFixture fixture{"remove-snapshot-release-failure"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+
+  bte::data::testing::failRetentionAfter(
+      bte::data::testing::RetentionFailurePoint::databaseOpen, 2);
+  const auto removed = bte::data::removeReleaseSnapshot(
+      fixture.store(), built.value().snapshotId);
+  bte::data::testing::clearRetentionFailure();
+
+  ASSERT_FALSE(removed.ok());
+  EXPECT_EQ(removed.error().code, bte::core::ErrorCode::internal);
+  EXPECT_TRUE(std::filesystem::is_directory(fixture.store() / "Snapshots" /
+                                            built.value().snapshotId));
+  EXPECT_FALSE(std::filesystem::exists(fixture.store() / "ArchivedSnapshots" /
+                                       built.value().snapshotId));
+  EXPECT_TRUE(bte::data::ReleaseSnapshotReader::open(fixture.store(),
+                                                     built.value().snapshotId)
+                  .ok());
+}
+
+TEST(ReleaseSnapshotTest,
+     failedSnapshotRollbackLeavesTheArchivedSnapshotRecoverable) {
+  ScopedSnapshotFixture fixture{"remove-snapshot-rollback-failure"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+
+  bte::data::testing::failRetentionAfter(
+      bte::data::testing::RetentionFailurePoint::databaseOpen, 2);
+  bte::data::testing::failSnapshotAt(
+      bte::data::testing::SnapshotFailurePoint::snapshotRemovalRollback);
+  const auto removed = bte::data::removeReleaseSnapshot(
+      fixture.store(), built.value().snapshotId);
+  bte::data::testing::clearRetentionFailure();
+  bte::data::testing::clearSnapshotFailure();
+
+  ASSERT_FALSE(removed.ok());
+  EXPECT_EQ(removed.error().code, bte::core::ErrorCode::internal);
+  EXPECT_NE(removed.error().message.find("Unable to restore snapshot"),
+            std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(fixture.store() / "Snapshots" /
+                                       built.value().snapshotId));
+  EXPECT_TRUE(std::filesystem::is_directory(
+      fixture.store() / "ArchivedSnapshots" / built.value().snapshotId));
+}
+
 TEST(ReleaseSnapshotTest,
      buildAndSelect_preservesFixedPointBarsAndExactHalfOpenRowSpans) {
   ScopedSnapshotFixture fixture{"selection"};

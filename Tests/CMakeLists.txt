@@ -298,6 +298,11 @@ if(BTE_BUILD_QT_APP)
       Qt6::Test
       Qt6::Widgets)
 
+  target_include_directories(
+    bte_backtest_frontend_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/Src/Frontend/Backtest")
+
   if(BTE_BUNDLE_MANAGED_PYTHON_RUNTIME)
     target_compile_definitions(
       bte_backtest_frontend_tests

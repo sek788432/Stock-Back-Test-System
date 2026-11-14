@@ -12,6 +12,7 @@ enum class SnapshotFailurePoint : std::uint8_t {
   artifactInspection,
   artifactRead,
   manifestWrite,
+  snapshotRemovalRollback,
   openCancellation,
   historyLookupCancellation,
   historyDataDayScanCancellation,

@@ -4,6 +4,8 @@
 #include <Bte/Bindings/ResultReplay.h>
 #include <Bte/Data/ReleaseSnapshot.h>
 
+#include "BacktestSnapshotSummaryWorker.h"
+
 #include "WaitUntil.h"
 
 #include <QAbstractButton>
@@ -33,6 +35,7 @@
 #include <QTest>
 #include <QThread>
 #include <QTimer>
+#include <QToolButton>
 
 #include <algorithm>
 #include <array>
@@ -43,6 +46,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -309,6 +313,9 @@ private slots:
   void applicationConfiguredRunnerRequiresSnapshotBeforeRun();
   void applicationConfiguredRunnerListsVerifiedSnapshotSymbols();
   void applicationConfiguredRunnerDistinguishesEmptySnapshot();
+  void snapshotSummaryWorkerContainsStandardAndUnknownExceptions();
+  void snapshotSummaryWorkerUsesFallbackWhenErrorCreationThrows();
+  void snapshotSummaryWorkerUsesFallbackForUnknownErrorCreation();
   void applicationConfiguredRunnerWiresPersistedVerification();
   void selectableConditionsSubmitTypedPlanToBackend();
   void selectableMetricsSubmitTypedPlansToBackend();
@@ -1991,9 +1998,12 @@ void BacktestTabTest::backtestDiagnosticsIncludeTerminalEvidence() {
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
   auto *diagnostics =
       tab.findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
+  auto *diagnosticsToggle =
+      tab.findChild<QToolButton *>("backtestDiagnosticsToggleButton");
   auto *drafts = tab.findChild<QComboBox *>("backtestUnsavedRunsCombo");
   QVERIFY(run != nullptr);
   QVERIFY(diagnostics != nullptr);
+  QVERIFY(diagnosticsToggle != nullptr);
   QVERIFY(drafts != nullptr);
 
   QTest::mouseClick(run, Qt::LeftButton);
@@ -2003,6 +2013,21 @@ void BacktestTabTest::backtestDiagnosticsIncludeTerminalEvidence() {
            QString{"strategy warning\norder note\n"
                    "Strategy stopped with a diagnostic.\n"
                    "Reproducibility: verified"});
+  QVERIFY(!diagnosticsToggle->isHidden());
+  QCOMPARE(diagnosticsToggle->text(), QString{"Show diagnostics"});
+  QCOMPARE(diagnosticsToggle->accessibleName(),
+           QString{"Show Backtest diagnostics"});
+  QVERIFY(diagnostics->isHidden());
+  diagnosticsToggle->click();
+  QVERIFY(!diagnostics->isHidden());
+  QCOMPARE(diagnosticsToggle->text(), QString{"Hide diagnostics"});
+  QCOMPARE(diagnosticsToggle->accessibleName(),
+           QString{"Hide Backtest diagnostics"});
+  diagnosticsToggle->click();
+  QVERIFY(diagnostics->isHidden());
+  QCOMPARE(diagnosticsToggle->text(), QString{"Show diagnostics"});
+  QCOMPARE(diagnosticsToggle->accessibleName(),
+           QString{"Show Backtest diagnostics"});
   QCOMPARE(drafts->count(), 1);
   QCOMPARE(drafts->currentData().toString(), QString{"diagnostic-result-id"});
 
@@ -2128,6 +2153,80 @@ void BacktestTabTest::applicationConfiguredRunnerDistinguishesEmptySnapshot() {
       [status] { return status->text().contains("contains no market bars"); }));
   QVERIFY(!run->isEnabled());
   QCOMPARE(symbol->count(), 0);
+}
+
+void BacktestTabTest::
+    snapshotSummaryWorkerContainsStandardAndUnknownExceptions() {
+  const auto storage = bte::bindings::PersistedBacktestStorage{};
+  const auto makeError = [](const bte::core::ErrorCode code,
+                            std::string message) {
+    return bte::core::makeError(code, std::move(message));
+  };
+  const auto standardFailure =
+      bte::frontend::detail::loadSnapshotSummaryWithoutExceptions(
+          storage,
+          [](const bte::bindings::PersistedBacktestStorage &)
+              -> bte::frontend::detail::SnapshotSummaryResult {
+            throw std::runtime_error{"snapshot summary failed"};
+          },
+          makeError);
+  QVERIFY(!standardFailure.ok());
+  QCOMPARE(standardFailure.error().code, bte::core::ErrorCode::internal);
+  QVERIFY(standardFailure.error().message.find("snapshot summary failed") !=
+          std::string::npos);
+
+  const auto unknownFailure =
+      bte::frontend::detail::loadSnapshotSummaryWithoutExceptions(
+          storage,
+          [](const bte::bindings::PersistedBacktestStorage &)
+              -> bte::frontend::detail::SnapshotSummaryResult { throw 42; },
+          makeError);
+  QVERIFY(!unknownFailure.ok());
+  QCOMPARE(unknownFailure.error().code, bte::core::ErrorCode::internal);
+  QCOMPARE(unknownFailure.error().message,
+           std::string{"Unable to load Backtest snapshot summary"});
+}
+
+void BacktestTabTest::
+    snapshotSummaryWorkerUsesFallbackWhenErrorCreationThrows() {
+  const auto storage = bte::bindings::PersistedBacktestStorage{};
+  const auto throwDuringErrorCreation = [](const bte::core::ErrorCode,
+                                           std::string) -> bte::core::Error {
+    throw std::bad_alloc{};
+  };
+
+  const auto result =
+      bte::frontend::detail::loadSnapshotSummaryWithoutExceptions(
+          storage,
+          [](const bte::bindings::PersistedBacktestStorage &)
+              -> bte::frontend::detail::SnapshotSummaryResult {
+            throw std::runtime_error{"snapshot summary failed"};
+          },
+          throwDuringErrorCreation);
+
+  QVERIFY(!result.ok());
+  QCOMPARE(result.error().code, bte::core::ErrorCode::internal);
+  QVERIFY(result.error().message.empty());
+}
+
+void BacktestTabTest::
+    snapshotSummaryWorkerUsesFallbackForUnknownErrorCreation() {
+  const auto storage = bte::bindings::PersistedBacktestStorage{};
+  const auto throwDuringErrorCreation = [](const bte::core::ErrorCode,
+                                           std::string) -> bte::core::Error {
+    throw 42;
+  };
+
+  const auto result =
+      bte::frontend::detail::loadSnapshotSummaryWithoutExceptions(
+          storage,
+          [](const bte::bindings::PersistedBacktestStorage &)
+              -> bte::frontend::detail::SnapshotSummaryResult { throw 7; },
+          throwDuringErrorCreation);
+
+  QVERIFY(!result.ok());
+  QCOMPARE(result.error().code, bte::core::ErrorCode::internal);
+  QVERIFY(result.error().message.empty());
 }
 
 void BacktestTabTest::applicationConfiguredRunnerWiresPersistedVerification() {
