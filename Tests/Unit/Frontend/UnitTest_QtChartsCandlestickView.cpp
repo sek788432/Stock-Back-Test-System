@@ -112,6 +112,7 @@ private slots:
   void setBarWindowReplacesCandles();
   void literalBarsPreserveEveryOhlcvFieldAndTimestamp();
   void longRangeDoesNotTruncateCandles();
+  void largeChartRendersViewportAndKeepsEarlierHistoryReachable();
   void missingHoursKeepObservedCandlesEvenlySpaced();
   void axesScaleOnlyVisiblePriceAndVolume();
   void flatPriceAndZeroVolumeKeepFiniteIndependentScales();
@@ -678,9 +679,12 @@ void QtChartsCandlestickViewTest::longRangeDoesNotTruncateCandles() {
   auto *series =
       qobject_cast<QCandlestickSeries *>(price->chart()->series().front());
   QVERIFY(series != nullptr);
+  QCOMPARE(static_cast<std::size_t>(series->count()),
+           visible.end - visible.first);
   const auto sets = series->sets();
-  const auto *penultimate = sets.at(candleCount - 2);
-  const auto *last = sets.at(candleCount - 1);
+  QVERIFY(sets.size() >= 2);
+  const auto *penultimate = sets.at(sets.size() - 2);
+  const auto *last = sets.back();
   const auto penultimateX =
       price->chart()
           ->mapToPosition({penultimate->timestamp(), penultimate->close()},
@@ -711,6 +715,85 @@ void QtChartsCandlestickViewTest::longRangeDoesNotTruncateCandles() {
   view.setMarkers(markers);
   qInfo("5,261-marker chart load: %lld ms", timer.elapsed());
   QCOMPARE(view.markerCount(), markers.size());
+}
+
+void QtChartsCandlestickViewTest::
+    largeChartRendersViewportAndKeepsEarlierHistoryReachable() {
+  constexpr auto candleCount = 5'000;
+  std::vector<bte::core::Bar> bars;
+  bars.reserve(candleCount);
+  const auto start = makeTimestamp(1);
+  for (auto index = 0; index < candleCount; ++index) {
+    const auto open = 100.0 + static_cast<double>(index % 17);
+    bars.push_back({.ts = start + std::chrono::hours{index},
+                    .open = open,
+                    .high = open + 2.0,
+                    .low = open - 1.0,
+                    .close = open + 1.0,
+                    .volume = 1'000'000.0 + index});
+  }
+  bte::frontend::QtChartsCandlestickView view;
+  view.resize(900, 600);
+  view.setBarWindow(bars);
+  view.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&view));
+  QCoreApplication::processEvents();
+
+  QCOMPARE(view.candleCount(), candleCount);
+  QCOMPARE(view.volumePointCount(), candleCount);
+  const auto tail = view.visibleSlots();
+  QCOMPARE(tail.end, candleCount);
+  auto *price = chartViewport(view);
+  auto *candles =
+      qobject_cast<QCandlestickSeries *>(price->chart()->series().front());
+  QVERIFY(candles != nullptr);
+  QVERIFY(static_cast<std::size_t>(candles->count()) < candleCount);
+  QCOMPARE(candles->sets().front()->timestamp(),
+           static_cast<qreal>(tail.first) * 3'600'000.0);
+  auto *volume = view.findChild<QChartView *>("replayVolumeChartView");
+  QVERIFY(volume != nullptr);
+  auto *shares = qobject_cast<QLineSeries *>(volume->chart()->series().front());
+  QVERIFY(shares != nullptr);
+  QCOMPARE(shares->count(), candles->count());
+
+  constexpr auto earlierIndex = candleCount - 80;
+  const auto earlier = bars.at(earlierIndex);
+  const auto latest = bars.back();
+  const std::array markers{
+      bte::frontend::ChartMarker{.timestamp = earlier.ts,
+                                 .price = earlier.close,
+                                 .isBuy = true,
+                                 .candleTimestamp = earlier.ts},
+      bte::frontend::ChartMarker{.timestamp = latest.ts,
+                                 .price = latest.close,
+                                 .isBuy = true,
+                                 .candleTimestamp = latest.ts},
+  };
+  view.setMarkers(markers);
+  QCOMPARE(view.markerCount(), markers.size());
+  auto *buyMarkers =
+      price->chart()->findChild<QScatterSeries *>("replayBuyMarkers");
+  QVERIFY(buyMarkers != nullptr);
+  QCOMPARE(buyMarkers->count(), 1);
+
+  const auto center = price->mapFromScene(price->chart()->plotArea().center());
+  auto reviewed = tail;
+  for (auto drag = 0; drag < 12 && reviewed.first > earlierIndex; ++drag) {
+    QTest::mousePress(price->viewport(), Qt::LeftButton, {}, center);
+    QTest::mouseMove(price->viewport(), center + QPoint{140, 0});
+    QTest::mouseRelease(price->viewport(), Qt::LeftButton, {},
+                        center + QPoint{140, 0});
+    QCoreApplication::processEvents();
+    reviewed = view.visibleSlots();
+  }
+  QVERIFY(reviewed.first <= earlierIndex);
+  QCOMPARE(view.candleCount(), candleCount);
+  QCOMPARE(view.volumePointCount(), candleCount);
+  QCOMPARE(candles->sets().front()->timestamp(),
+           static_cast<qreal>(reviewed.first) * 3'600'000.0);
+  QCOMPARE(buyMarkers->count(), 1);
+  QCOMPARE(buyMarkers->points().front().x(),
+           static_cast<qreal>(earlierIndex) * 3'600'000.0);
 }
 
 void QtChartsCandlestickViewTest::

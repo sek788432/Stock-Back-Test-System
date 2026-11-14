@@ -1,5 +1,6 @@
 #include "Bte/Frontend/ResultsTab.h"
 
+#include "ResultLibraryRequestsTestHooks.h"
 #include "WaitUntil.h"
 
 #include "Bte/Bindings/BacktestSessionVm.h"
@@ -241,6 +242,8 @@ void ResultsTabTest::corruptResultCannotOpenReplayAndKeepsReadableReason() {
   table->selectRow(0);
   QVERIFY(!view->isEnabled());
   QVERIFY(!open->isEnabled());
+  QCOMPARE(table->item(0, 1)->text(), QString{"—"});
+  QCOMPARE(table->item(0, 3)->text(), QString{"Unknown"});
   QVERIFY(table->item(0, 4)->text().startsWith("Unavailable"));
   QVERIFY(table->item(0, 4)->text().size() > 15);
 }
@@ -331,6 +334,15 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   table->selectRow(0);
   QVERIFY(view->isEnabled());
   QVERIFY(open->isEnabled());
+  const auto selectedBeforeRefresh =
+      table->item(0, 0)->data(Qt::UserRole).toString();
+  tab.refresh();
+  QVERIFY(bte::test::waitUntil(
+      [&] { return table->rowCount() == 1 && table->currentRow() >= 0; }));
+  QCOMPARE(table->item(table->currentRow(), 0)->data(Qt::UserRole).toString(),
+           selectedBeforeRefresh);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return status->text() == "1 results" && view->isEnabled(); }));
   tab.resize(1440, 900);
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
@@ -379,6 +391,12 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QVERIFY(details->text().contains("Persisted warnings:"));
   QVERIFY(details->text().contains(
       "dividendAccounting=excluded; price-return only"));
+  const auto detailsBeforeRefresh = details->text();
+  tab.refresh();
+  QVERIFY(bte::test::waitUntil(
+      [&] { return table->currentRow() >= 0 && view->isEnabled(); }));
+  QCOMPARE(details->text(), detailsBeforeRefresh);
+  view->setFocus();
   QSignalSpy replayRequested{&tab,
                              &bte::frontend::ResultsTab::openResultInReplay};
   QTest::keyClick(view, Qt::Key_Tab);
@@ -437,6 +455,29 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QCOMPARE(namedResult.value().canonicalResultHash,
            published.value().canonicalResultHash);
 
+  bte::bindings::testing::pauseNextLibraryMutation(true);
+  QTimer::singleShot(0, []() {
+    for (auto *widget : QApplication::topLevelWidgets()) {
+      if (auto *dialog = qobject_cast<QMessageBox *>(widget);
+          dialog != nullptr) {
+        dialog->button(QMessageBox::Yes)->click();
+      }
+    }
+  });
+  remove->click();
+  QVERIFY(bte::test::waitUntil(
+      [] { return bte::bindings::testing::libraryMutationPaused(); }));
+  location->setCurrentIndex(1);
+  QCOMPARE(table->rowCount(), 0);
+  QVERIFY(!restore->isEnabled());
+  bte::bindings::testing::releaseLibraryMutation();
+  QVERIFY(bte::test::waitUntil(
+      [&] { return status->text() == "No results in this location."; }));
+  QCOMPARE(table->rowCount(), 0);
+  location->setCurrentIndex(0);
+  QVERIFY(bte::test::waitUntil([&] { return table->rowCount() == 1; }));
+  table->selectRow(0);
+
   QTimer::singleShot(0, []() {
     for (auto *widget : QApplication::topLevelWidgets()) {
       if (auto *dialog = qobject_cast<QMessageBox *>(widget);
@@ -456,19 +497,20 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
       }
     }
   });
+  bte::bindings::testing::pauseNextLibraryMutation(false);
   remove->click();
-  tab.refresh();
-  QCOMPARE(table->rowCount(), 1);
+  QVERIFY(bte::test::waitUntil(
+      [] { return bte::bindings::testing::libraryMutationPaused(); }));
+  location->setCurrentIndex(1);
+  QCOMPARE(table->rowCount(), 0);
+  bte::bindings::testing::releaseLibraryMutation();
   QVERIFY(bte::test::waitUntil([&] {
     return (moved.size() == 1 || status->text().startsWith("Cannot"));
   }));
   QVERIFY2(moved.size() == 1, status->text().toUtf8().constData());
-  QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (0); }));
-  QCOMPARE(table->rowCount(), 0);
   QCOMPARE(moved.first().first().toString(),
            QString::fromStdString(run.value().resultId));
 
-  location->setCurrentIndex(1);
   QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (1); }));
   QCOMPARE(table->rowCount(), 1);
   table->selectRow(0);

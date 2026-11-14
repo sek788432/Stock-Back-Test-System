@@ -170,9 +170,18 @@ that run.
 
 The current tab keeps an explicitly labelled **Bar-only preview** keyed by
 symbol, timeframe/range, and placeholder initial capital. It has no Strategy,
-fills, or authoritative accounting. Hourly CSV and UTC-daily aggregation are
-its only supported paths; unsupported timeframe choices are not presented, and
-a preview load failure still becomes an empty collection.
+fills, or authoritative accounting. Declared hourly and daily CSV sources are
+supported. Hourly sources may also be aggregated into UTC-daily output; daily
+sources remain daily and cannot be read as hourly. Other source timeframes are
+not offered.
+CSV preview reads run on an independently cancellable worker and start only
+after the user selects **Load**. Editing preview inputs clears the old bars and
+marks the preview as unloaded without scanning CSVs. Typed failures and valid
+empty ranges have separate messages. Rewind reuses the loaded bars in memory.
+The Preview symbol picker is populated from `Symbols.txt` intersected with the
+source manifest; symbols with unsupported declared timeframes are omitted.
+Loading verifies the selected CSV's exact-byte digest and canonical row symbol
+before presenting bars.
 
 The implemented limited **Result Replay** mode asynchronously lists and opens
 validated `.bteresult` artifacts and retained Data Segments. It supports Hourly
@@ -182,8 +191,13 @@ candle prefix, volume, synchronized persisted fill markers/rows, post-slice
 portfolio values, partial-day labelling, and terminal reasons. Hourly can replay
 every saved hourly candle and UTC Daily every aggregate daily candle over the
 same saved range. Changing timeframe preserves the current UTC date when
-that date exists in the destination timeline. Replay setup is collapsed by
-default behind a keyboard-focusable **Show replay setup** toggle. The chart has
+that date exists in the destination timeline. Within that date it selects the
+latest candle at or before the previous candle's timestamp, or the first
+candle of that date when the anchor precedes it. Replay setup is collapsed by
+default behind a keyboard-focusable **Show replay setup** toggle. The active
+preview source or Result identity, timeframe, and Result-open failure remain
+visible while setup is collapsed. The expanded setup keeps Load reachable at
+the tested 1024×768 size without horizontal scrolling. The chart has
 a 500-pixel minimum height, occupies at least 55% of the Replay viewport at the
 tested 1024×768, 1200×800, and 1440×900 sizes, and shares a vertical splitter
 with the portfolio/trade details so users can adjust their relative height.

@@ -5,6 +5,7 @@
 // IWYU pragma: no_include "Bte/Results/ResultStore.h"
 
 #include "Bte/Bindings/ReplayDataLoader.h"
+#include "Bte/Bindings/ReplayPreviewRequests.h"
 #include "Bte/Bindings/ReplaySessionVm.h"
 #include "Bte/Bindings/ResultCatalogSnapshot.h"
 #include "Bte/Bindings/ResultReplay.h"
@@ -67,7 +68,6 @@
 #include "Bte/Core/Bar.h"
 
 namespace bte::frontend {
-using bte::bindings::loadReplayBars;
 using bte::bindings::ReplaySessionVm;
 
 namespace {
@@ -136,6 +136,7 @@ struct ReplayTab::State final {
 
   std::unique_ptr<bindings::ResultReplayRequests> catalogRequests;
   std::unique_ptr<bindings::ResultReplayRequests> openRequests;
+  std::unique_ptr<bindings::ReplayPreviewRequests> previewRequests;
   std::shared_ptr<bindings::ResultReplay> resultReplay;
   const bindings::ResultReplay *chartedResultReplay = nullptr;
   std::size_t chartedFrameCount = 0;
@@ -163,6 +164,9 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
   state_->openRequests = std::make_unique<bindings::ResultReplayRequests>(
       std::move(resultStore), std::move(dataStore), this);
   state_->openRequests->setObjectName("resultReplayOpenRequests");
+  state_->previewRequests =
+      std::make_unique<bindings::ReplayPreviewRequests>(this);
+  state_->previewRequests->setObjectName("replayPreviewRequests");
   setObjectName("replayTab");
   setAccessibleName("K-line replay tab");
   setStyleSheet(replayTabStyleSheet());
@@ -197,6 +201,10 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
   title->setObjectName("replayTitleLabel");
   title->setAccessibleName("K-line Replay");
   headerText->addWidget(title);
+  auto *activeSource = std::make_unique<QLabel>(this).release();
+  activeSource->setObjectName("replayActiveSourceLabel");
+  activeSource->setWordWrap(true);
+  headerText->addWidget(activeSource);
   headerRow->addLayout(headerTextOwner.release());
   headerRow->addStretch(1);
   root->addLayout(headerRowOwner.release());
@@ -207,6 +215,20 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
   root->addWidget(recoveryNotices);
 
   const auto setup = makeReplaySetupControls(this);
+  setup.symbolCombo->clear();
+  const auto csvSymbols = bindings::loadBacktestSymbols();
+  if (csvSymbols.ok()) {
+    for (const auto &symbol : csvSymbols.value()) {
+      setup.symbolCombo->addItem(symbol);
+    }
+    const auto defaultSymbol = setup.symbolCombo->findText("AAPL");
+    if (defaultSymbol >= 0) {
+      setup.symbolCombo->setCurrentIndex(defaultSymbol);
+    }
+  }
+  const auto previewSourceAvailable =
+      csvSymbols.ok() && !csvSymbols.value().empty();
+  setup.loadButton->setEnabled(previewSourceAvailable);
   auto *setupToggle = std::make_unique<QToolButton>(this).release();
   setupToggle->setObjectName("replaySetupToggleButton");
   setupToggle->setAccessibleName("Show or hide replay setup");
@@ -479,9 +501,16 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
     }
   };
 
-  const auto reloadBars = [this, stopPlayback, setup, tradeLog, replaySession,
-                           resetVisibleReplay]() {
+  const auto cancelPreview = [this, setup, previewSourceAvailable] {
+    state_->previewRequests->cancel();
+    setup.loadButton->setEnabled(previewSourceAvailable);
+    setup.loadButton->setText(tr("Load"));
+  };
+  const auto clearPreview = [this, cancelPreview, stopPlayback, setup, tradeLog,
+                             replaySession, activeSource,
+                             resetVisibleReplay]() {
     stopPlayback();
+    cancelPreview();
     state_->openRequests->cancel();
     state_->resultMode = false;
     state_->openingResult = false;
@@ -489,16 +518,56 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
     state_->requestedResultId.clear();
     state_->resultReplay.reset();
     setup.partialLabel->setVisible(false);
-    setLabelText(setup.resultStatusLabel, tr("Bar-only preview"));
+    setLabelText(setup.resultStatusLabel,
+                 tr("Preview settings changed — select Load"));
+    setLabelText(activeSource, tr("Preview — %1 — %2")
+                                   .arg(setup.symbolCombo->currentText(),
+                                        setup.schemaCombo->currentText()));
     tradeLog.table->setRowCount(0);
     replaySession->setInitialCapital(setup.initialCapital->value());
-    replaySession->reset(loadReplayBars(
-        setup.symbolCombo->currentText(), setup.schemaCombo->currentText(),
-        setup.startDate->date(), setup.endDate->date()));
+    replaySession->reset({});
     resetVisibleReplay();
     if (std::exchange(state_->refreshCatalogAfterOpen, false)) {
       state_->reloadCatalog();
     }
+  };
+  const auto loadPreview = [this, setup, activeSource, clearPreview,
+                            resetVisibleReplay, replaySession]() {
+    clearPreview();
+    setLabelText(setup.resultStatusLabel, tr("Loading CSV preview…"));
+    setLabelText(activeSource, tr("Loading CSV preview…"));
+    setup.loadButton->setEnabled(false);
+    setup.loadButton->setText(tr("Loading…"));
+    state_->previewRequests->request(
+        setup.symbolCombo->currentText(), setup.schemaCombo->currentText(),
+        setup.startDate->date(), setup.endDate->date(),
+        [setup, activeSource, replaySession, resetVisibleReplay](
+            bindings::ReplayPreviewRequests::PreviewResult result) mutable {
+          setup.loadButton->setEnabled(true);
+          setup.loadButton->setText(tr("Load"));
+          if (!result.ok()) {
+            setLabelText(
+                setup.resultStatusLabel,
+                tr("Cannot load preview — %1")
+                    .arg(QString::fromStdString(result.error().message)));
+            setLabelText(activeSource, setup.resultStatusLabel->text());
+            return;
+          }
+          auto bars = std::move(result).value();
+          if (bars.empty()) {
+            setLabelText(setup.resultStatusLabel, tr("No bars in this range"));
+            setLabelText(activeSource, setup.resultStatusLabel->text());
+          } else {
+            setLabelText(setup.resultStatusLabel,
+                         tr("Bar-only preview — %1 bars").arg(bars.size()));
+            setLabelText(activeSource,
+                         tr("Preview — %1 — %2")
+                             .arg(setup.symbolCombo->currentText(),
+                                  setup.schemaCombo->currentText()));
+          }
+          replaySession->reset(std::move(bars));
+          resetVisibleReplay();
+        });
   };
 
   QObject::connect(playback.stepForwardButton, &QToolButton::clicked, this,
@@ -525,7 +594,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
   QObject::connect(
       playback.playPauseButton, &QToolButton::clicked, this,
       [this, replayTimer, stopPlayback, renderResult, setPlaying, advanceOneBar,
-       playback, replaySession, setup, resetVisibleReplay]() {
+       playback, replaySession, resetVisibleReplay]() {
         if (replayTimer->isActive()) {
           stopPlayback();
           return;
@@ -553,10 +622,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
           return;
         }
         if (replaySession->currentIndex() >= replaySession->totalBars()) {
-          replaySession->reset(loadReplayBars(setup.symbolCombo->currentText(),
-                                              setup.schemaCombo->currentText(),
-                                              setup.startDate->date(),
-                                              setup.endDate->date()));
+          replaySession->rewind();
           resetVisibleReplay();
         }
         setPlaying(true);
@@ -607,13 +673,14 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
                    [replayTimer](const QString &speed) {
                      replayTimer->setInterval(timerIntervalForSpeed(speed));
                    });
-  QObject::connect(setup.loadButton, &QPushButton::clicked, this, reloadBars);
+  QObject::connect(setup.loadButton, &QPushButton::clicked, this, loadPreview);
   QObject::connect(setup.symbolCombo, &QComboBox::currentTextChanged, this,
-                   reloadBars);
+                   clearPreview);
   QObject::connect(setup.schemaCombo, &QComboBox::currentTextChanged, this,
-                   reloadBars);
-  QObject::connect(setup.startDate, &QDateEdit::dateChanged, this, reloadBars);
-  QObject::connect(setup.endDate, &QDateEdit::dateChanged, this, reloadBars);
+                   clearPreview);
+  QObject::connect(setup.startDate, &QDateEdit::dateChanged, this,
+                   clearPreview);
+  QObject::connect(setup.endDate, &QDateEdit::dateChanged, this, clearPreview);
   QObject::connect(
       setup.initialCapital, qOverload<double>(&QDoubleSpinBox::valueChanged),
       this, [this, replaySession, updateLegacyPortfolio](const double capital) {
@@ -648,12 +715,14 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
   playback.followLatestButton->setEnabled(false);
   playback.fitReachedBarsButton->setEnabled(false);
 
-  state_->requestOpen = [this, setup, stopPlayback, renderResult](
+  state_->requestOpen = [this, cancelPreview, setup, stopPlayback, renderResult,
+                         activeSource](
                             const QString &requestedId,
                             const std::optional<core::Timestamp> cursorAnchor,
                             const bool reloadCatalogAfterOpen) {
     const auto resultId = requestedId.trimmed();
     stopPlayback();
+    cancelPreview();
     state_->openRequests->cancel();
     // Loading, failed and cleared results must never resume the CSV preview.
     state_->resultMode = true;
@@ -663,6 +732,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
     renderResult();
     if (resultId.isEmpty()) {
       setLabelText(setup.resultStatusLabel, tr("Select a saved result"));
+      setLabelText(activeSource, tr("Select a saved result"));
       return;
     }
     const auto catalogIndex =
@@ -678,6 +748,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
           tr("Result unavailable — %1")
               .arg(setup.resultCombo->itemData(catalogIndex, Qt::ToolTipRole)
                        .toString()));
+      setLabelText(activeSource, setup.resultStatusLabel->text());
       return;
     }
     state_->resultRequestMade = true;
@@ -688,6 +759,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
     }
     setLabelText(setup.resultStatusLabel,
                  tr("Loading result %1…").arg(resultId));
+    setLabelText(activeSource, tr("Loading result %1…").arg(resultId));
     setup.partialLabel->setVisible(false);
     state_->openingResult = true;
     const auto timeframe = setup.resultTimeframeCombo->currentIndex() == 0
@@ -695,7 +767,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
                                : bindings::ResultReplayTimeframe::dailyUtc;
     state_->openRequests->requestOpen(
         resultId.toStdString(), timeframe,
-        [this, setup, resultId, renderResult, cursorAnchor,
+        [this, setup, resultId, renderResult, cursorAnchor, activeSource,
          refreshCatalogAfterOpen](
             const bindings::ResultReplayRequests::OpenResult &opened) {
           state_->openingResult = false;
@@ -707,6 +779,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
                 setup.resultStatusLabel,
                 tr("Cannot open result — %1")
                     .arg(QString::fromStdString(opened.error().message)));
+            setLabelText(activeSource, setup.resultStatusLabel->text());
             if (refreshCatalog) {
               state_->reloadCatalog();
             }
@@ -716,12 +789,24 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
           state_->resultMode = true;
           if (cursorAnchor.has_value()) {
             const auto timeline = state_->resultReplay->timeline();
+            const auto day =
+                std::chrono::floor<std::chrono::days>(*cursorAnchor);
+            const auto firstOnDay = std::ranges::lower_bound(
+                timeline, day, {},
+                [](const auto &frame) { return frame.candle.ts; });
             const auto position = std::ranges::upper_bound(
                 timeline, *cursorAnchor, {},
                 [](const auto &frame) { return frame.candle.ts; });
-            if (position != timeline.begin()) {
+            const auto hasDay =
+                firstOnDay != timeline.end() &&
+                firstOnDay->candle.ts < day + std::chrono::days{1};
+            const auto selected = hasDay && position == firstOnDay ? firstOnDay
+                                  : position != timeline.begin()
+                                      ? position - 1
+                                      : timeline.begin();
+            if (selected != timeline.end()) {
               const auto index =
-                  static_cast<std::size_t>(position - timeline.begin() - 1);
+                  static_cast<std::size_t>(selected - timeline.begin());
               (void)state_->resultReplay->seek(index);
             }
           }
@@ -733,6 +818,10 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
                         .arg(resultId,
                              QString::fromStdString(
                                  state_->resultReplay->terminalReason())));
+          setLabelText(
+              activeSource,
+              tr("%1 — %2").arg(setup.resultStatusLabel->text(),
+                                setup.resultTimeframeCombo->currentText()));
           renderResult();
           if (refreshCatalog) {
             state_->reloadCatalog();
@@ -788,14 +877,31 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
         }
       });
 
-  reloadBars();
+  replaySession->setInitialCapital(setup.initialCapital->value());
+  replaySession->reset({});
+  resetVisibleReplay();
+  if (!csvSymbols.ok() || csvSymbols.value().empty()) {
+    const auto message =
+        csvSymbols.ok()
+            ? tr("No declared CSV sources are available")
+            : tr("CSV source catalog is unavailable — %1")
+                  .arg(QString::fromStdString(csvSymbols.error().message));
+    setLabelText(setup.resultStatusLabel, message);
+    setLabelText(activeSource, message);
+  } else {
+    setLabelText(setup.resultStatusLabel,
+                 tr("Select Load to preview CSV bars"));
+    setLabelText(activeSource, tr("Preview — %1 — %2 (not loaded)")
+                                   .arg(setup.symbolCombo->currentText(),
+                                        setup.schemaCombo->currentText()));
+  }
 
   state_->reloadCatalog = [this, setup, recoveryNotices] {
     state_->catalogRequests->requestCatalog(
         [this, setup, recoveryNotices](
             const bindings::ResultReplayRequests::CatalogResult &catalog) {
           if (!catalog.ok()) {
-            if (!state_->resultRequestMade) {
+            if (!state_->resultRequestMade && state_->resultMode) {
               setLabelText(
                   setup.resultStatusLabel,
                   tr("Cannot load saved results — %1")
@@ -830,7 +936,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
               model->item(index)->setEnabled(summary.available);
             }
           }
-          if (!state_->resultRequestMade) {
+          if (!state_->resultRequestMade && state_->resultMode) {
             setLabelText(setup.resultStatusLabel,
                          catalog.value().entries.empty()
                              ? tr("No saved Backtest results")

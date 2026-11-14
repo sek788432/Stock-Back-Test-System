@@ -1,6 +1,7 @@
 #include "Bte/Frontend/ReplayTab.h"
 
 #include "Bte/Bindings/BacktestSessionVm.h"
+#include "Bte/Bindings/ResultReplayRequests.h"
 #include "Bte/Core/Time.h"
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Frontend/QtChartsCandlestickView.h"
@@ -16,11 +17,13 @@
 #include <QChartView>
 #include <QComboBox>
 #include <QDate>
+#include <QDateEdit>
 #include <QDateTime>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QGraphicsItem>
 #include <QGraphicsScene>
+#include <QGroupBox>
 #include <QLabel>
 #include <QLineF>
 #include <QMetaObject>
@@ -30,12 +33,14 @@
 #include <QSignalSpy>
 #include <QSlider>
 #include <QTableWidget>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTime>
 #include <QTimeZone>
 #include <QTimer>
 #include <QToolButton>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -82,7 +87,6 @@ class ResultReplayTabTest final : public QObject {
 
 private slots:
   void initTestCase();
-  void cleanupTestCase();
   void rapidSwitchRejectsStaleCompletionAndPresentsExactFirstFrame();
   void resultControlsAndPersistedFillDetailsAreAccessible();
   void portfolioDisplaysRealizedAndUnrealizedPnlDuringReplay();
@@ -92,12 +96,15 @@ private slots:
   void selectionWhilePlayingStopsPriorPlayback();
   void timeframeChangeDuringOpenReplacesThePendingRequest();
   void timeframeSwitchKeepsTheProgressivePrefixAndCurrentDate();
+  void collapsedSetupShowsActiveSourceAndOpenFailure();
+  void catalogWorkerExceptionCompletesAndCanRetry();
   void resultControlsCoverEmptyTerminalUnavailableAndNavigationBoundaries();
   void catalogEmptyAndFailureStatesArePresented();
   void configuredDefaultStoreUsesEnvironmentOverride();
   void tabOwnsRequestWorkerAndDestroysItWithPendingOpen();
   void maximumPlaybackBatchesFramesWithoutTruncatingReachedCandles();
   void multiDaySelectableFillsAppearOnlyWhenPlaybackReachesTheirBars();
+  void resultSeekSliderCoalescesDragAndKeepsKeyboardSeek();
   void longRangeSeekPresentsEveryReachedCandleAndFill();
   void maximumPlaybackStopsAtAndAfterTheFinalFrame();
   void trashedActiveResultStopsReplayAndClearsSelection();
@@ -111,6 +118,7 @@ private slots:
   void selectorOpenDefersVisibilityRefresh();
 
 private:
+  QTemporaryDir temporaryDirectory_;
   std::filesystem::path root_;
   std::string snapshotId_;
   std::string firstResultId_;
@@ -159,7 +167,8 @@ void ResultReplayTabTest::selectorOpenDefersVisibilityRefresh() {
       store.value()->renameResult(secondResultId_, name.toStdString()).ok());
   if (completion == "preview") {
     load->click();
-    QCOMPARE(status->text(), QString{"Bar-only preview"});
+    QVERIFY(bte::test::waitUntil(
+        [&] { return status->text().startsWith("Bar-only preview —"); }));
   } else {
     if (completion == "failure") {
       selector->setCurrentText(QString(32, '0'));
@@ -270,7 +279,23 @@ void ResultReplayTabTest::resultWithoutFramesCannotFallBackToPreview() {
           cash && selector && speed);
   QVERIFY(bte::test::waitUntil([&] { return selector->count() > 0; }));
 
-  // Leave a real preview cursor behind before entering Result Replay.
+  auto *symbol = tab.findChild<QComboBox *>("replaySymbolCombo");
+  auto *schema = tab.findChild<QComboBox *>("replaySchemaCombo");
+  auto *startDate = tab.findChild<QDateEdit *>("replayStartDateEdit");
+  auto *endDate = tab.findChild<QDateEdit *>("replayEndDateEdit");
+  QVERIFY(symbol && schema && startDate && endDate);
+  QVERIFY(symbol->count() > 0);
+  symbol->setCurrentIndex(0);
+  schema->setCurrentText("ohlcv-1h");
+  startDate->setDate(QDate{2018, 5, 1});
+  endDate->setDate(QDate{2018, 5, 2});
+  QVERIFY(load->isEnabled());
+  load->click();
+  QVERIFY(bte::test::waitUntil(
+      [&] { return status->text().startsWith("Bar-only preview —"); }));
+
+  // Leave a real, explicitly loaded preview cursor behind before opening a
+  // saved Result. Pending or failed Result opens must not fall back to it.
   step->click();
   QCOMPARE(chart->candleCount(), 1U);
   const auto validId = QString::fromStdString(firstResultId_);
@@ -312,6 +337,8 @@ void ResultReplayTabTest::resultWithoutFramesCannotFallBackToPreview() {
   // An explicit preview load is the way back; valid results remain usable.
   load->click();
   bte::bindings::testing::clearResultReplayRequestHooks();
+  QVERIFY(bte::test::waitUntil(
+      [&] { return status->text().startsWith("Bar-only preview —"); }));
   step->click();
   QCOMPARE(chart->candleCount(), 1U);
   tab.openResult(validId);
@@ -360,8 +387,8 @@ void ResultReplayTabTest::
 }
 
 void ResultReplayTabTest::initTestCase() {
-  root_ = std::filesystem::temp_directory_path() / "bte-result-replay-tab";
-  std::filesystem::remove_all(root_);
+  QVERIFY(temporaryDirectory_.isValid());
+  root_ = temporaryDirectory_.path().toStdString();
   std::filesystem::create_directories(root_ / "Source");
   std::ofstream source{root_ / "Source" / "SYN.csv"};
   source << "symbol,ts,open,high,low,close,volume,schemaName\n"
@@ -374,10 +401,12 @@ void ResultReplayTabTest::initTestCase() {
   auto timestamp = QDateTime{QDate{2024, 1, 1}, QTime{0, 0}, QTimeZone::UTC};
   for (auto index = 0; index < 520; ++index) {
     const auto open = 100 + (index % 7);
-    largeSource << "BIG,"
-                << timestamp.toString("yyyy-MM-dd HH:mm:ss+00:00").toStdString()
-                << ',' << open << ',' << open + 2 << ',' << open - 1 << ','
-                << open + 1 << ',' << 1'000 + index << ",ohlcv-1h\n";
+    const auto barTimestamp = index == 48 ? timestamp.addSecs(1800) : timestamp;
+    largeSource
+        << "BIG,"
+        << barTimestamp.toString("yyyy-MM-dd HH:mm:ss+00:00").toStdString()
+        << ',' << open << ',' << open + 2 << ',' << open - 1 << ',' << open + 1
+        << ',' << 1'000 + index << ",ohlcv-1h\n";
     timestamp = timestamp.addSecs(3'600);
   }
   largeSource.close();
@@ -516,10 +545,6 @@ void ResultReplayTabTest::initTestCase() {
   unavailable << "corrupt";
 }
 
-void ResultReplayTabTest::cleanupTestCase() {
-  std::filesystem::remove_all(root_);
-}
-
 void ResultReplayTabTest::externalOpenDefersCatalogRefreshUntilOpenCompletes() {
   const auto resultRoot = root_ / "DeferredStore";
   bte::frontend::ReplayTab tab{resultRoot, root_ / "Data"};
@@ -527,6 +552,7 @@ void ResultReplayTabTest::externalOpenDefersCatalogRefreshUntilOpenCompletes() {
   auto *status = tab.findChild<QLabel *>("replayResultStatusLabel");
   QVERIFY(selector != nullptr);
   QVERIFY(status != nullptr);
+  tab.openResult(QString{});
   QVERIFY(bte::test::waitUntil(
       [&] { return status->text() == "No saved Backtest results"; }));
 
@@ -745,6 +771,70 @@ void ResultReplayTabTest::
   QCOMPARE(seek->value(), 48);
   QCOMPARE(chart->candleCount(), 49U);
   QCOMPARE(chart->markerCount(), 1U);
+
+  timeframe->setCurrentIndex(1);
+  QVERIFY(bte::test::waitUntil([&] { return seek->maximum() == 21; }));
+  QCOMPARE(seek->value(), 2);
+  timeframe->setCurrentIndex(0);
+  QVERIFY(bte::test::waitUntil([&] { return seek->maximum() == 519; }));
+  QCOMPARE(seek->value(), 48);
+  QCOMPARE(chart->candleCount(), 49U);
+
+  seek->setValue(0);
+  timeframe->setCurrentIndex(1);
+  QVERIFY(bte::test::waitUntil([&] { return seek->maximum() == 21; }));
+  QCOMPARE(seek->value(), 0);
+  timeframe->setCurrentIndex(0);
+  QVERIFY(bte::test::waitUntil([&] { return seek->maximum() == 519; }));
+  QCOMPARE(seek->value(), 0);
+
+  seek->setValue(519);
+  timeframe->setCurrentIndex(1);
+  QVERIFY(bte::test::waitUntil([&] { return seek->maximum() == 21; }));
+  QCOMPARE(seek->value(), 21);
+  timeframe->setCurrentIndex(0);
+  QVERIFY(bte::test::waitUntil([&] { return seek->maximum() == 519; }));
+  QCOMPARE(seek->value(), 504);
+  QCOMPARE(chart->candleCount(), 505U);
+}
+
+void ResultReplayTabTest::collapsedSetupShowsActiveSourceAndOpenFailure() {
+  bte::frontend::ReplayTab tab{root_ / "Store", root_ / "Data"};
+  auto *setup = tab.findChild<QGroupBox *>("replaySetupBox");
+  auto *active = tab.findChild<QLabel *>("replayActiveSourceLabel");
+  auto *status = tab.findChild<QLabel *>("replayResultStatusLabel");
+  auto *symbol = tab.findChild<QComboBox *>("replaySymbolCombo");
+  QVERIFY(setup && active && status && symbol);
+  QVERIFY(setup->isHidden());
+  QVERIFY(active->text().contains("Preview"));
+  QVERIFY(!symbol->currentText().isEmpty());
+  QVERIFY(active->text().contains(symbol->currentText()));
+  tab.openResult(QString::fromStdString(firstResultId_));
+  QVERIFY(bte::test::waitUntil([&] {
+    return active->text().contains(QString::fromStdString(firstResultId_)) &&
+           active->text().contains("Hourly") &&
+           status->text().startsWith("Result ");
+  }));
+  tab.openResult(QString(32, '0'));
+  QVERIFY(bte::test::waitUntil(
+      [&] { return active->text().contains("Cannot open result"); }));
+  QVERIFY(setup->isHidden());
+}
+
+void ResultReplayTabTest::catalogWorkerExceptionCompletesAndCanRetry() {
+  bte::bindings::ResultReplayRequests requests{root_ / "Store", root_ / "Data"};
+  bte::bindings::testing::throwNextReplayCatalogRequest();
+  std::optional<bte::bindings::ResultReplayRequests::CatalogResult> result;
+  requests.requestCatalog(
+      [&result](auto value) { result.emplace(std::move(value)); });
+  QVERIFY(bte::test::waitUntil([&] { return result.has_value(); }));
+  QVERIFY(!result->ok());
+  QCOMPARE(result->error().code, bte::core::ErrorCode::internal);
+  result.reset();
+  requests.requestCatalog(
+      [&result](auto value) { result.emplace(std::move(value)); });
+  QVERIFY(bte::test::waitUntil([&] { return result.has_value(); }));
+  QVERIFY(result->ok());
 }
 
 void ResultReplayTabTest::resultControlsAndPersistedFillDetailsAreAccessible() {
@@ -997,6 +1087,7 @@ void ResultReplayTabTest::catalogEmptyAndFailureStatesArePresented() {
   bte::frontend::ReplayTab empty{emptyRoot / "Store", root_ / "Data"};
   auto *emptyStatus = empty.findChild<QLabel *>("replayResultStatusLabel");
   QVERIFY(emptyStatus != nullptr);
+  empty.openResult(QString{});
   QVERIFY(bte::test::waitUntil(
       [&] { return emptyStatus->text() == "No saved Backtest results"; }));
 
@@ -1007,6 +1098,7 @@ void ResultReplayTabTest::catalogEmptyAndFailureStatesArePresented() {
   bte::frontend::ReplayTab failed{blocked, root_ / "Data"};
   auto *failedStatus = failed.findChild<QLabel *>("replayResultStatusLabel");
   QVERIFY(failedStatus != nullptr);
+  failed.openResult(QString{});
   QVERIFY(bte::test::waitUntil([&] {
     return failedStatus->text().startsWith("Cannot load saved results");
   }));
@@ -1020,6 +1112,7 @@ void ResultReplayTabTest::configuredDefaultStoreUsesEnvironmentOverride() {
     bte::frontend::ReplayTab tab;
     auto *status = tab.findChild<QLabel *>("replayResultStatusLabel");
     QVERIFY(status != nullptr);
+    tab.openResult(QString{});
     QVERIFY(bte::test::waitUntil(
         [&] { return status->text() == "No saved Backtest results"; }));
   }
@@ -1344,6 +1437,59 @@ void ResultReplayTabTest::longRangeSeekPresentsEveryReachedCandleAndFill() {
   QCOMPARE(trades->item(0, 0)->text(), QString{"2024-01-01T01:00:00Z"});
   QCOMPARE(trades->item(6'792, 0)->text(),
            start.addSecs(23'773 * 3'600).toString(Qt::ISODate));
+
+  std::vector<qint64> dragHandlingMicroseconds;
+  std::vector<qint64> releasePresentationMicroseconds;
+  dragHandlingMicroseconds.reserve(20);
+  releasePresentationMicroseconds.reserve(20);
+  for (auto sample = 0; sample < 22; ++sample) {
+    const auto cycle = sample % 4;
+    const auto target = cycle == 0   ? (barCount * 3) / 10
+                        : cycle == 1 ? (barCount * 8) / 10
+                        : cycle == 2 ? barCount / 10
+                                     : (barCount * 9) / 10;
+    const auto startPosition = seek->value();
+    QElapsedTimer dragTimer;
+    dragTimer.start();
+    seek->setSliderDown(true);
+    for (auto stepIndex = 1; stepIndex <= 8; ++stepIndex) {
+      seek->setSliderPosition(startPosition +
+                              ((target - startPosition) * stepIndex) / 8);
+      QCoreApplication::processEvents();
+    }
+    const auto dragHandling = dragTimer.nsecsElapsed() / 1'000;
+    QCOMPARE(seek->value(), startPosition);
+    QCOMPARE(chart->candleCount(), static_cast<std::size_t>(startPosition + 1));
+
+    QElapsedTimer releaseTimer;
+    releaseTimer.start();
+    seek->setSliderDown(false);
+    QCoreApplication::processEvents();
+    QVERIFY(bte::test::waitUntil([&] {
+      return seek->value() == target &&
+             chart->candleCount() == static_cast<std::size_t>(target + 1);
+    }));
+    const auto releasePresentation = releaseTimer.nsecsElapsed() / 1'000;
+    if (sample >= 2) {
+      dragHandlingMicroseconds.push_back(dragHandling);
+      releasePresentationMicroseconds.push_back(releasePresentation);
+    }
+  }
+  const auto nearestRank = [](std::vector<qint64> samples,
+                              const std::size_t rank) {
+    std::ranges::sort(samples);
+    return samples.at(rank - 1);
+  };
+  qInfo("23,777-bar slider drag handling p50/p95: %lld/%lld us; release-to-"
+        "presentation p50/p95: %lld/%lld us (20 samples each)",
+        nearestRank(dragHandlingMicroseconds, 10),
+        nearestRank(dragHandlingMicroseconds, 19),
+        nearestRank(releasePresentationMicroseconds, 10),
+        nearestRank(releasePresentationMicroseconds, 19));
+
+  seek->setValue(barCount - 1);
+  QCOMPARE(chart->candleCount(), static_cast<std::size_t>(barCount));
+  QCOMPARE(trades->rowCount(), 6'793);
   const auto cursorBeforeFollow = seek->value();
   const auto resultBeforeFollow = status->text();
   QVERIFY(resultBeforeFollow.contains(
@@ -1364,6 +1510,39 @@ void ResultReplayTabTest::longRangeSeekPresentsEveryReachedCandleAndFill() {
   QCOMPARE(chart->candleCount(), 1U);
   QCOMPARE(chart->markerCount(), 0U);
   QCOMPARE(trades->rowCount(), 0);
+}
+
+void ResultReplayTabTest::resultSeekSliderCoalescesDragAndKeepsKeyboardSeek() {
+  bte::frontend::ReplayTab tab{root_ / "Store", root_ / "Data"};
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  auto *const seek = tab.findChild<QSlider *>("replaySeekSlider");
+  auto *const status = tab.findChild<QLabel *>("replayResultStatusLabel");
+  auto *const chart = tab.findChild<bte::frontend::QtChartsCandlestickView *>(
+      "replayCandlestickChartView");
+  QVERIFY(seek != nullptr);
+  QVERIFY(status != nullptr);
+  QVERIFY(chart != nullptr);
+  tab.openResult(QString::fromStdString(largeResultId_));
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text().startsWith("Result ") && seek->maximum() == 519;
+  }));
+
+  QCOMPARE(seek->hasTracking(), false);
+  QCOMPARE(chart->candleCount(), 1U);
+  seek->setSliderDown(true);
+  seek->setSliderPosition(420);
+  QCOMPARE(chart->candleCount(), 1U);
+  seek->setSliderPosition(seek->maximum());
+  QCOMPARE(chart->candleCount(), 1U);
+  seek->setSliderDown(false);
+  QCOMPARE(seek->value(), seek->maximum());
+  QCOMPARE(chart->candleCount(), 520U);
+
+  QTest::keyClick(seek, Qt::Key_Home);
+  QCOMPARE(seek->value(), 0);
+  QCOMPARE(chart->candleCount(), 1U);
 }
 
 void ResultReplayTabTest::maximumPlaybackStopsAtAndAfterTheFinalFrame() {

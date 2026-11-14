@@ -374,6 +374,15 @@ public:
     visibleEnd_ = 0;
   }
 
+  void removeBefore(const qreal earliestTime) {
+    const auto first = std::lower_bound(
+        entries_.begin(), entries_.end(), earliestTime,
+        [](const Entry &entry, const qreal time) { return entry.time < time; });
+    entries_.erase(entries_.begin(), first);
+    visibleFirst_ = 0;
+    visibleEnd_ = 0;
+  }
+
   void append(const core::Bar &bar, const qreal slot) {
     auto rectangle = std::make_unique<QGraphicsRectItem>(&chart_);
     const auto rising = bar.close >= bar.open;
@@ -611,7 +620,10 @@ void QtChartsCandlestickView::setBarWindow(
   volume_->clear();
   volumeBarLayer_->clear();
   bars_.clear();
+  markers_.clear();
   slotByTimestamp_.clear();
+  renderedFirst_ = 0;
+  renderedEnd_ = 0;
   viewport_.reset();
   viewport_.setReachedCount(0);
   reservedLabelWidth_ = 0.0;
@@ -628,22 +640,35 @@ void QtChartsCandlestickView::appendBar(const core::Bar &bar) {
 
 void QtChartsCandlestickView::appendBars(
     const std::span<const core::Bar> bars) {
-  QList<QCandlestickSet *> candleSets;
-  QList<QPointF> volumePoints;
-  std::vector<core::Bar> validBars;
-  std::vector<std::unique_ptr<QCandlestickSet>> candleOwners;
-  candleSets.reserve(static_cast<qsizetype>(bars.size()));
-  volumePoints.reserve(static_cast<qsizetype>(bars.size()));
-  candleOwners.reserve(bars.size());
-  validBars.reserve(bars.size());
   for (const auto &bar : bars) {
     if (bar.isValid()) {
-      const auto slot = toSlotCoordinate(bars_.size() + validBars.size());
-      candleOwners.emplace_back(makeCandleSet(bar, slot));
-      candleSets.push_back(candleOwners.back().get());
-      volumePoints.emplace_back(slot, bar.volume);
-      validBars.push_back(bar);
+      const auto slot = toSlotCoordinate(bars_.size());
+      slotByTimestamp_.emplace(
+          static_cast<std::int64_t>(toEpochMilliseconds(bar.ts)), slot);
+      bars_.push_back(bar);
     }
+  }
+  viewport_.setPlotWidth(chart_->plotArea().width());
+  viewport_.setReachedCount(bars_.size());
+  resetAxes();
+  arrangeUtcTimeLabels();
+  emit viewportModeChanged(viewport_.isFollowingLatest());
+}
+
+void QtChartsCandlestickView::appendVisibleBars(const std::size_t first,
+                                                const std::size_t end) {
+  QList<QCandlestickSet *> candleSets;
+  QList<QPointF> volumePoints;
+  std::vector<std::unique_ptr<QCandlestickSet>> candleOwners;
+  candleSets.reserve(static_cast<qsizetype>(end - first));
+  volumePoints.reserve(static_cast<qsizetype>(end - first));
+  candleOwners.reserve(end - first);
+  for (auto index = first; index < end; ++index) {
+    const auto &bar = bars_.at(index);
+    const auto slot = toSlotCoordinate(index);
+    candleOwners.emplace_back(makeCandleSet(bar, slot));
+    candleSets.push_back(candleOwners.back().get());
+    volumePoints.emplace_back(slot, bar.volume);
   }
   if (!candleSets.empty() && candles_->append(candleSets)) {
     for (auto &owner : candleOwners) {
@@ -659,20 +684,82 @@ void QtChartsCandlestickView::appendBars(
       reachedVolume.append(volumePoints);
       volume_->replace(reachedVolume);
     }
-    for (const auto &bar : validBars) {
-      const auto slot = toSlotCoordinate(bars_.size());
-      slotByTimestamp_.emplace(
-          static_cast<std::int64_t>(toEpochMilliseconds(bar.ts)), slot);
-      bars_.push_back(bar);
-      volumeBarLayer_->append(bar, slot);
+    for (auto index = first; index < end; ++index) {
+      volumeBarLayer_->append(bars_.at(index), toSlotCoordinate(index));
     }
   }
-  viewport_.setPlotWidth(chart_->plotArea().width());
-  viewport_.setReachedCount(static_cast<std::size_t>(candles_->count()));
-  resetAxes();
-  volumeBarLayer_->arrange();
-  arrangeUtcTimeLabels();
-  emit viewportModeChanged(viewport_.isFollowingLatest());
+}
+
+void QtChartsCandlestickView::updateVisibleSeries() {
+  constexpr std::size_t maximumUnwindowedCandles = 512;
+  const auto viewportSlots = viewport_.visibleSlots();
+  const ReplayVisibleSlots requested = bars_.size() <= maximumUnwindowedCandles
+                                           ? ReplayVisibleSlots{0, bars_.size()}
+                                           : viewportSlots;
+  if (requested.first == renderedFirst_ && requested.end == renderedEnd_) {
+    return;
+  }
+
+  if (requested.first >= renderedFirst_ && requested.first <= renderedEnd_ &&
+      requested.end >= renderedEnd_) {
+    const auto removedCount = requested.first - renderedFirst_;
+    for (std::size_t index = 0; index < removedCount; ++index) {
+      const auto sets = candles_->sets();
+      if (sets.isEmpty()) {
+        break;
+      }
+      candles_->remove(sets.front());
+    }
+    if (removedCount > 0 &&
+        static_cast<qsizetype>(removedCount) <= volume_->count()) {
+      volume_->removePoints(0, static_cast<int>(removedCount));
+      volumeBarLayer_->removeBefore(toSlotCoordinate(requested.first));
+    }
+    appendVisibleBars(renderedEnd_, requested.end);
+    renderedFirst_ = requested.first;
+    renderedEnd_ = requested.end;
+    return;
+  }
+
+  candles_->clear();
+  volume_->clear();
+  volumeBarLayer_->clear();
+  renderedFirst_ = requested.first;
+  renderedEnd_ = requested.first;
+  appendVisibleBars(requested.first, requested.end);
+  renderedEnd_ = requested.end;
+}
+
+void QtChartsCandlestickView::updateVisibleMarkers() {
+  markerLayer_->clear();
+  buyMarkers_->clear();
+  sellMarkers_->clear();
+  constexpr std::size_t maximumUnwindowedCandles = 512;
+  const auto viewportSlots = viewport_.visibleSlots();
+  const auto first = bars_.size() <= maximumUnwindowedCandles
+                         ? std::size_t{0}
+                         : viewportSlots.first;
+  const auto end = bars_.size() <= maximumUnwindowedCandles ? bars_.size()
+                                                            : viewportSlots.end;
+  const auto firstMarker = std::lower_bound(
+      markers_.begin(), markers_.end(), first,
+      [](const IndexedMarker &marker, const std::size_t index) {
+        return marker.barIndex < index;
+      });
+  const auto endMarker = std::lower_bound(
+      firstMarker, markers_.end(), end,
+      [](const IndexedMarker &marker, const std::size_t index) {
+        return marker.barIndex < index;
+      });
+  for (auto marker = firstMarker; marker != endMarker; ++marker) {
+    const auto &bar = bars_.at(marker->barIndex);
+    auto *series = marker->marker.isBuy ? buyMarkers_ : sellMarkers_;
+    const auto slot = toSlotCoordinate(marker->barIndex);
+    series->append(slot, marker->marker.price);
+    markerLayer_->append(marker->marker, slot,
+                         marker->marker.isBuy ? bar.low : bar.high, *series);
+  }
+  markerLayer_->arrange();
 }
 
 void QtChartsCandlestickView::arrangeUtcTimeLabels() {
@@ -744,32 +831,34 @@ void QtChartsCandlestickView::appendMarkers(
     }
     const auto barIndex =
         static_cast<std::size_t>(slot->second / slotIntervalMilliseconds);
-    const auto &bar = bars_.at(barIndex);
-    auto *series = marker.isBuy ? buyMarkers_ : sellMarkers_;
-    series->append(slot->second, marker.price);
-    markerLayer_->append(marker, slot->second,
-                         marker.isBuy ? bar.low : bar.high, *series);
+    const auto position = std::upper_bound(
+        markers_.begin(), markers_.end(), barIndex,
+        [](const std::size_t index, const IndexedMarker &candidate) {
+          return index < candidate.barIndex;
+        });
+    markers_.insert(position,
+                    IndexedMarker{.marker = marker, .barIndex = barIndex});
   }
-  markerLayer_->arrange();
+  updateVisibleMarkers();
 }
 
 void QtChartsCandlestickView::clearMarkers() {
+  markers_.clear();
   markerLayer_->clear();
   buyMarkers_->clear();
   sellMarkers_->clear();
 }
 
 std::size_t QtChartsCandlestickView::candleCount() const noexcept {
-  return static_cast<std::size_t>(candles_->count());
+  return bars_.size();
 }
 
 std::size_t QtChartsCandlestickView::volumePointCount() const noexcept {
-  return static_cast<std::size_t>(volume_->count());
+  return bars_.size();
 }
 
 std::size_t QtChartsCandlestickView::markerCount() const noexcept {
-  return static_cast<std::size_t>(buyMarkers_->count()) +
-         static_cast<std::size_t>(sellMarkers_->count());
+  return markers_.size();
 }
 
 ReplayVisibleSlots QtChartsCandlestickView::visibleSlots() const {
@@ -843,8 +932,14 @@ void QtChartsCandlestickView::setDailyTimeframe(const bool daily) {
 }
 
 void QtChartsCandlestickView::resetAxes() {
+  const auto previousFirst = renderedFirst_;
+  const auto previousEnd = renderedEnd_;
+  updateVisibleSeries();
+  if (previousFirst != renderedFirst_ || previousEnd != renderedEnd_) {
+    updateVisibleMarkers();
+  }
   candles_->setMaximumColumnWidth(viewport_.slotWidth() * 0.75);
-  if (candles_->count() == 0) {
+  if (bars_.empty()) {
     const auto now = QDateTime::currentDateTimeUtc();
     axisX_->setRange(now.addDays(-1), now);
     axisY_->setRange(0.0, 1.0);

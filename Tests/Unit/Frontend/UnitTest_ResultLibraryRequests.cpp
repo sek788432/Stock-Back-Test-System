@@ -25,8 +25,29 @@ private slots:
   void invalidDetailsAndTrashActionReturnStructuredErrors();
   void newerDetailsRequestSuppressesStaleCompletion();
   void inaccessibleStoreReturnsErrorsForEveryOperation();
+  void unexpectedWorkerFailureCompletesAndCanRetry();
   void cancellationAfterOpenStopsCatalogAndActionWorkers();
 };
+
+void ResultLibraryRequestsTest::unexpectedWorkerFailureCompletesAndCanRetry() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  bte::bindings::ResultLibraryRequests requests{root / "Results",
+                                                root / "Data"};
+  bte::bindings::testing::throwNextLibraryRequest();
+  std::optional<bte::bindings::ResultLibraryRequests::CatalogResult> result;
+  requests.requestCatalog(
+      false, [&result](auto value) { result.emplace(std::move(value)); });
+  QVERIFY(bte::test::waitUntil([&] { return result.has_value(); }));
+  QVERIFY(!result->ok());
+  QCOMPARE(result->error().code, bte::core::ErrorCode::internal);
+  result.reset();
+  requests.requestCatalog(
+      false, [&result](auto value) { result.emplace(std::move(value)); });
+  QVERIFY(bte::test::waitUntil([&] { return result.has_value(); }));
+  QVERIFY(result->ok());
+}
 
 void ResultLibraryRequestsTest::
     legacyStagingNoticesAreQueuedWithoutHidingCatalogSuccess() {

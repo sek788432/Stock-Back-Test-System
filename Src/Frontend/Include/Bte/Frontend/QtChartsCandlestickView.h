@@ -67,6 +67,14 @@ signals:
 
 private:
   friend class InteractiveChartView;
+  struct IndexedMarker final {
+    ChartMarker marker;
+    std::size_t barIndex = 0;
+  };
+
+  void updateVisibleSeries();
+  void appendVisibleBars(std::size_t first, std::size_t end);
+  void updateVisibleMarkers();
   void zoomAt(double factor, double anchorFraction);
   void panByPixels(double pixelDelta);
   void resetAxes();
@@ -93,7 +101,10 @@ private:
   double lastPlotWidth_ = 0.0;
   double lastPlotHeight_ = 0.0;
   double reservedLabelWidth_ = 0.0;
+  std::size_t renderedFirst_ = 0;
+  std::size_t renderedEnd_ = 0;
   std::vector<core::Bar> bars_;
+  std::vector<IndexedMarker> markers_;
   std::unordered_map<std::int64_t, double> slotByTimestamp_;
 };
 

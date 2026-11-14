@@ -70,8 +70,8 @@ ReplaySetupControls makeReplaySetupControls(QWidget *owner) {
   controls.box->setMaximumHeight(230);
 
   auto *setupLayout = std::make_unique<QGridLayout>(controls.box).release();
-  setupLayout->setContentsMargins(18, 22, 18, 16);
-  setupLayout->setHorizontalSpacing(16);
+  setupLayout->setContentsMargins(10, 22, 10, 16);
+  setupLayout->setHorizontalSpacing(8);
   setupLayout->setVerticalSpacing(12);
 
   controls.resultCombo = std::make_unique<QComboBox>(controls.box).release();
@@ -79,7 +79,7 @@ ReplaySetupControls makeReplaySetupControls(QWidget *owner) {
   controls.resultCombo->setAccessibleName("Saved Backtest result");
   controls.resultCombo->setEditable(true);
   controls.resultCombo->setPlaceholderText(ReplayTab::tr("No saved results"));
-  controls.resultCombo->setFixedWidth(360);
+  controls.resultCombo->setFixedWidth(230);
 
   controls.resultTimeframeCombo =
       std::make_unique<QComboBox>(controls.box).release();
@@ -87,7 +87,7 @@ ReplaySetupControls makeReplaySetupControls(QWidget *owner) {
   controls.resultTimeframeCombo->setAccessibleName("Result replay timeframe");
   controls.resultTimeframeCombo->addItems(
       {ReplayTab::tr("Hourly"), ReplayTab::tr("Daily (UTC)")});
-  controls.resultTimeframeCombo->setFixedWidth(180);
+  controls.resultTimeframeCombo->setFixedWidth(150);
 
   controls.openResultButton =
       std::make_unique<QPushButton>(ReplayTab::tr("Open Result"), controls.box)
@@ -109,27 +109,27 @@ ReplaySetupControls makeReplaySetupControls(QWidget *owner) {
   controls.symbolCombo->setObjectName("replaySymbolCombo");
   controls.symbolCombo->setAccessibleName("Replay symbol");
   controls.symbolCombo->addItems({"AAPL", "MSFT", "NVDA"});
-  controls.symbolCombo->setFixedWidth(240);
+  controls.symbolCombo->setFixedWidth(150);
 
   controls.schemaCombo = std::make_unique<QComboBox>(controls.box).release();
   controls.schemaCombo->setObjectName("replaySchemaCombo");
   controls.schemaCombo->setAccessibleName("Replay timeframe schema");
   controls.schemaCombo->addItems({"ohlcv-1d", "ohlcv-1h"});
-  controls.schemaCombo->setFixedWidth(240);
+  controls.schemaCombo->setFixedWidth(150);
 
   controls.startDate =
       std::make_unique<QDateEdit>(QDate{2024, 1, 1}, controls.box).release();
   controls.startDate->setObjectName("replayStartDateEdit");
   controls.startDate->setAccessibleName("Replay start date");
   controls.startDate->setCalendarPopup(true);
-  controls.startDate->setFixedWidth(240);
+  controls.startDate->setFixedWidth(150);
 
   controls.endDate =
       std::make_unique<QDateEdit>(QDate{2024, 6, 30}, controls.box).release();
   controls.endDate->setObjectName("replayEndDateEdit");
   controls.endDate->setAccessibleName("Replay end date");
   controls.endDate->setCalendarPopup(true);
-  controls.endDate->setFixedWidth(240);
+  controls.endDate->setFixedWidth(150);
 
   controls.initialCapital =
       std::make_unique<QDoubleSpinBox>(controls.box).release();
@@ -139,14 +139,14 @@ ReplaySetupControls makeReplaySetupControls(QWidget *owner) {
   controls.initialCapital->setDecimals(2);
   controls.initialCapital->setPrefix("$");
   controls.initialCapital->setValue(100'000.0);
-  controls.initialCapital->setFixedWidth(220);
+  controls.initialCapital->setFixedWidth(140);
 
   controls.loadButton =
       std::make_unique<QPushButton>(ReplayTab::tr("Load"), controls.box)
           .release();
   controls.loadButton->setObjectName("replayLoadButton");
   controls.loadButton->setAccessibleName("Load replay data");
-  controls.loadButton->setFixedSize(132, 38);
+  controls.loadButton->setFixedSize(110, 38);
 
   setupLayout->addWidget(makeFormLabel(ReplayTab::tr("Saved result"),
                                        "replayResultLabel", controls.box),
@@ -155,8 +155,8 @@ ReplaySetupControls makeReplaySetupControls(QWidget *owner) {
   setupLayout->addWidget(controls.resultTimeframeCombo, 0, 3);
   setupLayout->addWidget(controls.openResultButton, 0, 4);
   setupLayout->addWidget(controls.resultStatusLabel, 1, 1, 1, 3);
-  setupLayout->addWidget(controls.partialLabel, 1, 4);
-  setupLayout->addWidget(barOnlyPreviewLabel, 1, 5, 1, 2);
+  setupLayout->addWidget(controls.partialLabel, 0, 5, 1, 2);
+  setupLayout->addWidget(barOnlyPreviewLabel, 1, 4, 1, 3);
 
   setupLayout->addWidget(
       makeFormLabel(ReplayTab::tr("Symbol"), "replaySymbolLabel", controls.box),
@@ -266,6 +266,7 @@ ReplayPlaybackControls makeReplayPlaybackControls(QWidget *owner) {
   controls.seekSlider->setObjectName("replaySeekSlider");
   controls.seekSlider->setAccessibleName("Replay position");
   controls.seekSlider->setRange(0, 0);
+  controls.seekSlider->setTracking(false);
   controls.seekSlider->setMinimumWidth(120);
 
   controls.bar = std::make_unique<QFrame>(owner).release();
