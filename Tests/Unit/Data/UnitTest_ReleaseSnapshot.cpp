@@ -434,6 +434,132 @@ TEST(ReleaseSnapshotTest, removesSnapshotWithMatchingExistingArchive) {
   EXPECT_EQ(readFile(archivedDirectory / "Manifest.btesnapshot"), manifest);
 }
 
+TEST(ReleaseSnapshotTest, removeReportsAnArchiveRootThatIsAFile) {
+  ScopedSnapshotFixture fixture{"remove-archive-root-is-a-file"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  writeFile(fixture.store() / "ArchivedSnapshots", "not a directory");
+
+  const auto removed = bte::data::removeReleaseSnapshot(
+      fixture.store(), built.value().snapshotId);
+
+  ASSERT_FALSE(removed.ok());
+  EXPECT_EQ(removed.error().code, bte::core::ErrorCode::permissionDenied);
+  EXPECT_TRUE(std::filesystem::is_directory(fixture.store() / "Snapshots" /
+                                            built.value().snapshotId));
+}
+
+TEST(ReleaseSnapshotTest, removeReportsAnExistingStagingDirectory) {
+  ScopedSnapshotFixture fixture{"remove-existing-staging-directory"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  const auto manifest =
+      readFile(fixture.store() / "Snapshots" / built.value().snapshotId /
+               "Manifest.btesnapshot");
+  const auto archivedDirectory =
+      fixture.store() / "ArchivedSnapshots" / built.value().snapshotId;
+  std::filesystem::create_directories(archivedDirectory);
+  writeFile(archivedDirectory / "Manifest.btesnapshot", manifest);
+  std::filesystem::create_directories(
+      fixture.store() / "Snapshots" /
+      ("." + built.value().snapshotId + ".removing"));
+
+  const auto removed = bte::data::removeReleaseSnapshot(
+      fixture.store(), built.value().snapshotId);
+
+  ASSERT_FALSE(removed.ok());
+  EXPECT_EQ(removed.error().code, bte::core::ErrorCode::resourceBusy);
+  EXPECT_TRUE(std::filesystem::is_directory(fixture.store() / "Snapshots" /
+                                            built.value().snapshotId));
+}
+
+TEST(ReleaseSnapshotTest, removeReportsAnUnavailablePublicationLock) {
+  bte::test_support::ScopedTemporaryDirectory temporary{
+      "remove-publication-lock-unavailable"};
+  const auto store = temporary.path() / "Store";
+  const auto manifest =
+      std::string{"BTE-SNAPSHOT-MANIFEST-V1\n"} +
+      "profile=vendorExtendedHours\ntimeframe=ohlcv-1h\ncalendarHash=" +
+      std::string(64, 'a') + "\nsplitManifestHash=" + std::string(64, 'b') +
+      "\n";
+  const auto snapshotId = publishManifest(store, manifest);
+  std::filesystem::create_directories(store / "SnapshotOperations.sqlite3");
+
+  const auto removed = bte::data::removeReleaseSnapshot(store, snapshotId);
+
+  ASSERT_FALSE(removed.ok());
+  EXPECT_EQ(removed.error().code, bte::core::ErrorCode::internal);
+  EXPECT_TRUE(std::filesystem::is_directory(store / "Snapshots" / snapshotId));
+}
+
+TEST(ReleaseSnapshotTest, removeReportsRetentionStoreOpenFailure) {
+  ScopedSnapshotFixture fixture{"remove-retention-open-failure"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  bte::data::testing::failRetentionAfter(
+      bte::data::testing::RetentionFailurePoint::databaseOpen);
+
+  const auto removed = bte::data::removeReleaseSnapshot(
+      fixture.store(), built.value().snapshotId);
+  bte::data::testing::clearRetentionFailure();
+
+  ASSERT_FALSE(removed.ok());
+  EXPECT_EQ(removed.error().code, bte::core::ErrorCode::internal);
+  EXPECT_TRUE(std::filesystem::is_directory(fixture.store() / "Snapshots" /
+                                            built.value().snapshotId));
+}
+
+TEST(ReleaseSnapshotTest, exactReadCanOpenSnapshotAfterItHasBeenArchived) {
+  ScopedSnapshotFixture fixture{"exact-read-archived-snapshot"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  auto reader = bte::data::ReleaseSnapshotReader::open(
+      fixture.store(), built.value().snapshotId);
+  ASSERT_TRUE(reader.ok()) << reader.error().message;
+  const auto selected = reader.value()->select(
+      {.symbols = {"SYN"},
+       .range = {.start = timestamp("2024-01-01 00:00:00+00:00"),
+                 .end = timestamp("2024-01-03 00:00:00+00:00")},
+       .timeframe = "ohlcv-1h"});
+  ASSERT_TRUE(selected.ok()) << selected.error().message;
+  auto retention = bte::data::SegmentRetentionStore::open(fixture.store());
+  ASSERT_TRUE(retention.ok()) << retention.error().message;
+  const auto retained = retention.value()->acquire(
+      "exact-read-archive-reference", built.value().segments);
+  ASSERT_TRUE(retained.ok()) << retained.error().message;
+  const auto removed = bte::data::removeReleaseSnapshot(
+      fixture.store(), built.value().snapshotId);
+  ASSERT_TRUE(removed.ok()) << removed.error().message;
+
+  auto exact = bte::data::ReleaseSnapshotReader::openExact(
+      fixture.store(), selected.value().identity);
+
+  ASSERT_TRUE(exact.ok()) << exact.error().message;
+  const auto exactSelection =
+      exact.value()->readExact(selected.value().identity);
+  ASSERT_TRUE(exactSelection.ok()) << exactSelection.error().message;
+  EXPECT_EQ(exactSelection.value().bars, selected.value().bars);
+}
+
+TEST(ReleaseSnapshotTest, removeAcceptsAnEmptyPublishedSnapshot) {
+  ScopedSnapshotFixture fixture{"remove-empty-snapshot"};
+  fixture.writeSymbol("SYN", "");
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  EXPECT_EQ(built.value().segmentCount, 0);
+
+  const auto removed = bte::data::removeReleaseSnapshot(
+      fixture.store(), built.value().snapshotId);
+
+  ASSERT_TRUE(removed.ok()) << removed.error().message;
+  EXPECT_FALSE(std::filesystem::exists(fixture.store() / "Snapshots" /
+                                       built.value().snapshotId));
+}
+
 TEST(ReleaseSnapshotTest, snapshotPublicationReportsRetentionPinFailures) {
   using bte::data::testing::RetentionFailurePoint;
 

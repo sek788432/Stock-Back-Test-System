@@ -455,6 +455,68 @@ TEST(CsvBarStreamTest, inspectAndListRejectMalformedSourceManifest) {
   EXPECT_EQ(sources.error().code, bte::core::ErrorCode::schemaMismatch);
 }
 
+TEST(CsvBarStreamTest, inspectSourceRejectsAnEmptySymbol) {
+  bte::test_support::ScopedTemporaryDirectory temporary{"csv-empty-symbol"};
+
+  const auto source =
+      bte::data::CsvBarStream::inspectSource(temporary.path(), "");
+
+  ASSERT_FALSE(source.ok());
+  EXPECT_EQ(source.error().code, bte::core::ErrorCode::invalidArgument);
+}
+
+TEST(CsvBarStreamTest, inspectSourceReportsManifestDirectoryLookupFailure) {
+  bte::test_support::ScopedTemporaryDirectory temporary{
+      "csv-manifest-directory-lookup-failure"};
+  const auto sourceDirectory = temporary.path() / "not-a-directory";
+  std::error_code linkError;
+  std::filesystem::create_symlink(sourceDirectory.filename(), sourceDirectory,
+                                  linkError);
+  ASSERT_FALSE(linkError) << linkError.message();
+
+  const auto source =
+      bte::data::CsvBarStream::inspectSource(sourceDirectory, "AAPL");
+
+  ASSERT_FALSE(source.ok());
+  EXPECT_EQ(source.error().code, bte::core::ErrorCode::schemaMismatch);
+  EXPECT_NE(source.error().message.find("Unable to inspect source manifest"),
+            std::string::npos);
+}
+
+TEST(CsvBarStreamTest, inspectAndListRejectSourceManifestWithEmptyFilename) {
+  constexpr std::string_view contents =
+      "symbol,ts,open,high,low,close,volume,schemaName\n"
+      "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000,ohlcv-1h\n";
+  const ScopedCsvFixture fixture{"AAPL", contents};
+  std::ofstream manifest{fixture.request().csvDir / "SourceManifest.btesource"};
+  manifest << "BTE-SOURCE-MANIFEST-V1\nfile=|ohlcv-1h|" << std::string(64, 'a')
+           << '\n';
+  manifest.close();
+
+  const auto source =
+      bte::data::CsvBarStream::inspectSource(fixture.request().csvDir, "AAPL");
+  const auto sources =
+      bte::data::CsvBarStream::availableSources(fixture.request().csvDir);
+
+  ASSERT_FALSE(source.ok());
+  EXPECT_EQ(source.error().code, bte::core::ErrorCode::schemaMismatch);
+  ASSERT_FALSE(sources.ok());
+  EXPECT_EQ(sources.error().code, bte::core::ErrorCode::schemaMismatch);
+}
+
+TEST(CsvBarStreamTest, inspectSourceSupportsLegacyHeaderWithoutSchemaName) {
+  constexpr std::string_view contents =
+      "symbol,ts,open,high,low,close,volume\n"
+      "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000\n";
+  const ScopedCsvFixture fixture{"AAPL", contents};
+
+  const auto source =
+      bte::data::CsvBarStream::inspectSource(fixture.request().csvDir, "AAPL");
+
+  ASSERT_TRUE(source.ok()) << source.error().message;
+  EXPECT_TRUE(source.value().timeframe.empty());
+}
+
 TEST(CsvBarStreamTest,
      availableSourcesRequiresSymbolsWhenSourceManifestIsPresent) {
   bte::test_support::ScopedTemporaryDirectory temporary{
