@@ -1152,6 +1152,7 @@ parseDataSelectionIndexJson(const std::string_view serialized) {
       .splitManifestHash = json["splitManifestHash"].get<std::string>(),
       .timeframe = json["sourceTimeframe"].get<std::string>(),
       .profile = json["aggregationProfile"].get<std::string>(),
+      .spans = {},
   };
   for (const auto &span : json["spans"]) {
     if (!span.is_object() || span.size() != 8 || !span.contains("firstRow") ||

@@ -943,6 +943,7 @@ runBacktestSession(
       .selectableStrategy = std::move(selectableStrategy),
       .previousDataDayClose = std::nullopt,
       .previousDataDays = {},
+      .authoritativeBars = {},
   };
   auto engineResult = engine::runBacktest(request, cancellation);
   if (!engineResult.ok()) {
