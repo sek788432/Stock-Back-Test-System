@@ -1695,6 +1695,7 @@ ReleaseSnapshotSummary ReleaseSnapshotReader::summary() const {
       .snapshotId = impl_->snapshotId,
       .profile = std::string{snapshotProfile},
       .timeframe = std::string{hourlyTimeframe},
+      .symbols = {},
   };
   for (const auto &segment : impl_->segments) {
     if (segment.bars.empty()) {
