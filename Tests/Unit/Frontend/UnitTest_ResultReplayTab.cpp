@@ -8,6 +8,7 @@
 #include "Bte/Results/ResultStore.h"
 #include "Bte/Strategy/SelectableStrategy.h"
 
+#include "ReplayDataLoaderTestHooks.h"
 #include "ResultReplayRequestsTestHooks.h"
 #include "WaitUntil.h"
 
@@ -82,6 +83,25 @@ private:
   std::optional<QByteArray> previous_;
 };
 
+class ScopedReplayCsvDataDirectory final {
+public:
+  explicit ScopedReplayCsvDataDirectory(std::filesystem::path directory) {
+    bte::bindings::testing::setReplayCsvDataDirectoryForTests(
+        std::move(directory));
+  }
+
+  ~ScopedReplayCsvDataDirectory() {
+    bte::bindings::testing::clearReplayCsvDataDirectoryForTests();
+  }
+
+  ScopedReplayCsvDataDirectory(const ScopedReplayCsvDataDirectory &) = delete;
+  ScopedReplayCsvDataDirectory &
+  operator=(const ScopedReplayCsvDataDirectory &) = delete;
+  ScopedReplayCsvDataDirectory(ScopedReplayCsvDataDirectory &&) = delete;
+  ScopedReplayCsvDataDirectory &
+  operator=(ScopedReplayCsvDataDirectory &&) = delete;
+};
+
 class ResultReplayTabTest final : public QObject {
   Q_OBJECT
 
@@ -139,6 +159,7 @@ void ResultReplayTabTest::selectorOpenDefersVisibilityRefresh_data() {
 
 void ResultReplayTabTest::selectorOpenDefersVisibilityRefresh() {
   QFETCH(QString, completion);
+  const ScopedReplayCsvDataDirectory csvDirectory{root_ / "Source"};
   bte::frontend::ReplayTab tab{root_ / "Store", root_ / "Data"};
   auto *selector = tab.findChild<QComboBox *>("replayResultCombo");
   auto *status = tab.findChild<QLabel *>("replayResultStatusLabel");
@@ -166,6 +187,17 @@ void ResultReplayTabTest::selectorOpenDefersVisibilityRefresh() {
   QVERIFY(
       store.value()->renameResult(secondResultId_, name.toStdString()).ok());
   if (completion == "preview") {
+    auto *symbol = tab.findChild<QComboBox *>("replaySymbolCombo");
+    auto *schema = tab.findChild<QComboBox *>("replaySchemaCombo");
+    auto *startDate = tab.findChild<QDateEdit *>("replayStartDateEdit");
+    auto *endDate = tab.findChild<QDateEdit *>("replayEndDateEdit");
+    QVERIFY(symbol && schema && startDate && endDate);
+    const auto symbolIndex = symbol->findText("SYN");
+    QVERIFY(symbolIndex >= 0);
+    symbol->setCurrentIndex(symbolIndex);
+    schema->setCurrentText("ohlcv-1h");
+    startDate->setDate(QDate{2024, 1, 1});
+    endDate->setDate(QDate{2024, 1, 2});
     load->click();
     QVERIFY(bte::test::waitUntil(
         [&] { return status->text().startsWith("Bar-only preview —"); }));
@@ -261,6 +293,7 @@ void ResultReplayTabTest::resultWithoutFramesCannotFallBackToPreview_data() {
 
 void ResultReplayTabTest::resultWithoutFramesCannotFallBackToPreview() {
   QFETCH(QString, scenario);
+  const ScopedReplayCsvDataDirectory csvDirectory{root_ / "Source"};
   bte::frontend::ReplayTab tab{root_ / "Store", root_ / "Data"};
   auto *status = tab.findChild<QLabel *>("replayResultStatusLabel");
   auto *chart = tab.findChild<bte::frontend::QtChartsCandlestickView *>(
@@ -285,10 +318,12 @@ void ResultReplayTabTest::resultWithoutFramesCannotFallBackToPreview() {
   auto *endDate = tab.findChild<QDateEdit *>("replayEndDateEdit");
   QVERIFY(symbol && schema && startDate && endDate);
   QVERIFY(symbol->count() > 0);
-  symbol->setCurrentIndex(0);
+  const auto symbolIndex = symbol->findText("SYN");
+  QVERIFY(symbolIndex >= 0);
+  symbol->setCurrentIndex(symbolIndex);
   schema->setCurrentText("ohlcv-1h");
-  startDate->setDate(QDate{2018, 5, 1});
-  endDate->setDate(QDate{2018, 5, 2});
+  startDate->setDate(QDate{2024, 1, 1});
+  endDate->setDate(QDate{2024, 1, 2});
   QVERIFY(load->isEnabled());
   load->click();
   QVERIFY(bte::test::waitUntil(
