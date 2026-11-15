@@ -117,6 +117,7 @@ class StrategyTabTest final : public QObject {
 private slots:
   void initTestCase();
   void exposesSampleAndPersistsRecoverableDrafts();
+  void unchangedDraftCanBeSavedWithoutRewritingIt();
   void compactAndWideViewportsKeepStrategyEditorReachable();
   void invalidDraftsRemainUntouchedAndFallBackToEmptyEditor();
   void restoresLegacyDraftsWithNormalizedLineEndings();
@@ -141,6 +142,7 @@ private slots:
   void usesDefaultManagedValidationRunnerFromApplicationResources();
   void cancellationReachesTheValidationWorker();
   void cannotSaveDraftWhenItsDestinationIsUnavailable();
+  void reportsWhenTheDraftPathCannotBeInspected();
   void autosaveReportsWhenItsDraftDirectoryIsUnavailable();
   void preservesCurrentDraftWhenItsRecoveryCopyCannotBeWritten();
   void ignoresValidationForAnEditedDraft();
@@ -204,6 +206,20 @@ void StrategyTabTest::exposesSampleAndPersistsRecoverableDrafts() {
   bte::frontend::StrategyTab overflowRecovered{path, {}};
   QCOMPARE(overflowRecovered.sourceUtf8(),
            std::string{"first generation = True\n"});
+}
+
+void StrategyTabTest::unchangedDraftCanBeSavedWithoutRewritingIt() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto draftDirectory =
+      std::filesystem::path{directory.path().toStdString()};
+  bte::frontend::StrategyTab tab{draftDirectory, {}};
+
+  QVERIFY(tab.saveDraft());
+  const auto draftPath = draftDirectory / "python-draft.json";
+  const auto savedTime = std::filesystem::last_write_time(draftPath);
+  QVERIFY(tab.saveDraft());
+  QCOMPARE(std::filesystem::last_write_time(draftPath), savedTime);
 }
 
 void StrategyTabTest::compactAndWideViewportsKeepStrategyEditorReachable() {
@@ -1133,6 +1149,28 @@ void StrategyTabTest::cannotSaveDraftWhenItsDestinationIsUnavailable() {
   QVERIFY(tab.findChild<QLabel *>("pythonStrategyStatusLabel")
               ->text()
               .contains("disk version could not be checked"));
+}
+
+void StrategyTabTest::reportsWhenTheDraftPathCannotBeInspected() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto draftDirectory =
+      std::filesystem::path{directory.path().toStdString()};
+  const auto currentDraft = draftDirectory / "python-draft.json";
+  bte::frontend::StrategyTab tab{draftDirectory, {}};
+  QVERIFY(tab.saveDraft());
+  tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor")
+      ->setPlainText("updated source\n");
+  QVERIFY(std::filesystem::remove(currentDraft));
+  std::error_code linkError;
+  std::filesystem::create_symlink(currentDraft.filename(), currentDraft,
+                                  linkError);
+  QVERIFY2(!linkError, linkError.message().c_str());
+
+  const auto *status = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
+  QVERIFY(status != nullptr);
+  QVERIFY(!tab.saveDraft());
+  QVERIFY(status->text().contains("disk version could not be checked"));
 }
 
 void StrategyTabTest::autosaveReportsWhenItsDraftDirectoryIsUnavailable() {

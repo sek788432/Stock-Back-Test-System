@@ -252,6 +252,28 @@ void ReplayDataLoaderTest::
     QVERIFY(availableSymbols.value().empty());
   }
   {
+    const auto unsupportedRequest = bte::bindings::loadBacktestBars(
+        "AAPL", "ohlcv-5m", QDate{2024, 1, 2}, QDate{2024, 1, 2});
+    QVERIFY(!unsupportedRequest.ok());
+    QCOMPARE(unsupportedRequest.error().code,
+             bte::core::ErrorCode::schemaMismatch);
+    QVERIFY(unsupportedRequest.error().message.find(
+                "requested replay timeframe") != std::string::npos);
+  }
+  {
+    const auto dailyContents =
+        std::string{"symbol,ts,open,high,low,close,volume\n"} +
+        "AAPL,2024-01-02 14:00:00+00:00,100,105,99,104,1000\n";
+    const ScopedCsvSource source{"AAPL.csv", "ohlcv-1d", dailyContents,
+                                 "AAPL\n"};
+    const auto result = bte::bindings::loadBacktestBars(
+        "AAPL", "ohlcv-1h", QDate{2024, 1, 2}, QDate{2024, 1, 2});
+    QVERIFY(!result.ok());
+    QCOMPARE(result.error().code, bte::core::ErrorCode::schemaMismatch);
+    QVERIFY(result.error().message.find("Daily CSV source") !=
+            std::string::npos);
+  }
+  {
     const auto mismatchedContents =
         std::string{"symbol,ts,open,high,low,close,volume\n"} +
         "AAPL,2024-01-02 14:00:00+00:00,100,105,99,104,1000\n";

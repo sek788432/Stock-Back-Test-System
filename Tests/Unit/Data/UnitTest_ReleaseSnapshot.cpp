@@ -512,6 +512,50 @@ TEST(ReleaseSnapshotTest, removeReportsRetentionStoreOpenFailure) {
                                             built.value().snapshotId));
 }
 
+TEST(ReleaseSnapshotTest, removeReportsAContendedPublicationLock) {
+  ScopedSnapshotFixture fixture{"remove-publication-lock-busy"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  sqlite3 *lockDatabase = nullptr;
+  const auto lockPath =
+      (fixture.store() / "SnapshotOperations.sqlite3").string();
+  ASSERT_EQ(sqlite3_open_v2(lockPath.c_str(), &lockDatabase,
+                            SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
+                            nullptr),
+            SQLITE_OK);
+  ASSERT_EQ(
+      sqlite3_exec(lockDatabase, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr),
+      SQLITE_OK);
+
+  const auto removed = bte::data::removeReleaseSnapshot(
+      fixture.store(), built.value().snapshotId);
+
+  EXPECT_EQ(sqlite3_exec(lockDatabase, "ROLLBACK", nullptr, nullptr, nullptr),
+            SQLITE_OK);
+  EXPECT_EQ(sqlite3_close(lockDatabase), SQLITE_OK);
+  ASSERT_FALSE(removed.ok());
+  EXPECT_EQ(removed.error().code, bte::core::ErrorCode::resourceBusy);
+}
+
+TEST(ReleaseSnapshotTest, removeReportsRetentionPinFailure) {
+  ScopedSnapshotFixture fixture{"remove-retention-pin-failure"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  bte::data::testing::failRetentionAfter(
+      bte::data::testing::RetentionFailurePoint::boundExecution);
+
+  const auto removed = bte::data::removeReleaseSnapshot(
+      fixture.store(), built.value().snapshotId);
+  bte::data::testing::clearRetentionFailure();
+
+  ASSERT_FALSE(removed.ok());
+  EXPECT_EQ(removed.error().code, bte::core::ErrorCode::internal);
+  EXPECT_TRUE(std::filesystem::is_directory(fixture.store() / "Snapshots" /
+                                            built.value().snapshotId));
+}
+
 TEST(ReleaseSnapshotTest, exactReadCanOpenSnapshotAfterItHasBeenArchived) {
   ScopedSnapshotFixture fixture{"exact-read-archived-snapshot"};
   fixture.writeSymbol("SYN", threeHourlyRows);

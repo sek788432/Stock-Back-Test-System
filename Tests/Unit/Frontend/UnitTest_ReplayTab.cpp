@@ -34,6 +34,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <vector>
 
 namespace {
@@ -95,6 +96,8 @@ private slots:
   void cancelingPreviewForSettingsChangeRestoresLoadButton();
   void cancelingPreviewForResultOpenRestoresLoadButton();
   void unavailableCatalogKeepsLoadDisabledAfterSettingsChange();
+  void reportsAnUnavailableSymbolCatalog();
+  void selectsAaplWhenTheSourceCatalogContainsIt();
   void chartAndDetailsCanBeResizedByDraggingSplitterHandle();
   void rendersNonBlankReplaySnapshot();
   void compactViewportCanScrollToTradeLog();
@@ -760,6 +763,47 @@ void ReplayTabTest::unavailableCatalogKeepsLoadDisabledAfterSettingsChange() {
   startDate->setDate(startDate->date().addDays(1));
 
   QVERIFY(!load->isEnabled());
+}
+
+void ReplayTabTest::reportsAnUnavailableSymbolCatalog() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  const auto csvDirectory = root / "MissingSource";
+  const ScopedReplayCsvDirectoryOverride sourceOverride{csvDirectory};
+  bte::frontend::ReplayTab tab{root / "Results", root / "Data"};
+
+  const auto *load = tab.findChild<QPushButton *>("replayLoadButton");
+  const auto *symbols = tab.findChild<QComboBox *>("replaySymbolCombo");
+  QVERIFY(load != nullptr);
+  QVERIFY(symbols != nullptr);
+  QVERIFY(!load->isEnabled());
+  QCOMPARE(symbols->count(), 0);
+}
+
+void ReplayTabTest::selectsAaplWhenTheSourceCatalogContainsIt() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  const auto dataDirectory = root / "StockData";
+  const auto csvDirectory = dataDirectory / "Extracted";
+  std::filesystem::create_directories(csvDirectory);
+  std::ofstream csv{csvDirectory / "AAPL.csv"};
+  csv << "symbol,ts,open,high,low,close,volume,schemaName\n"
+         "AAPL,2024-01-02 14:00:00+00:00,100,105,99,104,1000,ohlcv-1h\n";
+  csv.close();
+  std::ofstream symbolsFile{dataDirectory / "Symbols.txt"};
+  symbolsFile << "AAPL\n";
+  symbolsFile.close();
+  const ScopedReplayCsvDirectoryOverride sourceOverride{csvDirectory};
+  bte::frontend::ReplayTab tab{root / "Results", root / "Data"};
+
+  const auto *load = tab.findChild<QPushButton *>("replayLoadButton");
+  const auto *symbols = tab.findChild<QComboBox *>("replaySymbolCombo");
+  QVERIFY(load != nullptr);
+  QVERIFY(symbols != nullptr);
+  QVERIFY(load->isEnabled());
+  QCOMPARE(symbols->currentText(), QString{"AAPL"});
 }
 
 void ReplayTabTest::chartAndDetailsCanBeResizedByDraggingSplitterHandle() {
