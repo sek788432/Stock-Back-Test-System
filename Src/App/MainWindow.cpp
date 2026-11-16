@@ -12,6 +12,7 @@
 #include <QtCore/Qt>
 #include <QtCore/qtenvironmentvariables.h>
 #include <QtGui/qaction.h>
+#include <QtWidgets/qmenu.h>
 
 #include <memory>
 
