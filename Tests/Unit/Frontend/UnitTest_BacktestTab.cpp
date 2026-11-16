@@ -13,11 +13,13 @@
 #include <QByteArray>
 #include <QCalendarWidget>
 #include <QCheckBox>
+#include <QColor>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateEdit>
 #include <QDoubleSpinBox>
 #include <QGroupBox>
+#include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -283,6 +285,7 @@ class BacktestTabTest final : public QObject {
 private slots:
   void initTestCase();
   void exposesAccessibleRunConfiguration();
+  void disabledActionsUseTheNeutralButtonColor();
   void compactAndWideViewportsKeepBacktestReachable();
   void completedDraftEnablesSaveActionsAndReplayUsesPublishedId();
   void invalidDisplayNameDoesNotStartResultPublication();
@@ -919,6 +922,25 @@ void BacktestTabTest::exposesAccessibleRunConfiguration() {
                qPrintable(widget->objectName()));
     }
   }
+}
+
+void BacktestTabTest::disabledActionsUseTheNeutralButtonColor() {
+  bte::frontend::BacktestTab tab;
+  auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
+  QVERIFY(save != nullptr);
+  QVERIFY(!save->isEnabled());
+
+  tab.resize(1440, 900);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+
+  const auto image =
+      save->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto interiorColor = image.pixelColor(8, image.height() / 2);
+  const QColor expectedColor{0x26, 0x37, 0x47};
+  QCOMPARE(interiorColor, expectedColor);
 }
 
 void BacktestTabTest::compactAndWideViewportsKeepBacktestReachable() {
