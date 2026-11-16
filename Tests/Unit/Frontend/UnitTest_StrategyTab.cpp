@@ -119,6 +119,7 @@ private slots:
   void exposesSampleAndPersistsRecoverableDrafts();
   void unchangedDraftCanBeSavedWithoutRewritingIt();
   void compactAndWideViewportsKeepStrategyEditorReachable();
+  void workspaceRegionsHaveAccessibleNames();
   void invalidDraftsRemainUntouchedAndFallBackToEmptyEditor();
   void restoresLegacyDraftsWithNormalizedLineEndings();
   void saveDraftButtonReportsInvalidSource();
@@ -317,6 +318,26 @@ void StrategyTabTest::compactAndWideViewportsKeepStrategyEditorReachable() {
   QCoreApplication::processEvents();
   QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
   QVERIFY(useInBacktest->isVisible());
+}
+
+void StrategyTabTest::workspaceRegionsHaveAccessibleNames() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  bte::frontend::StrategyTab tab{
+      std::filesystem::path{directory.path().toStdString()}, {}};
+
+  const auto regions = std::array{
+      std::pair{"pythonStrategyActionBar", "Python Strategy actions"},
+      std::pair{"pythonStrategyParameters", "Strategy parameters"},
+      std::pair{"pythonStrategyWorkspaceSplitter", "Python Strategy workspace"},
+      std::pair{"pythonStrategyEditorPane", "Strategy source editor pane"},
+      std::pair{"pythonStrategyDetailsPanel", "Strategy details panel"},
+  };
+  for (const auto &[objectName, accessibleName] : regions) {
+    auto *region = tab.findChild<QWidget *>(objectName);
+    QVERIFY2(region != nullptr, objectName);
+    QCOMPARE(region->accessibleName(), QString::fromUtf8(accessibleName));
+  }
 }
 
 void StrategyTabTest::invalidDraftsRemainUntouchedAndFallBackToEmptyEditor() {

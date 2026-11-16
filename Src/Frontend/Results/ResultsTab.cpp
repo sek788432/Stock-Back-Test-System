@@ -327,6 +327,7 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
   layout->addWidget(state_->recoveryNotices);
   state_->table = std::make_unique<QTableWidget>(0, 5, this).release();
   state_->table->setObjectName("resultsTable");
+  state_->table->setAccessibleName(tr("Saved results list"));
   // Arrow keys navigate rows; Tab must remain available to reach actions.
   state_->table->setTabKeyNavigation(false);
   state_->table->setHorizontalHeaderLabels({tr("Name"), tr("Saved (UTC)"),
@@ -341,6 +342,7 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
   state_->table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   auto *workspace = std::make_unique<QSplitter>(Qt::Horizontal, this).release();
   workspace->setObjectName("resultsWorkspaceSplitter");
+  workspace->setAccessibleName(tr("Results workspace"));
   workspace->setChildrenCollapsible(false);
   workspace->setHandleWidth(8);
   workspace->addWidget(state_->table);

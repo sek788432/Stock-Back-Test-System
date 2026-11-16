@@ -79,6 +79,7 @@ private slots:
   void refreshPreservesSelectionDetailsAndScrollPosition();
   void controlsRemainReachableAtThreeWindowSizes();
   void selectedResultDetailsShareWorkspaceAtThreeWindowSizes();
+  void resultWorkspaceRegionsHaveAccessibleNames();
 };
 
 void ResultsTabTest::inaccessibleCatalogDisablesActionsAndRefreshRecovers() {
@@ -201,6 +202,20 @@ void ResultsTabTest::selectedResultDetailsShareWorkspaceAtThreeWindowSizes() {
     QVERIFY(details->isVisible());
     QCOMPARE(table->horizontalScrollBar()->maximum(), 0);
   }
+}
+
+void ResultsTabTest::resultWorkspaceRegionsHaveAccessibleNames() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  bte::frontend::ResultsTab tab{root / "Results", root / "Data"};
+
+  auto *workspace = tab.findChild<QWidget *>("resultsWorkspaceSplitter");
+  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  QVERIFY(workspace != nullptr);
+  QVERIFY(table != nullptr);
+  QCOMPARE(workspace->accessibleName(), QString{"Results workspace"});
+  QCOMPARE(table->accessibleName(), QString{"Saved results list"});
 }
 
 void ResultsTabTest::emptyLibraryHasNoEnabledResultActions() {

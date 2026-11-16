@@ -468,6 +468,7 @@ void StrategyTab::buildUi() {
 
   auto *parameters = std::make_unique<QWidget>(this).release();
   parameters->setObjectName("pythonStrategyParameters");
+  parameters->setAccessibleName(tr("Strategy parameters"));
   auto *form = std::make_unique<QFormLayout>(parameters).release();
   state_->fastPeriod = std::make_unique<QSpinBox>(parameters).release();
   state_->fastPeriod->setObjectName("pythonStrategyFastPeriodSpinBox");
@@ -490,6 +491,7 @@ void StrategyTab::buildUi() {
 
   auto *actions = std::make_unique<QWidget>(this).release();
   actions->setObjectName("pythonStrategyActionBar");
+  actions->setAccessibleName(tr("Python Strategy actions"));
   auto *actionLayout = std::make_unique<QHBoxLayout>(actions).release();
   actionLayout->setContentsMargins(0, 0, 0, 0);
   state_->loadSource =
@@ -531,11 +533,13 @@ void StrategyTab::buildUi() {
   auto *workspace =
       std::make_unique<QSplitter>(Qt::Horizontal, content).release();
   workspace->setObjectName("pythonStrategyWorkspaceSplitter");
+  workspace->setAccessibleName(tr("Python Strategy workspace"));
   workspace->setChildrenCollapsible(false);
   workspace->setHandleWidth(8);
   workspace->setMinimumHeight(360);
   auto *editorPane = std::make_unique<QWidget>(workspace).release();
   editorPane->setObjectName("pythonStrategyEditorPane");
+  editorPane->setAccessibleName(tr("Strategy source editor pane"));
   auto *editorLayout = std::make_unique<QVBoxLayout>(editorPane).release();
   editorLayout->setContentsMargins(0, 0, 0, 0);
   editorLayout->setSpacing(0);
@@ -553,6 +557,7 @@ void StrategyTab::buildUi() {
 
   auto *detailsPanel = std::make_unique<QWidget>(workspace).release();
   detailsPanel->setObjectName("pythonStrategyDetailsPanel");
+  detailsPanel->setAccessibleName(tr("Strategy details panel"));
   detailsPanel->setMinimumWidth(235);
   auto *detailsLayout = std::make_unique<QVBoxLayout>(detailsPanel).release();
   detailsLayout->setContentsMargins(14, 14, 14, 14);
