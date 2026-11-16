@@ -205,6 +205,11 @@ The 1024×768 collapsed state does not require horizontal scrolling. It does not
 invoke Strategy, Python, indicator scheduling, order evaluation, or Engine
 execution. Complete warning/log/metric presentation and marker detail
 interaction remain planned. A limited Results-management page is implemented.
+When no candles have been reached, the chart replaces empty axes with an
+actionable message and hides the unused volume pane. Playback, seek, and zoom
+actions that cannot operate stay disabled. A loaded preview explains how to
+reveal its first candle; backward stepping and zoom enable only when reached
+bars support them. Result seeking is enabled only for an opened Result timeline.
 
 Opening, failing to open, or clearing a Result keeps playback isolated from the
 bar-only preview: step, back, play, and preview-capital changes cannot display
@@ -447,6 +452,19 @@ their exact paths are not a current contract.
 - Every widget has `accessibleName`.
 - Every action is keyboard-accessible. Replay shortcuts include `Space`
   play/pause and arrow-key stepping.
+- The Replay chart shows a compact accessible summary that updates
+  with the latest reached bar's UTC time, OHLCV, reached-bar count, and buy/sell
+  fill counts accumulated among reached bars. The summary is hidden while no
+  candles are loaded. Before playback starts, the chart explains how to reach
+  the first bar. The description is available from both the chart adapter and
+  its Qt Charts viewport.
+- The empty chart state gives the next action in visible text and the same
+  accessible description. Playback actions are disabled when no timeline is
+  loaded, and backward stepping or zoom stays disabled until reached bars
+  support those actions.
+- The Replay trade log has the accessible name `Trade log`, is reachable by
+  Tab from the seek control, and supports keyboard row navigation. Persisted
+  fill rows expose their buy/sell details through accessible descriptions.
 - Color choices for buy/sell markers also use shape (▲/▼) so colorblind users still distinguish.
 
 ---

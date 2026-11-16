@@ -15,6 +15,8 @@
 #include <QGraphicsLayout>
 #include <QGraphicsLineItem>
 #include <QGraphicsScene>
+#include <QGridLayout>
+#include <QLabel>
 #include <QLegend>
 #include <QLegendMarker>
 #include <QLineF>
@@ -567,10 +569,58 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   volumeChartView_->setStyleSheet("background-color: #06121d; border: 0;");
   volumeChartView_->setFrameShape(QFrame::NoFrame);
 
+  auto *priceStack = std::make_unique<QWidget>(this).release();
+  priceStack->setObjectName("replayPriceChartStack");
+  priceStack->setAccessibleName(tr("Replay price chart"));
+  auto *priceStackLayout = std::make_unique<QVBoxLayout>(priceStack).release();
+  priceStackLayout->setContentsMargins(0, 0, 0, 0);
+  priceStackLayout->setSpacing(8);
+
+  summaryLabel_ = std::make_unique<QLabel>(priceStack).release();
+  summaryLabel_->setObjectName("replayChartSummaryLabel");
+  summaryLabel_->setAccessibleName(tr("Replay chart summary"));
+  summaryLabel_->setWordWrap(true);
+  summaryLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  summaryLabel_->setStyleSheet("QLabel#replayChartSummaryLabel {"
+                               "background-color: #0b1b29; color: #c6dcef;"
+                               "border: 1px solid #243b50; border-radius: 8px;"
+                               "padding: 8px 12px; font-size: 12px;"
+                               "}");
+  summaryLabel_->hide();
+  priceStackLayout->addWidget(summaryLabel_);
+
+  auto *chartCanvas = std::make_unique<QWidget>(priceStack).release();
+  chartCanvas->setObjectName("replayChartCanvas");
+  chartCanvas->setAccessibleName(tr("Replay chart canvas"));
+  auto *chartCanvasLayout =
+      std::make_unique<QGridLayout>(chartCanvas).release();
+  chartCanvasLayout->setContentsMargins(0, 0, 0, 0);
+  chartCanvasLayout->setSpacing(0);
+  chartCanvasLayout->addWidget(chartView_, 0, 0);
+
+  emptyStateMessage_ =
+      tr("No candles are loaded.\nShow replay setup to load a preview, or open "
+         "a saved Result.");
+  emptyStateLabel_ =
+      std::make_unique<QLabel>(emptyStateMessage_, chartCanvas).release();
+  emptyStateLabel_->setObjectName("replayChartEmptyStateLabel");
+  emptyStateLabel_->setAccessibleName(tr("Replay chart status"));
+  emptyStateLabel_->setAlignment(Qt::AlignCenter);
+  emptyStateLabel_->setWordWrap(true);
+  emptyStateLabel_->setAttribute(Qt::WA_TransparentForMouseEvents);
+  emptyStateLabel_->setStyleSheet(
+      "QLabel#replayChartEmptyStateLabel {"
+      "background-color: #06121d; color: #b7c9dc;"
+      "border: 1px solid #243b50; border-radius: 10px;"
+      "padding: 24px; font-size: 16px;"
+      "}");
+  chartCanvasLayout->addWidget(emptyStateLabel_, 0, 0);
+  priceStackLayout->addWidget(chartCanvas, 1);
+
   auto *layout = std::make_unique<QVBoxLayout>(this).release();
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
-  layout->addWidget(chartView_, 4);
+  layout->addWidget(priceStack, 4);
   layout->addWidget(volumeChartView_, 1);
 
   markerLayer_ = std::make_unique<TradeMarkerLayer>(*chart_, *axisX_, *axisY_);
@@ -610,9 +660,65 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
     }
   }
   resetAxes();
+  updateAccessibleSummary();
 }
 
 QtChartsCandlestickView::~QtChartsCandlestickView() = default;
+
+void QtChartsCandlestickView::setEmptyStateMessage(const QString &message) {
+  if (emptyStateMessage_ == message) {
+    return;
+  }
+  emptyStateMessage_ = message;
+  updateAccessibleSummary();
+}
+
+void QtChartsCandlestickView::updateAccessibleSummary() {
+  QString description;
+  volumeChartView_->setVisible(!bars_.empty());
+  if (bars_.empty()) {
+    description = emptyStateMessage_;
+    emptyStateLabel_->setText(description);
+    emptyStateLabel_->setAccessibleDescription(description);
+    emptyStateLabel_->setVisible(true);
+  } else {
+    emptyStateLabel_->setVisible(false);
+    const auto &bar = bars_.back();
+    const auto timestamp =
+        QDateTime::fromMSecsSinceEpoch(
+            static_cast<qint64>(toEpochMilliseconds(bar.ts)), QTimeZone::UTC)
+            .toString("yyyy-MM-dd HH:mm 'UTC'");
+    const auto fillDescription = [this] {
+      if (buyFillCount_ == 0U && sellFillCount_ == 0U) {
+        return tr("Reached bars contain no buy or sell fills.");
+      }
+      return tr("Reached bars contain %1 buy fill%2 and %3 sell fill%4.")
+          .arg(static_cast<qulonglong>(buyFillCount_))
+          .arg(buyFillCount_ == 1U ? "" : "s")
+          .arg(static_cast<qulonglong>(sellFillCount_))
+          .arg(sellFillCount_ == 1U ? "" : "s");
+    }();
+    description =
+        tr("Latest reached bar: %1. Open %2 USD, high %3 USD, low %4 USD, "
+           "close %5 USD, volume %6 shares. The chart contains %7 reached "
+           "bars. %8")
+            .arg(timestamp)
+            .arg(QString::number(bar.open, 'f', 2))
+            .arg(QString::number(bar.high, 'f', 2))
+            .arg(QString::number(bar.low, 'f', 2))
+            .arg(QString::number(bar.close, 'f', 2))
+            .arg(QString::number(bar.volume, 'f', 0))
+            .arg(static_cast<qulonglong>(bars_.size()))
+            .arg(fillDescription);
+  }
+  summaryLabel_->setText(description);
+  summaryLabel_->setAccessibleDescription(description);
+  summaryLabel_->setVisible(!bars_.empty());
+  setAccessibleDescription(description);
+  if (chartView_ != nullptr) {
+    chartView_->setAccessibleDescription(description);
+  }
+}
 
 void QtChartsCandlestickView::setBarWindow(
     const std::span<const core::Bar> visible) {
@@ -654,6 +760,7 @@ void QtChartsCandlestickView::appendBars(
   viewport_.setReachedCount(bars_.size());
   resetAxes();
   arrangeUtcTimeLabels();
+  updateAccessibleSummary();
   emit viewportModeChanged(viewport_.isFollowingLatest());
 }
 
@@ -840,15 +947,24 @@ void QtChartsCandlestickView::appendMarkers(
         });
     markers_.insert(position,
                     IndexedMarker{.marker = marker, .barIndex = barIndex});
+    if (marker.isBuy) {
+      ++buyFillCount_;
+    } else {
+      ++sellFillCount_;
+    }
   }
   updateVisibleMarkers();
+  updateAccessibleSummary();
 }
 
 void QtChartsCandlestickView::clearMarkers() {
   markers_.clear();
+  buyFillCount_ = 0;
+  sellFillCount_ = 0;
   markerLayer_->clear();
   buyMarkers_->clear();
   sellMarkers_->clear();
+  updateAccessibleSummary();
 }
 
 std::size_t QtChartsCandlestickView::candleCount() const noexcept {

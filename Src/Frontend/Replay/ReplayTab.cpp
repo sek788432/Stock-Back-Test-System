@@ -370,6 +370,45 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
     playback.playPauseButton->setAccessibleName(label);
   };
 
+  const auto updatePlaybackAvailability = [this, playback,
+                                           chartView = chart.chartView,
+                                           replaySession] {
+    auto timelineAvailable = false;
+    auto canStepBack = false;
+    auto canStepForward = false;
+    if (state_->resultMode) {
+      if (state_->resultReplay != nullptr) {
+        const auto total = state_->resultReplay->totalFrames();
+        const auto current = state_->resultReplay->currentIndex();
+        timelineAvailable = total > 0U;
+        canStepBack = current > 0U;
+        canStepForward = current + 1U < total;
+      }
+    } else {
+      const auto total = replaySession->totalBars();
+      const auto current = replaySession->currentIndex();
+      timelineAvailable = total > 0U;
+      canStepBack = current > 0U;
+      canStepForward = current < total;
+    }
+
+    playback.stepBackButton->setEnabled(canStepBack);
+    playback.playPauseButton->setEnabled(timelineAvailable);
+    playback.stepForwardButton->setEnabled(canStepForward);
+    playback.speedCombo->setEnabled(timelineAvailable);
+    playback.seekSlider->setEnabled(state_->resultMode && timelineAvailable);
+    const auto hasReachedBars = chartView->candleCount() > 0U;
+    playback.zoomOutButton->setEnabled(hasReachedBars);
+    playback.zoomInButton->setEnabled(hasReachedBars);
+    playback.zoomResetButton->setEnabled(hasReachedBars);
+    chartView->setEmptyStateMessage(
+        timelineAvailable
+            ? tr("Data is loaded. Press Play or Step forward to show the "
+                 "first candle.")
+            : tr("No candles are loaded.\nShow replay setup to load a "
+                 "preview, or open a saved Result."));
+  };
+
   const auto resetVisibleReplay = [=]() {
     chart.chartView->setDailyTimeframe(
         setup.schemaCombo->currentText().contains("1d"));
@@ -751,16 +790,19 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
                      [[maybe_unused]] const auto fitted =
                          chartView->fitReachedBars();
                    });
-  QObject::connect(
-      chart.chartView, &QtChartsCandlestickView::viewportModeChanged, this,
-      [playback, chartView = chart.chartView](const bool followingLatest) {
-        playback.followLatestButton->setEnabled(
-            chartView->candleCount() > 0 &&
-            (!followingLatest ||
-             chartView->visibleSlots().end < chartView->candleCount()));
-        playback.fitReachedBarsButton->setEnabled(
-            chartView->canFitReachedBars());
-      });
+  QObject::connect(chart.chartView,
+                   &QtChartsCandlestickView::viewportModeChanged, this,
+                   [playback, chartView = chart.chartView,
+                    updatePlaybackAvailability](const bool followingLatest) {
+                     updatePlaybackAvailability();
+                     playback.followLatestButton->setEnabled(
+                         chartView->candleCount() > 0 &&
+                         (!followingLatest || chartView->visibleSlots().end <
+                                                  chartView->candleCount()));
+                     playback.fitReachedBarsButton->setEnabled(
+                         chartView->canFitReachedBars());
+                   });
+  updatePlaybackAvailability();
   playback.followLatestButton->setEnabled(false);
   playback.fitReachedBarsButton->setEnabled(false);
 

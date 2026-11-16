@@ -5,6 +5,7 @@
 #include "Bte/Frontend/ReplayBarViewport.h"
 
 #include <QObject>
+#include <QString>
 #include <QWidget>
 
 #include <array>
@@ -21,6 +22,7 @@ class QCandlestickSeries;
 class QDateTimeAxis;
 class QGraphicsSimpleTextItem;
 class QLineSeries;
+class QLabel;
 class QScatterSeries;
 class QValueAxis;
 
@@ -47,6 +49,7 @@ public:
   void setMarkers(std::span<const ChartMarker> markers) override;
   void appendMarkers(std::span<const ChartMarker> markers);
   void clearMarkers() override;
+  void setEmptyStateMessage(const QString &message);
 
   [[nodiscard]] std::size_t candleCount() const noexcept;
   [[nodiscard]] std::size_t volumePointCount() const noexcept;
@@ -75,6 +78,7 @@ private:
   void updateVisibleSeries();
   void appendVisibleBars(std::size_t first, std::size_t end);
   void updateVisibleMarkers();
+  void updateAccessibleSummary();
   void zoomAt(double factor, double anchorFraction);
   void panByPixels(double pixelDelta);
   void resetAxes();
@@ -85,6 +89,8 @@ private:
   QChart *volumeChart_ = nullptr;
   InteractiveChartView *chartView_ = nullptr;
   QChartView *volumeChartView_ = nullptr;
+  QLabel *summaryLabel_ = nullptr;
+  QLabel *emptyStateLabel_ = nullptr;
   QCandlestickSeries *candles_ = nullptr;
   QLineSeries *volume_ = nullptr;
   QScatterSeries *buyMarkers_ = nullptr;
@@ -103,6 +109,9 @@ private:
   double reservedLabelWidth_ = 0.0;
   std::size_t renderedFirst_ = 0;
   std::size_t renderedEnd_ = 0;
+  std::size_t buyFillCount_ = 0;
+  std::size_t sellFillCount_ = 0;
+  QString emptyStateMessage_;
   std::vector<core::Bar> bars_;
   std::vector<IndexedMarker> markers_;
   std::unordered_map<std::int64_t, double> slotByTimestamp_;
