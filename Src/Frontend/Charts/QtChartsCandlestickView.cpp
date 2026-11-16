@@ -16,6 +16,7 @@
 #include <QGraphicsLineItem>
 #include <QGraphicsScene>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLegend>
 #include <QLegendMarker>
@@ -31,7 +32,6 @@
 #include <QScatterSeries>
 #include <QString>
 #include <QTimeZone>
-#include <QVBoxLayout>
 #include <QValueAxis>
 #include <QVariant>
 #include <QtCharts/qabstractaxis.h>
