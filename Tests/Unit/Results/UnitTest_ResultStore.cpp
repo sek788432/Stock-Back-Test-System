@@ -5184,6 +5184,39 @@ TEST_F(ResultStoreFixture,
 }
 
 TEST_F(ResultStoreFixture,
+       missingCatalogDirectoryReturnsTypedErrorAndRetryKeepsResultsUsable) {
+  const auto storeRoot = root_ / "CatalogDirectoryRetry";
+  auto store = bte::results::ResultStore::open(storeRoot, root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  auto writer = store.value()->begin(descriptor());
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+  ASSERT_TRUE(writer.value()->append(records()).ok());
+  const auto published = writer.value()->finalizeAndPromote(
+      bte::results::RunStatus::completed,
+      {.finalEquityMicrodollars = 100'009'900'000, .pnlMicrodollars = 9'900});
+  ASSERT_TRUE(published.ok()) << published.error().message;
+
+  const auto resultsDirectory = storeRoot / "Results";
+  const auto hiddenDirectory = storeRoot / "ResultsBeforeRetry";
+  std::filesystem::rename(resultsDirectory, hiddenDirectory);
+  const auto unavailable = store.value()->list();
+  ASSERT_FALSE(unavailable.ok());
+  EXPECT_EQ(unavailable.error().code, bte::core::ErrorCode::internal);
+
+  std::filesystem::rename(hiddenDirectory, resultsDirectory);
+  const auto retried = store.value()->list();
+  ASSERT_TRUE(retried.ok()) << retried.error().message;
+  ASSERT_EQ(retried.value().size(), 1U);
+  EXPECT_TRUE(retried.value().front().available);
+  EXPECT_EQ(retried.value().front().resultId, published.value().resultId);
+  EXPECT_EQ(retried.value().front().canonicalResultHash,
+            published.value().canonicalResultHash);
+  const auto reopened = store.value()->openResult(published.value().resultId);
+  ASSERT_TRUE(reopened.ok()) << reopened.error().message;
+  EXPECT_EQ(reopened.value().records, records());
+}
+
+TEST_F(ResultStoreFixture,
        injectedClosePromotionAndCatalogFailuresRecoverTerminalResult) {
   using bte::results::testing::FailurePoint;
   for (const auto point : {FailurePoint::close, FailurePoint::promotion,
