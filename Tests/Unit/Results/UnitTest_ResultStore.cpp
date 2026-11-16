@@ -4672,6 +4672,45 @@ TEST_F(ResultStoreFixture, appendBatchPreparesReusableStatementOnlyOnce) {
 }
 
 TEST_F(ResultStoreFixture,
+       recordAppendTimingHooksResetAndReportEachAppendStage) {
+  auto store = bte::results::ResultStore::open(root_ / "AppendTimingHooks",
+                                               root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  auto writer = store.value()->begin(descriptor());
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+
+  bte::results::testing::resetRecordAppendTimings();
+  EXPECT_EQ(
+      bte::results::testing::recordStatementPrepareNanosecondsForTesting(), 0U);
+  EXPECT_EQ(bte::results::testing::recordBatchWriteNanosecondsForTesting(), 0U);
+  EXPECT_EQ(bte::results::testing::recordDurableCommitNanosecondsForTesting(),
+            0U);
+
+  const auto appended = writer.value()->append(records());
+  ASSERT_TRUE(appended.ok()) << appended.error().message;
+  EXPECT_GT(
+      bte::results::testing::recordStatementPrepareNanosecondsForTesting(), 0U);
+  EXPECT_GT(bte::results::testing::recordBatchWriteNanosecondsForTesting(), 0U);
+  EXPECT_GT(bte::results::testing::recordDurableCommitNanosecondsForTesting(),
+            0U);
+
+  const auto finalized = writer.value()->finalizeAndPromote(
+      bte::results::RunStatus::completed,
+      {.finalEquityMicrodollars = 100'009'900'000, .pnlMicrodollars = 9'900});
+  ASSERT_TRUE(finalized.ok()) << finalized.error().message;
+  const auto opened = store.value()->openResult(finalized.value().resultId);
+  ASSERT_TRUE(opened.ok()) << opened.error().message;
+  EXPECT_EQ(opened.value().records, records());
+
+  bte::results::testing::resetRecordAppendTimings();
+  EXPECT_EQ(
+      bte::results::testing::recordStatementPrepareNanosecondsForTesting(), 0U);
+  EXPECT_EQ(bte::results::testing::recordBatchWriteNanosecondsForTesting(), 0U);
+  EXPECT_EQ(bte::results::testing::recordDurableCommitNanosecondsForTesting(),
+            0U);
+}
+
+TEST_F(ResultStoreFixture,
        largeCanonicalBatchPreservesRecordsAndReportsAppendThroughput) {
   constexpr std::size_t recordCount = 20'000;
   const auto eventTimestamp = timestamp("2024-01-01 23:00:00+00:00");
