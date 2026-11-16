@@ -2,6 +2,7 @@
 
 #include "Bte/Core/CanonicalJson.h"
 #include "Bte/Core/Digest.h"
+#include "DesktopTabStyle.h"
 
 #include <QChar>
 #include <QCoreApplication>
@@ -22,6 +23,7 @@
 #include <QScrollArea>
 #include <QSettings>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QStandardPaths>
 #include <QStringDecoder>
 #include <QTimer>
@@ -435,15 +437,20 @@ StrategyTab::StrategyTab(std::filesystem::path draftDirectory,
 }
 
 void StrategyTab::buildUi() {
+  setObjectName("pythonStrategyTab");
+  setAccessibleName(tr("Python Strategy"));
+  setStyleSheet(desktopTabStyleSheet());
   auto *pageLayout = std::make_unique<QVBoxLayout>(this).release();
   pageLayout->setContentsMargins(0, 0, 0, 0);
   auto *scrollArea = std::make_unique<QScrollArea>(this).release();
   scrollArea->setObjectName("pythonStrategyScrollArea");
   scrollArea->setWidgetResizable(true);
-  scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+  scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   auto *content = std::make_unique<QWidget>().release();
+  content->setObjectName("pythonStrategyScrollContent");
   auto *root = std::make_unique<QVBoxLayout>(content).release();
-  root->setContentsMargins(18, 16, 18, 18);
+  root->setContentsMargins(20, 16, 20, 20);
+  root->setSpacing(12);
   pageLayout->addWidget(scrollArea);
   auto *title = std::make_unique<QLabel>(tr("Python Strategy"), this).release();
   title->setObjectName("pythonStrategyTitleLabel");
@@ -480,9 +487,9 @@ void StrategyTab::buildUi() {
   form->addRow(tr("Fast SMA period"), state_->fastPeriod);
   form->addRow(tr("Slow SMA period"), state_->slowPeriod);
   form->addRow(tr("Quantity (shares)"), state_->quantity);
-  root->addWidget(parameters);
 
   auto *actions = std::make_unique<QWidget>(this).release();
+  actions->setObjectName("pythonStrategyActionBar");
   auto *actionLayout = std::make_unique<QHBoxLayout>(actions).release();
   actionLayout->setContentsMargins(0, 0, 0, 0);
   state_->loadSource =
@@ -521,7 +528,18 @@ void StrategyTab::buildUi() {
   actionLayout->addWidget(state_->useInBacktest);
   root->addWidget(actions);
 
-  state_->editor = std::make_unique<QPlainTextEdit>(this).release();
+  auto *workspace =
+      std::make_unique<QSplitter>(Qt::Horizontal, content).release();
+  workspace->setObjectName("pythonStrategyWorkspaceSplitter");
+  workspace->setChildrenCollapsible(false);
+  workspace->setHandleWidth(8);
+  workspace->setMinimumHeight(360);
+  auto *editorPane = std::make_unique<QWidget>(workspace).release();
+  editorPane->setObjectName("pythonStrategyEditorPane");
+  auto *editorLayout = std::make_unique<QVBoxLayout>(editorPane).release();
+  editorLayout->setContentsMargins(0, 0, 0, 0);
+  editorLayout->setSpacing(0);
+  state_->editor = std::make_unique<QPlainTextEdit>(editorPane).release();
   state_->editor->setObjectName("pythonStrategySourceEditor");
   state_->editor->setAccessibleName(tr("Python Strategy source editor"));
   state_->editor->setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -530,23 +548,57 @@ void StrategyTab::buildUi() {
   editorFont.setStyleHint(QFont::Monospace);
   state_->editor->setFont(editorFont);
   state_->editor->setMinimumHeight(360);
-  root->addWidget(state_->editor, 1);
+  editorLayout->addWidget(state_->editor);
+  workspace->addWidget(editorPane);
 
-  state_->status = std::make_unique<QLabel>(tr("Ready"), this).release();
+  auto *detailsPanel = std::make_unique<QWidget>(workspace).release();
+  detailsPanel->setObjectName("pythonStrategyDetailsPanel");
+  detailsPanel->setMinimumWidth(235);
+  auto *detailsLayout = std::make_unique<QVBoxLayout>(detailsPanel).release();
+  detailsLayout->setContentsMargins(14, 14, 14, 14);
+  detailsLayout->setSpacing(10);
+  auto *parametersTitle =
+      std::make_unique<QLabel>(tr("Parameters"), detailsPanel).release();
+  parametersTitle->setObjectName("pythonStrategyParametersTitleLabel");
+  detailsLayout->addWidget(parametersTitle);
+  detailsLayout->addWidget(parameters);
+
+  auto *stateTitle =
+      std::make_unique<QLabel>(tr("Draft and validation"), detailsPanel)
+          .release();
+  stateTitle->setObjectName("pythonStrategyStateTitleLabel");
+  detailsLayout->addWidget(stateTitle);
+  state_->status =
+      std::make_unique<QLabel>(tr("Ready"), detailsPanel).release();
   state_->status->setObjectName("pythonStrategyStatusLabel");
   state_->status->setAccessibleName(tr("Python Strategy status"));
-  root->addWidget(state_->status);
   state_->draftStatus =
-      std::make_unique<QLabel>(tr("Draft not saved"), this).release();
+      std::make_unique<QLabel>(tr("Draft not saved"), detailsPanel).release();
   state_->draftStatus->setObjectName("pythonStrategyDraftStatusLabel");
   state_->draftStatus->setAccessibleName(tr("Python Strategy draft status"));
-  root->addWidget(state_->draftStatus);
-  state_->diagnostics = std::make_unique<QPlainTextEdit>(this).release();
+  state_->status->setWordWrap(true);
+  state_->draftStatus->setWordWrap(true);
+  detailsLayout->addWidget(state_->status);
+  detailsLayout->addWidget(state_->draftStatus);
+  auto *diagnosticsTitle =
+      std::make_unique<QLabel>(tr("Validation diagnostics"), detailsPanel)
+          .release();
+  diagnosticsTitle->setObjectName("pythonStrategyDiagnosticsTitleLabel");
+  detailsLayout->addWidget(diagnosticsTitle);
+  state_->diagnostics =
+      std::make_unique<QPlainTextEdit>(detailsPanel).release();
   state_->diagnostics->setObjectName("pythonStrategyDiagnostics");
   state_->diagnostics->setAccessibleName(tr("Python Strategy diagnostics"));
   state_->diagnostics->setReadOnly(true);
-  state_->diagnostics->setMaximumHeight(150);
-  root->addWidget(state_->diagnostics);
+  state_->diagnostics->setMinimumHeight(120);
+  state_->diagnostics->setMaximumHeight(240);
+  detailsLayout->addWidget(state_->diagnostics, 1);
+  workspace->addWidget(detailsPanel);
+  workspace->setStretchFactor(0, 4);
+  workspace->setStretchFactor(1, 1);
+  workspace->setCollapsible(0, false);
+  workspace->setCollapsible(1, false);
+  root->addWidget(workspace, 1);
   scrollArea->setWidget(content);
 
   state_->draftTimer = std::make_unique<QTimer>(this).release();

@@ -16,6 +16,7 @@ add_library(
     Replay/ReplayTabSections.cpp
     Replay/ReplayTabStyle.cpp
     Results/ResultsTab.cpp
+    Shared/DesktopTabStyle.h
     Strategies/StrategyTab.cpp
     Results/ResultRecoveryNoticeLabel.h)
 
@@ -28,7 +29,8 @@ target_include_directories(
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/Backtest"
     "${CMAKE_CURRENT_SOURCE_DIR}/Replay"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Results")
+    "${CMAKE_CURRENT_SOURCE_DIR}/Results"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Shared")
 
 target_link_libraries(
   bte_frontend

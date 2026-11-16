@@ -240,11 +240,38 @@ void StrategyTabTest::compactAndWideViewportsKeepStrategyEditorReachable() {
   auto *useInBacktest =
       tab.findChild<QPushButton *>("pythonStrategyUseInBacktestButton");
   auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  auto *parameters = tab.findChild<QWidget *>("pythonStrategyParameters");
+  auto *status = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
+  auto *draftStatus = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
   auto *diagnostics =
       tab.findChild<QPlainTextEdit *>("pythonStrategyDiagnostics");
   QVERIFY(scroll && load && exportButton && save && validate && useInBacktest &&
-          editor && diagnostics);
-  QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+          editor && parameters && status && draftStatus && diagnostics);
+
+  for (const auto &size :
+       {QSize{1024, 768}, QSize{1200, 800}, QSize{1440, 900}}) {
+    tab.resize(size);
+    QCoreApplication::processEvents();
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    const auto editorPosition = editor->mapTo(scroll->widget(), QPoint{0, 0});
+    const auto parametersPosition =
+        parameters->mapTo(scroll->widget(), QPoint{0, 0});
+    const auto statusPosition = status->mapTo(scroll->widget(), QPoint{0, 0});
+    const auto draftStatusPosition =
+        draftStatus->mapTo(scroll->widget(), QPoint{0, 0});
+    const auto diagnosticsPosition =
+        diagnostics->mapTo(scroll->widget(), QPoint{0, 0});
+    QVERIFY2(editor->width() > parameters->width(),
+             "The source editor must be the primary workspace pane");
+    QVERIFY2(editorPosition.x() + editor->width() <= parametersPosition.x(),
+             "Strategy parameters must sit beside the source editor");
+    QCOMPARE(statusPosition.x(), parametersPosition.x());
+    QCOMPARE(draftStatusPosition.x(), parametersPosition.x());
+    QCOMPARE(diagnosticsPosition.x(), parametersPosition.x());
+  }
+
+  tab.resize(1024, 768);
+  QCoreApplication::processEvents();
   QVERIFY(load->isVisible());
   QVERIFY(validate->isVisible());
   QVERIFY(useInBacktest->isVisible());

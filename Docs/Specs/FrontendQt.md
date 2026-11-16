@@ -63,7 +63,7 @@ actual launched workflow.
 
 ```
 ┌───────────────────────────────── stockBacktester ─────────────────────┐
-│ File   Strategy   Data   View   Help                                  │
+│ Help                                                                  │
 ├───────────────────────────────────────────────────────────────────────┤
 │ ┌─ Tabs ──────────────────────────────────────────────────────────┐   │
 │ │ [Strategies] [Backtest] [Results] [Replay]                   │   │
@@ -72,7 +72,6 @@ actual launched workflow.
 │ │                  (active tab content)                           │   │
 │ │                                                                 │   │
 │ └─────────────────────────────────────────────────────────────────┘   │
-│ status bar  │  symbol: AAPL  │  schema: ohlcv-1h  │  rows: 25,431     │
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -94,6 +93,9 @@ Verify time, the app freezes source, API/template versions, parameters, and the
 selected immutable data/configuration identity, then requests explicit consent
 for that source hash if needed. Source edits after capture remain a new draft
 and cannot change the active execution.
+
+The editor is the primary workspace pane. Parameters and draft/validation
+status stay grouped in an adjacent side panel, with diagnostics in that panel.
 
 Selectable Conditions remains available in Backtest with its existing form
 contract; a complete reusable Strategy library, version history, import, Trash,

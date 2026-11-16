@@ -78,6 +78,7 @@ private slots:
   void savedResultDetailsReplayTrashAndRestoreKeepExactId();
   void refreshPreservesSelectionDetailsAndScrollPosition();
   void controlsRemainReachableAtThreeWindowSizes();
+  void selectedResultDetailsShareWorkspaceAtThreeWindowSizes();
 };
 
 void ResultsTabTest::inaccessibleCatalogDisablesActionsAndRefreshRecovers() {
@@ -168,6 +169,37 @@ void ResultsTabTest::controlsRemainReachableAtThreeWindowSizes() {
       QVERIFY2(topLeft.x() + control->width() <= tab.width(), name);
       QVERIFY2(topLeft.y() + control->height() <= tab.height(), name);
     }
+  }
+}
+
+void ResultsTabTest::selectedResultDetailsShareWorkspaceAtThreeWindowSizes() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  bte::frontend::ResultsTab tab{root / "Results", root / "Data"};
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+
+  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  auto *detailsPanel = tab.findChild<QWidget *>("resultsDetailsPanel");
+  auto *details = tab.findChild<QLabel *>("resultsDetailsLabel");
+  QVERIFY(table != nullptr);
+  QVERIFY(detailsPanel != nullptr);
+  QVERIFY(details != nullptr);
+
+  for (const auto &size :
+       {QSize{1024, 768}, QSize{1200, 800}, QSize{1440, 900}}) {
+    tab.resize(size);
+    QApplication::processEvents();
+    const auto tablePosition = table->mapTo(&tab, QPoint{});
+    const auto detailsPosition = detailsPanel->mapTo(&tab, QPoint{});
+    QVERIFY2(detailsPosition.x() >= tablePosition.x() + table->width(),
+             "Result details must appear beside the list");
+    QVERIFY2(detailsPanel->width() >= 220,
+             "The contextual details pane must remain readable");
+    QVERIFY(details->isVisible());
+    QCOMPARE(table->horizontalScrollBar()->maximum(), 0);
   }
 }
 
@@ -416,6 +448,9 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QCOMPARE(table->rowCount(), 1);
   QCOMPARE(table->item(0, 0)->text(),
            QString::fromStdString(run.value().resultId));
+  QCOMPARE(table->item(0, 2)->toolTip(),
+           QString::fromStdString(run.value().resultId));
+  QCOMPARE(table->textElideMode(), Qt::ElideMiddle);
   table->selectRow(0);
   QVERIFY(view->isEnabled());
   QVERIFY(open->isEnabled());
@@ -686,9 +721,30 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   }
   QVERIFY(failedRow >= 0);
   table->selectRow(failedRow);
+  QVERIFY(view->isEnabled());
+  QVERIFY(open->isEnabled());
+  QVERIFY(rename->isEnabled());
+  QVERIFY(remove->isEnabled());
+  QVERIFY(!restore->isEnabled());
+  const auto failedResultId = table->item(failedRow, 2)->text();
   view->click();
   QVERIFY(bte::test::waitUntil(
       [&] { return (details->text().contains("Final equity: Unavailable")); }));
+  const auto diagnosticDetails = details->text();
+  QVERIFY(diagnosticDetails.contains("Terminal diagnostics:"));
+  QVERIFY(diagnosticDetails.contains(
+      "Terminal reason: diagnostic display fixture"));
+  tab.refresh();
+  QVERIFY(bte::test::waitUntil([&] {
+    return table->rowCount() == 5 && status->text() == "5 results" &&
+           table->currentRow() >= 0 && details->text() == diagnosticDetails;
+  }));
+  QCOMPARE(table->item(table->currentRow(), 2)->text(), failedResultId);
+  QVERIFY(view->isEnabled());
+  QVERIFY(open->isEnabled());
+  QVERIFY(rename->isEnabled());
+  QVERIFY(remove->isEnabled());
+  QVERIFY(!restore->isEnabled());
 
   const auto corruptId = std::string(32, 'e');
   std::ofstream corrupt{root / "Store" / "Results" /
@@ -745,6 +801,30 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   rename->click();
   QVERIFY(bte::test::waitUntil(
       [&] { return (status->text().startsWith("Cannot rename result")); }));
+
+  location->setCurrentIndex(1);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return table->rowCount() == 1 && status->text() == "1 results"; }));
+  table->selectRow(0);
+  QCOMPARE(table->item(table->currentRow(), 2)->text(),
+           QString::fromStdString(run.value().resultId));
+  QVERIFY(!view->isEnabled());
+  QVERIFY(!open->isEnabled());
+  QVERIFY(!rename->isEnabled());
+  QVERIFY(!remove->isEnabled());
+  QVERIFY(restore->isEnabled());
+  tab.refresh();
+  QVERIFY(bte::test::waitUntil([&] {
+    return table->rowCount() == 1 && table->currentRow() >= 0 &&
+           status->text() == "1 results";
+  }));
+  QCOMPARE(table->item(table->currentRow(), 2)->text(),
+           QString::fromStdString(run.value().resultId));
+  QVERIFY(!view->isEnabled());
+  QVERIFY(!open->isEnabled());
+  QVERIFY(!rename->isEnabled());
+  QVERIFY(!remove->isEnabled());
+  QVERIFY(restore->isEnabled());
 }
 
 } // namespace

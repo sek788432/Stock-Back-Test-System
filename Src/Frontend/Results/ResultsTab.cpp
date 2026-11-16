@@ -1,5 +1,6 @@
 #include "Bte/Frontend/ResultsTab.h"
 
+#include "DesktopTabStyle.h"
 #include "ResultRecoveryNoticeLabel.h"
 
 // IWYU pragma: no_include "Bte/Results/ResultStore.h"
@@ -19,6 +20,7 @@
 #include <QList>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSplitter>
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QTimeZone>
@@ -113,10 +115,10 @@ bool populateResultRows(
                           : ResultsTab::tr("—"))
                       .release();
     table->setItem(row, 1, saved);
-    table->setItem(row, 2,
-                   std::make_unique<QTableWidgetItem>(
-                       QString::fromStdString(entry.resultId))
-                       .release());
+    const auto resultId = QString::fromStdString(entry.resultId);
+    auto resultIdItem = std::make_unique<QTableWidgetItem>(resultId);
+    resultIdItem->setToolTip(resultId);
+    table->setItem(row, 2, resultIdItem.release());
     table->setItem(row, 3,
                    std::make_unique<QTableWidgetItem>(
                        entry.available ? statusText(entry.status)
@@ -265,24 +267,23 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
       std::move(resultStore), std::move(dataStore));
   setObjectName("resultsTab");
   setAccessibleName("Saved Backtest results");
-  setStyleSheet(R"(
-    QWidget { background: #07111b; color: #dce9f5; }
-    QPushButton, QComboBox { background: #0d1d2c; border: 1px solid #34536e;
-                           border-radius: 6px; color: #dce9f5; min-height: 30px;
-                           padding: 5px 12px; }
-    QPushButton:enabled:hover { background: #1a3145; border-color: #52728e; }
-    QPushButton:disabled { background: #263747; border-color: #3b5062;
-                           color: #8394a4; }
-    #resultsOpenReplayButton:enabled { background: #1e91a0;
-                                      border-color: #41b5bd; color: #ffffff; }
-    #resultsOpenReplayButton:hover:enabled { background: #27aaba; }
-    QPushButton:focus, QComboBox:focus, QTableWidget:focus {
-      border: 2px solid #7ed6c3;
+  setStyleSheet(desktopTabStyleSheet() + QStringLiteral(R"(
+    #resultsTable {
+      border: 0;
+      gridline-color: #233a52;
     }
-    QTableWidget { background: #091d2b; gridline-color: #18384b; }
-  )");
+    #resultsStatusLabel {
+      color: #9bb2c8;
+      font-weight: 600;
+    }
+    #resultsRecoveryNoticesLabel {
+      color: #ffd88b;
+    }
+  )"));
 
   auto *layout = std::make_unique<QVBoxLayout>(this).release();
+  layout->setContentsMargins(16, 14, 16, 16);
+  layout->setSpacing(10);
   auto *toolbar = std::make_unique<QHBoxLayout>().release();
   state_->location = std::make_unique<QComboBox>(this).release();
   state_->location->setObjectName("resultsLocationCombo");
@@ -335,15 +336,41 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
   state_->table->setSelectionBehavior(QAbstractItemView::SelectRows);
   state_->table->setSelectionMode(QAbstractItemView::SingleSelection);
   state_->table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  layout->addWidget(state_->table, 3);
+  state_->table->setTextElideMode(Qt::ElideMiddle);
+  state_->table->setMinimumWidth(480);
+  state_->table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  auto *workspace = std::make_unique<QSplitter>(Qt::Horizontal, this).release();
+  workspace->setObjectName("resultsWorkspaceSplitter");
+  workspace->setChildrenCollapsible(false);
+  workspace->setHandleWidth(8);
+  workspace->addWidget(state_->table);
+  auto *detailsPanel = std::make_unique<QWidget>(workspace).release();
+  detailsPanel->setObjectName("resultsDetailsPanel");
+  detailsPanel->setAccessibleName(tr("Selected result details panel"));
+  detailsPanel->setMinimumWidth(220);
+  auto *detailsLayout = std::make_unique<QVBoxLayout>(detailsPanel).release();
+  detailsLayout->setContentsMargins(14, 14, 14, 14);
+  detailsLayout->setSpacing(10);
+  auto *detailsTitle =
+      std::make_unique<QLabel>(tr("Result details"), detailsPanel).release();
+  detailsTitle->setObjectName("resultsDetailsTitleLabel");
+  detailsLayout->addWidget(detailsTitle);
   state_->details =
-      std::make_unique<QLabel>(tr("Select a result to view its details."), this)
+      std::make_unique<QLabel>(tr("Select a result to view its details."),
+                               detailsPanel)
           .release();
   state_->details->setObjectName("resultsDetailsLabel");
+  state_->details->setAccessibleName(tr("Selected result details"));
   state_->details->setWordWrap(true);
   state_->details->setTextFormat(Qt::PlainText);
   state_->details->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  layout->addWidget(state_->details, 1);
+  detailsLayout->addWidget(state_->details, 1);
+  workspace->addWidget(detailsPanel);
+  workspace->setStretchFactor(0, 3);
+  workspace->setStretchFactor(1, 1);
+  workspace->setCollapsible(0, false);
+  workspace->setCollapsible(1, false);
+  layout->addWidget(workspace, 1);
 
   QObject::connect(state_->location, &QComboBox::currentIndexChanged, this,
                    [this]() { refresh(); });
@@ -398,6 +425,11 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
           };
           appendCapabilityLines(detailLines, opened.capabilities);
           appendPersistedWarningLines(detailLines, opened);
+          detailLines.append(
+              tr("Terminal reason: %1")
+                  .arg(opened.terminalReason.empty()
+                           ? tr("None recorded")
+                           : QString::fromStdString(opened.terminalReason)));
           state_->details->setText(detailLines.join('\n'));
         });
   });

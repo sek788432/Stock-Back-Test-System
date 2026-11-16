@@ -25,6 +25,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QRect>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
@@ -146,6 +147,14 @@ noFillSnapshot(const bte::bindings::BacktestOutcome outcome) {
       .terminalReason = {},
       .strategyDiagnostics = {},
   };
+}
+
+bool isVisibleInsideViewport(const QWidget &widget,
+                             const QScrollArea &scrollArea) {
+  const auto *viewport = scrollArea.viewport();
+  const auto widgetRect =
+      QRect{widget.mapTo(viewport, QPoint{}), widget.size()};
+  return widget.isVisible() && viewport->rect().contains(widgetRect);
 }
 
 bte::core::Result<bte::data::SnapshotBuildResult>
@@ -287,6 +296,7 @@ private slots:
   void draftNoticesRemainSeparateFromValidRunActionsAndClearOnRefresh();
   void calendarYearsAreDirectlySelectable();
   void runExecutesOffTheUiThreadAndDisplaysFill();
+  void runningBacktestKeepsStatusAndCancelReachableAtCompactAndWideSizes();
   void failedRunClearsPriorResultAndPreservesError();
   void presentsRejectedAndCancelledOutcomes();
   void runSubmitsEveryVisibleConfigurationField();
@@ -376,10 +386,12 @@ void BacktestTabTest::
   auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
   auto *refresh =
       tab.findChild<QPushButton *>("backtestRefreshUnsavedRunsButton");
+  auto *scroll = tab.findChild<QScrollArea *>("backtestScrollArea");
   QVERIFY(notices != nullptr);
   QVERIFY(drafts != nullptr);
   QVERIFY(save != nullptr);
   QVERIFY(refresh != nullptr);
+  QVERIFY(scroll != nullptr);
   QVERIFY(bte::test::waitUntil([&] {
     return !notices->isHidden() && drafts->count() == 1 && save->isEnabled();
   }));
@@ -387,6 +399,17 @@ void BacktestTabTest::
   QVERIFY(notices->text().contains(QString::fromStdString(diagnostic)));
   QCOMPARE(notices->textFormat(), Qt::PlainText);
   QCOMPARE(drafts->currentData().toString(), QString::fromStdString(resultId));
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  for (const auto &size : {QSize{1024, 768}, QSize{1440, 900}}) {
+    tab.resize(size);
+    QApplication::processEvents();
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QVERIFY(isVisibleInsideViewport(*notices, *scroll));
+    QVERIFY(notices->text().contains(QString::fromStdString(diagnostic)));
+    QVERIFY(isVisibleInsideViewport(*drafts, *scroll) && drafts->count() == 1);
+    QVERIFY(isVisibleInsideViewport(*save, *scroll) && save->isEnabled());
+  }
   refresh->click();
   QVERIFY(
       bte::test::waitUntil([&] { return calls == 2 && notices->isHidden(); }));
@@ -420,10 +443,14 @@ void BacktestTabTest::
   auto *saveAndReplay =
       tab.findChild<QPushButton *>("backtestSaveAndReplayButton");
   auto *resultName = tab.findChild<QLineEdit *>("backtestResultNameEdit");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
+  auto *scroll = tab.findChild<QScrollArea *>("backtestScrollArea");
   QVERIFY(run != nullptr);
   QVERIFY(save != nullptr);
   QVERIFY(saveAndReplay != nullptr);
   QVERIFY(resultName != nullptr);
+  QVERIFY(status != nullptr);
+  QVERIFY(scroll != nullptr);
   QVERIFY(!save->isEnabled());
   QVERIFY(!saveAndReplay->isEnabled());
   QCOMPARE(save->text(), QString{"Save Result"});
@@ -436,6 +463,19 @@ void BacktestTabTest::
   QVERIFY(bte::test::waitUntil([save, saveAndReplay] {
     return save->isEnabled() && saveAndReplay->isEnabled();
   }));
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  for (const auto &size : {QSize{1024, 768}, QSize{1440, 900}}) {
+    tab.resize(size);
+    QApplication::processEvents();
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QVERIFY(status->text().contains("Completed"));
+    QVERIFY(isVisibleInsideViewport(*status, *scroll));
+    QVERIFY(run->isEnabled());
+    QVERIFY(isVisibleInsideViewport(*save, *scroll) && save->isEnabled());
+    QVERIFY(isVisibleInsideViewport(*saveAndReplay, *scroll) &&
+            saveAndReplay->isEnabled());
+  }
   resultName->setText("  AAPL May 2018  ");
   QTest::mouseClick(save, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil([&publishCount, save] {
@@ -454,6 +494,9 @@ void BacktestTabTest::
     return publishCount.load() == 2 && opened.count() == 1;
   }));
 
+  QVERIFY(bte::test::waitUntil([save, saveAndReplay] {
+    return save->isEnabled() && saveAndReplay->isEnabled();
+  }));
   QCOMPARE(opened.count(), 1);
   QCOMPARE(opened.first().first().toString(),
            QString{"0123456789abcdef0123456789abcdef"});
@@ -822,9 +865,13 @@ void BacktestTabTest::unsavedRunsLoadSurviveNewRunsAndCanBeDiscarded() {
   auto *drafts = tab.findChild<QComboBox *>("backtestUnsavedRunsCombo");
   auto *discard = tab.findChild<QPushButton *>("backtestDiscardDraftButton");
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *scroll = tab.findChild<QScrollArea *>("backtestScrollArea");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
   QVERIFY(drafts != nullptr);
   QVERIFY(discard != nullptr);
   QVERIFY(run != nullptr);
+  QVERIFY(scroll != nullptr);
+  QVERIFY(status != nullptr);
 
   QVERIFY(bte::test::waitUntil([drafts] { return drafts->count() == 2; }));
   QCOMPARE(drafts->itemData(0).toString(), QString::fromStdString(firstId));
@@ -841,6 +888,17 @@ void BacktestTabTest::unsavedRunsLoadSurviveNewRunsAndCanBeDiscarded() {
   }));
   QCOMPARE(drafts->count(), 2);
   QVERIFY(drafts->findData(QString::fromStdString(secondId)) >= 0);
+
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  for (const auto &size : {QSize{1024, 768}, QSize{1440, 900}}) {
+    tab.resize(size);
+    QApplication::processEvents();
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QVERIFY(status->text().contains("Completed"));
+    QVERIFY(isVisibleInsideViewport(*drafts, *scroll) && drafts->count() == 2);
+    QVERIFY(isVisibleInsideViewport(*discard, *scroll) && discard->isEnabled());
+  }
 }
 
 void BacktestTabTest::exposesAccessibleRunConfiguration() {
@@ -878,8 +936,10 @@ void BacktestTabTest::compactAndWideViewportsKeepBacktestReachable() {
   auto *drafts = tab.findChild<QComboBox *>("backtestUnsavedRunsCombo");
   auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
   auto *saveActions = tab.findChild<QWidget *>("backtestSaveActions");
+  auto *title = tab.findChild<QLabel *>("backtestTitleLabel");
+  auto *scope = tab.findChild<QLabel *>("backtestScopeLabel");
   QVERIFY(scroll && symbol && strategy && run && configuration && unsavedRuns &&
-          drafts && status && saveActions);
+          drafts && status && saveActions && title && scope);
   QCOMPARE(configuration->sizePolicy().verticalPolicy(), QSizePolicy::Maximum);
   QCOMPARE(unsavedRuns->sizePolicy().verticalPolicy(), QSizePolicy::Maximum);
   QCOMPARE(drafts->placeholderText(), QString{"No unsaved runs"});
@@ -889,8 +949,18 @@ void BacktestTabTest::compactAndWideViewportsKeepBacktestReachable() {
   const auto statusToSaveGap =
       saveActionsPosition.y() - statusPosition.y() - status->height();
   QVERIFY2(
-      statusToSaveGap <= 32,
+      statusToSaveGap >= 0 && statusToSaveGap <= 32,
       qPrintable(QString{"Status-to-save gap is %1 px"}.arg(statusToSaveGap)));
+  const auto titlePosition = title->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto scopePosition = scope->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto configurationPosition =
+      configuration->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto titleToScopeGap =
+      scopePosition.y() - titlePosition.y() - title->height();
+  QVERIFY(titleToScopeGap >= 0 && titleToScopeGap <= 24);
+  const auto scopeToConfigurationGap =
+      configurationPosition.y() - scopePosition.y() - scope->height();
+  QVERIFY(scopeToConfigurationGap >= 0 && scopeToConfigurationGap <= 24);
   QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
   QVERIFY(run->isVisible());
   const auto runPosition = run->mapTo(scroll->viewport(), QPoint{0, 0});
@@ -908,6 +978,21 @@ void BacktestTabTest::compactAndWideViewportsKeepBacktestReachable() {
   }
   QVERIFY(reachedRun);
 
+  tab.resize(1200, 800);
+  QCoreApplication::processEvents();
+  QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+  QVERIFY(run->isVisible());
+  const auto mediumSaveActionsPosition =
+      saveActions->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto mediumStatusPosition =
+      status->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto mediumStatusToSaveGap = mediumSaveActionsPosition.y() -
+                                     mediumStatusPosition.y() -
+                                     status->height();
+  QVERIFY2(mediumStatusToSaveGap >= 0 && mediumStatusToSaveGap <= 32,
+           qPrintable(QString{"Medium status-to-save gap is %1 px"}.arg(
+               mediumStatusToSaveGap)));
+
   tab.resize(1440, 900);
   QCoreApplication::processEvents();
   QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
@@ -917,9 +1002,24 @@ void BacktestTabTest::compactAndWideViewportsKeepBacktestReachable() {
   const auto wideStatusPosition = status->mapTo(scroll->widget(), QPoint{0, 0});
   const auto wideStatusToSaveGap =
       wideSaveActionsPosition.y() - wideStatusPosition.y() - status->height();
-  QVERIFY2(wideStatusToSaveGap <= 32,
+  QVERIFY2(wideStatusToSaveGap >= 0 && wideStatusToSaveGap <= 32,
            qPrintable(QString{"Wide status-to-save gap is %1 px"}.arg(
                wideStatusToSaveGap)));
+
+  tab.resize(1440, 1200);
+  QCoreApplication::processEvents();
+  const auto tallStatusPosition = status->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto tallSaveActionsPosition =
+      saveActions->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto tallStatusToSaveGap =
+      tallSaveActionsPosition.y() - tallStatusPosition.y() - status->height();
+  QVERIFY2(tallStatusToSaveGap >= 0 && tallStatusToSaveGap <= 32,
+           qPrintable(QString{"Tall status-to-save gap is %1 px"}.arg(
+               tallStatusToSaveGap)));
+  QVERIFY2(status->height() <= status->sizeHint().height() + 4,
+           qPrintable(QString{"Tall status grew to %1 px (hint %2 px)"}
+                          .arg(status->height())
+                          .arg(status->sizeHint().height())));
 }
 
 void BacktestTabTest::calendarYearsAreDirectlySelectable() {
@@ -988,6 +1088,55 @@ void BacktestTabTest::runExecutesOffTheUiThreadAndDisplaysFill() {
   QCOMPARE(trades->rowCount(), 1);
 }
 
+void BacktestTabTest::
+    runningBacktestKeepsStatusAndCancelReachableAtCompactAndWideSizes() {
+  std::atomic_bool started = false;
+  std::atomic_bool release = false;
+  bte::frontend::BacktestTab tab{[&started, &release](
+                                     bte::bindings::BacktestConfiguration,
+                                     bte::core::CancellationToken) {
+    started.store(true);
+    const auto timeout =
+        std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (!release.load() && std::chrono::steady_clock::now() < timeout) {
+      QThread::msleep(1);
+    }
+    return bte::core::Result<bte::bindings::BacktestSnapshot>{filledSnapshot()};
+  }};
+  auto *scroll = tab.findChild<QScrollArea *>("backtestScrollArea");
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *cancel = tab.findChild<QPushButton *>("backtestCancelOperationButton");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
+  auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
+  QVERIFY(scroll != nullptr);
+  QVERIFY(run != nullptr);
+  QVERIFY(cancel != nullptr);
+  QVERIFY(status != nullptr);
+  QVERIFY(save != nullptr);
+
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QTest::mouseClick(run, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil([&started] { return started.load(); }));
+
+  for (const auto &size : {QSize{1024, 768}, QSize{1440, 900}}) {
+    tab.resize(size);
+    QApplication::processEvents();
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QVERIFY(status->text().contains("Running"));
+    QVERIFY(isVisibleInsideViewport(*status, *scroll));
+    QVERIFY(!run->isEnabled());
+    QVERIFY(isVisibleInsideViewport(*cancel, *scroll) && cancel->isEnabled());
+    QVERIFY(!save->isEnabled());
+  }
+
+  release.store(true);
+  QVERIFY(bte::test::waitUntil([&status, &run] {
+    return run->isEnabled() && status->text().contains("Completed");
+  }));
+}
+
 void BacktestTabTest::failedRunClearsPriorResultAndPreservesError() {
   std::atomic_int invocation = 0;
   bte::frontend::BacktestTab tab{
@@ -1009,6 +1158,10 @@ void BacktestTabTest::failedRunClearsPriorResultAndPreservesError() {
   auto *pnl = tab.findChild<QLabel *>("backtestPnlLabel");
   auto *bars = tab.findChild<QLabel *>("backtestBarsLabel");
   auto *trades = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *scroll = tab.findChild<QScrollArea *>("backtestScrollArea");
+  auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
+  auto *saveAndReplay =
+      tab.findChild<QPushButton *>("backtestSaveAndReplayButton");
   QVERIFY(run != nullptr);
   QVERIFY(status != nullptr);
   QVERIFY(cash != nullptr);
@@ -1016,6 +1169,12 @@ void BacktestTabTest::failedRunClearsPriorResultAndPreservesError() {
   QVERIFY(pnl != nullptr);
   QVERIFY(bars != nullptr);
   QVERIFY(trades != nullptr);
+  QVERIFY(scroll != nullptr);
+  QVERIFY(save != nullptr);
+  QVERIFY(saveAndReplay != nullptr);
+
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
 
   QTest::mouseClick(run, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil([&trades] { return trades->rowCount() == 1; }));
@@ -1029,6 +1188,16 @@ void BacktestTabTest::failedRunClearsPriorResultAndPreservesError() {
   QVERIFY(equity->text().contains("--"));
   QVERIFY(pnl->text().contains("--"));
   QVERIFY(bars->text().contains("--"));
+  for (const auto &size : {QSize{1024, 768}, QSize{1440, 900}}) {
+    tab.resize(size);
+    QApplication::processEvents();
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QVERIFY(status->text().contains("source file is missing"));
+    QVERIFY(isVisibleInsideViewport(*status, *scroll));
+    QVERIFY(run->isEnabled());
+    QVERIFY(!save->isEnabled());
+    QVERIFY(!saveAndReplay->isEnabled());
+  }
 }
 
 void BacktestTabTest::presentsRejectedAndCancelledOutcomes() {

@@ -9,11 +9,13 @@
 #include <QByteArray>
 #include <QComboBox>
 #include <QFile>
+#include <QGroupBox>
 #include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -30,6 +32,7 @@ class MainWindowTest final : public QObject {
 private slots:
   void initTestCase();
   void mountsBacktestAsTheSelectedApplicationPage();
+  void backtestControlsStayClusteredInTallApplicationWindow();
   void exposesOnlyApprovedApplicationPages();
   void shellShowsOnlyActionableMenuAndNoStaticStatus();
   void libraryPagesExplainCurrentDeliveryStatus();
@@ -60,6 +63,77 @@ void MainWindowTest::mountsBacktestAsTheSelectedApplicationPage() {
   QVERIFY(dynamic_cast<bte::frontend::BacktestTab *>(
               tabs->widget(backtestIndex)) != nullptr);
   QCOMPARE(tabs->currentIndex(), backtestIndex);
+}
+
+void MainWindowTest::backtestControlsStayClusteredInTallApplicationWindow() {
+  bte::app::MainWindow window;
+  window.resize(1440, 900);
+  window.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&window));
+  QCoreApplication::processEvents();
+
+  auto *scroll = window.findChild<QScrollArea *>("backtestScrollArea");
+  auto *title = window.findChild<QLabel *>("backtestTitleLabel");
+  auto *scope = window.findChild<QLabel *>("backtestScopeLabel");
+  auto *configuration =
+      window.findChild<QGroupBox *>("backtestConfigurationBox");
+  auto *sourceStatus = window.findChild<QLabel *>("backtestSourceStatusLabel");
+  auto *status = window.findChild<QLabel *>("backtestStatusLabel");
+  auto *saveActions = window.findChild<QWidget *>("backtestSaveActions");
+  auto *unsavedRuns = window.findChild<QGroupBox *>("backtestUnsavedRunsBox");
+  QVERIFY(scroll != nullptr);
+  QVERIFY(title != nullptr);
+  QVERIFY(scope != nullptr);
+  QVERIFY(configuration != nullptr);
+  QVERIFY(sourceStatus != nullptr);
+  QVERIFY(status != nullptr);
+  QVERIFY(saveActions != nullptr);
+  QVERIFY(unsavedRuns != nullptr);
+
+  QVERIFY2(scroll->widget()->height() <=
+               scroll->widget()->sizeHint().height() + 8,
+           qPrintable(QString{"Backtest content expanded to %1 px (hint %2 px)"}
+                          .arg(scroll->widget()->height())
+                          .arg(scroll->widget()->sizeHint().height())));
+
+  const auto y = [scroll](const QWidget *widget) {
+    return widget->mapTo(scroll->widget(), QPoint{}).y();
+  };
+  const auto gap = [&y](const QWidget *before, const QWidget *after) {
+    return y(after) - y(before) - before->height();
+  };
+  QVERIFY2(title->height() <= title->sizeHint().height() + 4,
+           qPrintable(QString{"Backtest title expanded to %1 px (hint %2 px)"}
+                          .arg(title->height())
+                          .arg(title->sizeHint().height())));
+  QVERIFY2(scope->height() <= scope->sizeHint().height() + 4,
+           qPrintable(QString{"Backtest scope expanded to %1 px (hint %2 px)"}
+                          .arg(scope->height())
+                          .arg(scope->sizeHint().height())));
+  const auto titleToScopeGap = gap(title, scope);
+  QVERIFY2(
+      titleToScopeGap >= 0 && titleToScopeGap <= 24,
+      qPrintable(QString{"Title-to-scope gap is %1 px"}.arg(titleToScopeGap)));
+  const auto scopeToConfigurationGap = gap(scope, configuration);
+  QVERIFY2(scopeToConfigurationGap >= 0 && scopeToConfigurationGap <= 24,
+           qPrintable(QString{"Scope-to-configuration gap is %1 px"}.arg(
+               scopeToConfigurationGap)));
+  QVERIFY2(configuration->height() <= configuration->sizeHint().height() + 8,
+           qPrintable(QString{"Configuration expanded to %1 px (hint %2 px)"}
+                          .arg(configuration->height())
+                          .arg(configuration->sizeHint().height())));
+  const auto configurationToStatusGap = gap(configuration, status);
+  QVERIFY2(configurationToStatusGap >= 0 && configurationToStatusGap <= 24,
+           qPrintable(QString{"Configuration-to-status gap is %1 px"}.arg(
+               configurationToStatusGap)));
+  const auto statusToSaveGap = gap(status, saveActions);
+  QVERIFY2(
+      statusToSaveGap >= 0 && statusToSaveGap <= 32,
+      qPrintable(QString{"Status-to-save gap is %1 px"}.arg(statusToSaveGap)));
+  const auto saveToUnsavedRunsGap = gap(saveActions, unsavedRuns);
+  QVERIFY2(saveToUnsavedRunsGap >= 0 && saveToUnsavedRunsGap <= 32,
+           qPrintable(QString{"Save-to-unsaved-runs gap is %1 px"}.arg(
+               saveToUnsavedRunsGap)));
 }
 
 void MainWindowTest::exposesOnlyApprovedApplicationPages() {

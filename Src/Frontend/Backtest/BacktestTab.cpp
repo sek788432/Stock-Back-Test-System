@@ -1,6 +1,7 @@
 #include "Bte/Frontend/BacktestTab.h"
 
 #include "BacktestSnapshotSummaryWorker.h"
+#include "DesktopTabStyle.h"
 #include "ResultRecoveryNoticeLabel.h"
 
 #include "Bte/Bindings/BacktestSessionVm.h"
@@ -1362,20 +1363,22 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
     : QWidget(parent), runState_(std::make_unique<RunState>()) {
   setObjectName("backtestTab");
   setAccessibleName("Backtest tab");
-  setStyleSheet(R"(
-    #backtestTab { background: #07111b; color: #dce9f5; }
-    QGroupBox { border: 1px solid #28435e; border-radius: 6px; margin-top: 10px; padding-top: 12px; }
-    QGroupBox::title { color: #8ed6df; left: 12px; padding: 0 5px; }
-    QComboBox, QDateEdit, QDoubleSpinBox, QSpinBox, QLineEdit, QTableWidget { background: #0d1d2c; border: 1px solid #34536e; color: #e8f1f8; padding: 5px; }
-    QPushButton { background: #0d1d2c; border: 1px solid #34536e; border-radius: 6px; color: #dce9f5; font-weight: 600; min-height: 30px; padding: 5px 12px; }
-    QPushButton:hover:enabled { background: #1a3145; border-color: #52728e; }
-    QPushButton:disabled { background: #263747; border: 1px solid #3b5062; color: #8394a4; }
-    #backtestRunButton:enabled { background: #1e91a0; border-color: #41b5bd; color: #ffffff; }
-    #backtestRunButton:hover:enabled { background: #27aaba; }
-    #backtestSaveResultButton:enabled, #backtestSaveAndReplayButton:enabled, #backtestDiscardDraftButton:enabled, #backtestRefreshUnsavedRunsButton:enabled, #backtestVerifyReproducibilityButton:enabled { background: #263747; border-color: #435970; }
-    #backtestTab QPushButton:focus, #backtestTab QToolButton:focus, #backtestTab QComboBox:focus, #backtestTab QDateEdit:focus, #backtestTab QDoubleSpinBox:focus, #backtestTab QSpinBox:focus, #backtestTab QLineEdit:focus, #backtestTab QTableWidget:focus { border: 2px solid #7ed6c3; }
-    #backtestEquityLabel, #backtestPnlLabel { color: #f3f8fc; font-size: 16px; font-weight: 700; }
-  )");
+  setStyleSheet(desktopTabStyleSheet() + QStringLiteral(R"(
+    #backtestSaveResultButton:enabled,
+    #backtestSaveAndReplayButton:enabled,
+    #backtestDiscardDraftButton:enabled,
+    #backtestRefreshUnsavedRunsButton:enabled,
+    #backtestVerifyReproducibilityButton:enabled {
+      background: #263747;
+      border-color: #435970;
+    }
+    #backtestEquityLabel,
+    #backtestPnlLabel {
+      color: #f3f8fc;
+      font-size: 16px;
+      font-weight: 700;
+    }
+  )"));
 
   auto *pageLayout = std::make_unique<QVBoxLayout>(this).release();
   pageLayout->setContentsMargins(0, 0, 0, 0);
@@ -1385,6 +1388,9 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   scrollArea->setWidgetResizable(true);
   scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
   auto *content = std::make_unique<QWidget>().release();
+  content->setObjectName("backtestScrollContent");
+  content->setAccessibleName(tr("Backtest page content"));
+  content->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
   auto *root = std::make_unique<QVBoxLayout>(content).release();
   root->setContentsMargins(18, 16, 18, 16);
   root->setSpacing(12);
