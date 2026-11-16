@@ -8,6 +8,7 @@
 #include "Bte/Results/ResultStore.h"
 
 #include <QAbstractButton>
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QByteArray>
 #include <QComboBox>
@@ -16,6 +17,7 @@
 #include <QMessageBox>
 #include <QPoint>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QSize>
 #include <QTableWidget>
@@ -32,6 +34,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -73,6 +76,7 @@ private slots:
   void configuredDefaultStoreUsesEnvironmentOverride();
   void corruptResultCannotOpenReplayAndKeepsReadableReason();
   void savedResultDetailsReplayTrashAndRestoreKeepExactId();
+  void refreshPreservesSelectionDetailsAndScrollPosition();
   void controlsRemainReachableAtThreeWindowSizes();
 };
 
@@ -196,6 +200,87 @@ void ResultsTabTest::emptyLibraryHasNoEnabledResultActions() {
   QVERIFY(restore != nullptr);
   emit restore->clicked();
   QCOMPARE(table->rowCount(), 0);
+}
+
+void ResultsTabTest::refreshPreservesSelectionDetailsAndScrollPosition() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  std::filesystem::create_directories(root / "Source");
+  std::ofstream source{root / "Source" / "SYN.csv"};
+  source << "symbol,ts,open,high,low,close,volume,schemaName\n"
+            "SYN,2024-01-01 09:00:00+00:00,100,102,99,101,1200,ohlcv-1h\n"
+            "SYN,2024-01-01 10:00:00+00:00,101,103,100,102,1300,ohlcv-1h\n"
+            "SYN,2024-01-01 11:00:00+00:00,102,104,101,103,1400,ohlcv-1h\n";
+  source.close();
+  const auto built = bte::data::buildReleaseSnapshot({
+      .sourceDirectory = root / "Source",
+      .storeDirectory = root / "Data",
+      .symbols = {"SYN"},
+      .rowsPerSegment = 2,
+      .calendarHash = std::string(64, 'a'),
+      .splitManifestHash = std::string(64, 'b'),
+  });
+  QVERIFY2(built.ok(), built.error().message.c_str());
+  auto store = bte::results::ResultStore::open(root / "Store", root / "Data");
+  QVERIFY2(store.ok(), store.error().message.c_str());
+
+  constexpr auto resultCount = 32;
+  for (auto index = 0; index < resultCount; ++index) {
+    const auto run = bte::bindings::runPersistedBacktestConfiguration(
+        {.symbol = "SYN",
+         .schema = "ohlcv-1h",
+         .startDate = QDate{2024, 1, 1},
+         .endDate = QDate{2024, 1, 2},
+         .initialCapital = 2'000.0 + static_cast<double>(index),
+         .quantityShares = 1,
+         .selectableStrategy = {}},
+        {.resultStore = root / "Store",
+         .dataStore = root / "Data",
+         .snapshotId = built.value().snapshotId,
+         .strategyHash = std::string(64, 'c')});
+    QVERIFY2(run.ok(), run.error().message.c_str());
+    const auto published = store.value()->publishDraft(run.value().resultId);
+    QVERIFY2(published.ok(), published.error().message.c_str());
+  }
+
+  bte::frontend::ResultsTab tab{root / "Store", root / "Data"};
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  auto *view = tab.findChild<QPushButton *>("resultsViewDetailsButton");
+  auto *details = tab.findChild<QLabel *>("resultsDetailsLabel");
+  auto *status = tab.findChild<QLabel *>("resultsStatusLabel");
+  QVERIFY(table && view && details && status);
+  QVERIFY(bte::test::waitUntil([&] {
+    return table->rowCount() == resultCount &&
+           status->text() == QString{"32 results"};
+  }));
+
+  const auto targetRow = resultCount - 2;
+  auto *selected = table->item(targetRow, 0);
+  QVERIFY(selected != nullptr);
+  const auto selectedId = table->item(targetRow, 2)->text();
+  table->setCurrentCell(targetRow, 0);
+  table->selectRow(targetRow);
+  table->scrollToItem(selected, QAbstractItemView::PositionAtBottom);
+  QApplication::processEvents();
+  const auto previousScroll = table->verticalScrollBar()->value();
+  QVERIFY(previousScroll > 0);
+
+  view->click();
+  QVERIFY(bte::test::waitUntil(
+      [&] { return details->text().contains(selectedId); }));
+  const auto previousDetails = details->text();
+  tab.refresh();
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text() == QString{"32 results"} &&
+           table->currentRow() >= 0 && view->isEnabled();
+  }));
+  QCOMPARE(table->item(table->currentRow(), 2)->text(), selectedId);
+  QCOMPARE(details->text(), previousDetails);
+  QCOMPARE(table->verticalScrollBar()->value(), previousScroll);
 }
 
 void ResultsTabTest::configuredDefaultStoreUsesEnvironmentOverride() {

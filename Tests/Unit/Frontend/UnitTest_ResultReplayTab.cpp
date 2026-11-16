@@ -40,6 +40,7 @@
 #include <QTimeZone>
 #include <QTimer>
 #include <QToolButton>
+#include <QWidget>
 
 #include <algorithm>
 #include <array>
@@ -109,6 +110,7 @@ private slots:
   void initTestCase();
   void rapidSwitchRejectsStaleCompletionAndPresentsExactFirstFrame();
   void resultControlsAndPersistedFillDetailsAreAccessible();
+  void tradeLogIsKeyboardReachableAndChartSummarizesMixedFills();
   void portfolioDisplaysRealizedAndUnrealizedPnlDuringReplay();
   void dailyMarkersAnchorToTheirCandleAndKeepActualFillTime();
   void externalOpenDefersCatalogRefreshUntilOpenCompletes();
@@ -126,6 +128,7 @@ private slots:
   void multiDaySelectableFillsAppearOnlyWhenPlaybackReachesTheirBars();
   void resultSeekSliderCoalescesDragAndKeepsKeyboardSeek();
   void longRangeSeekPresentsEveryReachedCandleAndFill();
+  void fiftyThousandBarClusteredFillReplayReportsReleaseTimings();
   void maximumPlaybackStopsAtAndAfterTheFinalFrame();
   void trashedActiveResultStopsReplayAndClearsSelection();
   void renamedResultRefreshesSelectorWithoutChangingOpenId();
@@ -936,6 +939,59 @@ void ResultReplayTabTest::resultControlsAndPersistedFillDetailsAreAccessible() {
 }
 
 void ResultReplayTabTest::
+    tradeLogIsKeyboardReachableAndChartSummarizesMixedFills() {
+  bte::frontend::ReplayTab tab{root_ / "Store", root_ / "Data"};
+  tab.resize(1440, 900);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+
+  auto *status = tab.findChild<QLabel *>("replayResultStatusLabel");
+  auto *seek = tab.findChild<QSlider *>("replaySeekSlider");
+  auto *chart = tab.findChild<bte::frontend::QtChartsCandlestickView *>(
+      "replayCandlestickChartView");
+  auto *trades = tab.findChild<QTableWidget *>("replayTradeLogTable");
+  QVERIFY(status && seek && chart && trades);
+  QCOMPARE(trades->accessibleName(), QString{"Trade log"});
+
+  tab.openResult(QString::fromStdString(multiDayMultiFillResultId_));
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text().startsWith("Result ") && seek->maximum() == 519;
+  }));
+  QVERIFY(chart->accessibleDescription().contains(
+      "Reached bars contain no buy or sell fills"));
+
+  seek->setValue(12);
+  QCOMPARE(chart->markerCount(), 4U);
+  QCOMPARE(trades->rowCount(), 4);
+  const auto chartDescription = chart->accessibleDescription();
+  QVERIFY(chartDescription.contains("Latest reached bar:"));
+  QVERIFY(chartDescription.contains("The chart contains 13 reached bars."));
+  QVERIFY(chartDescription.contains(
+      "Reached bars contain 2 buy fills and 2 sell fills."));
+  auto *chartViewport = chart->findChild<QChartView *>("replayChartView");
+  QVERIFY(chartViewport != nullptr);
+  QCOMPARE(chartViewport->accessibleDescription(), chartDescription);
+
+  seek->setFocus();
+  QWidget *focus = seek;
+  auto reachedTradeLog = false;
+  for (auto attempt = 0; attempt < 40 && !reachedTradeLog; ++attempt) {
+    QTest::keyClick(focus, Qt::Key_Tab);
+    focus = qobject_cast<QWidget *>(QApplication::focusWidget());
+    QVERIFY(focus != nullptr);
+    QVERIFY(focus->isEnabled());
+    QVERIFY(focus->isVisible());
+    reachedTradeLog = focus == trades;
+  }
+  QVERIFY(reachedTradeLog);
+
+  trades->setCurrentCell(0, 0);
+  QTest::keyClick(trades, Qt::Key_Down);
+  QCOMPARE(trades->currentRow(), 1);
+  QCOMPARE(trades->item(1, 1)->text(), QString{"Sell"});
+}
+
+void ResultReplayTabTest::
     dailyMarkersAnchorToTheirCandleAndKeepActualFillTime() {
   bte::frontend::ReplayTab tab{root_ / "Store", root_ / "Data"};
   tab.resize(1440, 900);
@@ -1441,6 +1497,9 @@ void ResultReplayTabTest::longRangeSeekPresentsEveryReachedCandleAndFill() {
   auto *selector = tab.findChild<QComboBox *>("replayResultCombo");
   auto *chart = tab.findChild<bte::frontend::QtChartsCandlestickView *>(
       "replayCandlestickChartView");
+  auto *chartViewport = chart == nullptr
+                            ? nullptr
+                            : chart->findChild<QChartView *>("replayChartView");
   QVERIFY(seek != nullptr);
   QVERIFY(trades != nullptr);
   QVERIFY(zoomIn != nullptr);
@@ -1448,23 +1507,41 @@ void ResultReplayTabTest::longRangeSeekPresentsEveryReachedCandleAndFill() {
   QVERIFY(status != nullptr);
   QVERIFY(selector != nullptr);
   QVERIFY(chart != nullptr);
-  QElapsedTimer loadTimer;
-  loadTimer.start();
-  tab.openResult(QString::fromStdString(result.value().resultId));
-  const auto loaded =
-      bte::test::waitUntil([&] { return seek->maximum() == barCount - 1; });
-  qInfo("23,777-bar / 6,793-fill Replay load: %lld ms", loadTimer.elapsed());
-  QVERIFY2(loaded, qPrintable(status->text()));
-  QVERIFY(bte::test::waitUntil([&] {
-    return selector->findData(
-               QString::fromStdString(result.value().resultId)) >= 0;
-  }));
+  QVERIFY(chartViewport != nullptr);
+  const auto resultId = QString::fromStdString(result.value().resultId);
+  std::vector<qint64> openMicroseconds;
+  std::vector<qint64> seekMicroseconds;
+  openMicroseconds.reserve(20);
+  seekMicroseconds.reserve(20);
+  for (auto sample = 0; sample < 22; ++sample) {
+    tab.closeResultIfId(resultId);
+    QElapsedTimer openTimer;
+    openTimer.start();
+    tab.openResult(resultId);
+    const auto opened = bte::test::waitUntil([&] {
+      return status->text().startsWith("Result ") &&
+             seek->maximum() == barCount - 1 && chart->candleCount() == 1U;
+    });
+    QVERIFY2(opened, qPrintable(status->text()));
+    if (sample >= 2) {
+      openMicroseconds.push_back(openTimer.nsecsElapsed() / 1'000);
+    }
+  }
   QCOMPARE(chart->candleCount(), 1U);
-  QElapsedTimer timer;
-  timer.start();
-  seek->setValue(barCount - 1);
-  QCoreApplication::processEvents();
-  qInfo("23,777-bar / 6,793-fill Replay seek: %lld ms", timer.elapsed());
+  for (auto sample = 0; sample < 22; ++sample) {
+    seek->setValue(0);
+    QElapsedTimer seekTimer;
+    seekTimer.start();
+    seek->setValue(barCount - 1);
+    QCoreApplication::processEvents();
+    QVERIFY(bte::test::waitUntil([&] {
+      return seek->value() == barCount - 1 &&
+             chart->candleCount() == static_cast<std::size_t>(barCount);
+    }));
+    if (sample >= 2) {
+      seekMicroseconds.push_back(seekTimer.nsecsElapsed() / 1'000);
+    }
+  }
   QCOMPARE(chart->candleCount(), static_cast<std::size_t>(barCount));
   QCOMPARE(chart->volumePointCount(), chart->candleCount());
   QCOMPARE(chart->markerCount(), 6'793U);
@@ -1478,12 +1555,9 @@ void ResultReplayTabTest::longRangeSeekPresentsEveryReachedCandleAndFill() {
   dragHandlingMicroseconds.reserve(20);
   releasePresentationMicroseconds.reserve(20);
   for (auto sample = 0; sample < 22; ++sample) {
-    const auto cycle = sample % 4;
-    const auto target = cycle == 0   ? (barCount * 3) / 10
-                        : cycle == 1 ? (barCount * 8) / 10
-                        : cycle == 2 ? barCount / 10
-                                     : (barCount * 9) / 10;
-    const auto startPosition = seek->value();
+    const auto target = barCount / 2;
+    seek->setValue(barCount - 1);
+    const auto startPosition = barCount - 1;
     QElapsedTimer dragTimer;
     dragTimer.start();
     seek->setSliderDown(true);
@@ -1515,12 +1589,58 @@ void ResultReplayTabTest::longRangeSeekPresentsEveryReachedCandleAndFill() {
     std::ranges::sort(samples);
     return samples.at(rank - 1);
   };
-  qInfo("23,777-bar slider drag handling p50/p95: %lld/%lld us; release-to-"
-        "presentation p50/p95: %lld/%lld us (20 samples each)",
-        nearestRank(dragHandlingMicroseconds, 10),
-        nearestRank(dragHandlingMicroseconds, 19),
-        nearestRank(releasePresentationMicroseconds, 10),
-        nearestRank(releasePresentationMicroseconds, 19));
+  const auto rawSamples = [](const std::vector<qint64> &samples) {
+    auto raw = QString{};
+    for (const auto sample : samples) {
+      if (!raw.isEmpty()) {
+        raw.append(',');
+      }
+      raw.append(QString::number(sample));
+    }
+    return raw;
+  };
+  const auto report = [&nearestRank, &rawSamples](const char *name,
+                                                  const auto &samples) {
+    qInfo().noquote() << "23,777-bar Release" << name
+                      << "p50/p95 us=" << nearestRank(samples, 10) << "/"
+                      << nearestRank(samples, 19)
+                      << "raw_us=" << rawSamples(samples);
+  };
+  report("Replay open", openMicroseconds);
+  report("forward seek to end", seekMicroseconds);
+  report("backward drag handling", dragHandlingMicroseconds);
+  report("release-to-presentation", releasePresentationMicroseconds);
+
+  std::vector<qint64> panMicroseconds;
+  std::vector<qint64> zoomMicroseconds;
+  panMicroseconds.reserve(20);
+  zoomMicroseconds.reserve(20);
+  for (auto sample = 0; sample < 22; ++sample) {
+    chart->resetZoom();
+    const auto position = chartViewport->mapFromScene(
+        chartViewport->chart()->plotArea().center());
+    QElapsedTimer panTimer;
+    panTimer.start();
+    QTest::mousePress(chartViewport->viewport(), Qt::LeftButton, {}, position);
+    QTest::mouseMove(chartViewport->viewport(), position + QPoint{24, 0});
+    QTest::mouseRelease(chartViewport->viewport(), Qt::LeftButton, {},
+                        position + QPoint{24, 0});
+    QCoreApplication::processEvents();
+    if (sample >= 2) {
+      panMicroseconds.push_back(panTimer.nsecsElapsed() / 1'000);
+    }
+
+    chart->resetZoom();
+    QElapsedTimer zoomTimer;
+    zoomTimer.start();
+    QTest::mouseClick(zoomIn, Qt::LeftButton);
+    QCoreApplication::processEvents();
+    if (sample >= 2) {
+      zoomMicroseconds.push_back(zoomTimer.nsecsElapsed() / 1'000);
+    }
+  }
+  report("pan", panMicroseconds);
+  report("zoom", zoomMicroseconds);
 
   seek->setValue(barCount - 1);
   QCOMPARE(chart->candleCount(), static_cast<std::size_t>(barCount));
@@ -1545,6 +1665,207 @@ void ResultReplayTabTest::longRangeSeekPresentsEveryReachedCandleAndFill() {
   QCOMPARE(chart->candleCount(), 1U);
   QCOMPARE(chart->markerCount(), 0U);
   QCOMPARE(trades->rowCount(), 0);
+}
+
+void ResultReplayTabTest::
+    fiftyThousandBarClusteredFillReplayReportsReleaseTimings() {
+#if !defined(NDEBUG)
+  QSKIP("P03 performance sampling runs in the Release profile");
+#endif
+  const auto sourceRoot = root_ / "FiftyThousandSource";
+  const auto dataRoot = root_ / "FiftyThousandData";
+  const auto resultRoot = root_ / "FiftyThousandResults";
+  std::filesystem::create_directories(sourceRoot);
+  std::ofstream source{sourceRoot / "CLUSTER.csv"};
+  source << "symbol,ts,open,high,low,close,volume,schemaName\n";
+  const auto start = QDateTime{QDate{2024, 1, 1}, QTime{0, 0}, QTimeZone::UTC};
+  constexpr auto barCount = 50'000;
+  constexpr auto clusterFirstBar = 10'000;
+  constexpr auto clusterBarCount = 1'000;
+  for (auto index = 0; index < barCount; ++index) {
+    const auto inCluster =
+        index >= clusterFirstBar && index < clusterFirstBar + clusterBarCount;
+    const auto open =
+        inCluster ? (index % 2 == 0 ? 100 : 106) : 103 + index % 2;
+    source << "CLUSTER,"
+           << start.addSecs(index * 3'600)
+                  .toString("yyyy-MM-dd HH:mm:ss+00:00")
+                  .toStdString()
+           << ',' << open << ',' << open + 2 << ',' << open - 1 << ','
+           << open + 1 << ',' << 1'000 + index << ",ohlcv-1h\n";
+  }
+  source.close();
+  const auto snapshot = bte::data::buildReleaseSnapshot({
+      .sourceDirectory = sourceRoot,
+      .storeDirectory = dataRoot,
+      .symbols = {"CLUSTER"},
+      .rowsPerSegment = 1'000,
+      .calendarHash = std::string(64, 'a'),
+      .splitManifestHash = std::string(64, 'b'),
+  });
+  QVERIFY2(snapshot.ok(), snapshot.error().message.c_str());
+  const auto result = bte::bindings::runPersistedBacktestConfiguration(
+      {.symbol = "CLUSTER",
+       .schema = "ohlcv-1h",
+       .startDate = start.date(),
+       .endDate = start.addSecs((barCount - 1) * 3'600).date(),
+       .initialCapital = 1'000'000,
+       .quantityShares = 1,
+       .selectableStrategy =
+           bte::strategy::SelectableStrategyPlan{
+               .buy = {.conditions = {{.comparison =
+                                           bte::strategy::Comparison::lessThan,
+                                       .threshold = 103.0}}},
+               .sell =
+                   {.conditions = {{.comparison =
+                                        bte::strategy::Comparison::greaterThan,
+                                    .threshold = 104.0}}}}},
+      {.resultStore = resultRoot,
+       .dataStore = dataRoot,
+       .snapshotId = snapshot.value().snapshotId,
+       .strategyHash = std::string(64, 'c')});
+  QVERIFY2(result.ok(), result.error().message.c_str());
+  auto store = bte::results::ResultStore::open(resultRoot, dataRoot);
+  QVERIFY2(store.ok(), store.error().message.c_str());
+  const auto published = store.value()->publishDraft(result.value().resultId);
+  QVERIFY2(published.ok(), published.error().message.c_str());
+
+  bte::frontend::ReplayTab tab{resultRoot, dataRoot};
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  auto *seek = tab.findChild<QSlider *>("replaySeekSlider");
+  auto *trades = tab.findChild<QTableWidget *>("replayTradeLogTable");
+  auto *zoomIn = tab.findChild<QToolButton *>("replayZoomInButton");
+  auto *status = tab.findChild<QLabel *>("replayResultStatusLabel");
+  auto *chart = tab.findChild<bte::frontend::QtChartsCandlestickView *>(
+      "replayCandlestickChartView");
+  auto *chartViewport = chart == nullptr
+                            ? nullptr
+                            : chart->findChild<QChartView *>("replayChartView");
+  QVERIFY(seek && trades && zoomIn && status && chart && chartViewport);
+
+  const auto resultId = QString::fromStdString(result.value().resultId);
+  std::vector<qint64> openMicroseconds;
+  openMicroseconds.reserve(20);
+  for (auto sample = 0; sample < 22; ++sample) {
+    tab.closeResultIfId(resultId);
+    QElapsedTimer timer;
+    timer.start();
+    tab.openResult(resultId);
+    const auto opened = bte::test::waitUntil([&] {
+      return status->text().startsWith("Result ") &&
+             seek->maximum() == barCount - 1 && chart->candleCount() == 1U;
+    });
+    QVERIFY2(opened, qPrintable(status->text()));
+    if (sample >= 2) {
+      openMicroseconds.push_back(timer.nsecsElapsed() / 1'000);
+    }
+  }
+  QCOMPARE(seek->maximum(), barCount - 1);
+  seek->setValue(barCount - 1);
+  QCOMPARE(chart->candleCount(), static_cast<std::size_t>(barCount));
+  QCOMPARE(chart->markerCount(), clusterBarCount);
+  QCOMPARE(trades->rowCount(), clusterBarCount);
+  QCOMPARE(trades->item(0, 0)->text(),
+           start.addSecs((clusterFirstBar + 1) * 3'600).toString(Qt::ISODate));
+  QCOMPARE(trades->item(clusterBarCount - 1, 0)->text(),
+           start.addSecs((clusterFirstBar + clusterBarCount) * 3'600)
+               .toString(Qt::ISODate));
+
+  std::vector<qint64> dragMicroseconds;
+  std::vector<qint64> releaseMicroseconds;
+  dragMicroseconds.reserve(20);
+  releaseMicroseconds.reserve(20);
+  for (auto sample = 0; sample < 22; ++sample) {
+    seek->setValue(barCount - 1);
+    const auto target = barCount / 2;
+    QElapsedTimer dragTimer;
+    dragTimer.start();
+    seek->setSliderDown(true);
+    for (auto stepIndex = 1; stepIndex <= 8; ++stepIndex) {
+      seek->setSliderPosition((barCount - 1) +
+                              ((target - (barCount - 1)) * stepIndex) / 8);
+      QCoreApplication::processEvents();
+    }
+    const auto dragTime = dragTimer.nsecsElapsed() / 1'000;
+    QCOMPARE(seek->value(), barCount - 1);
+    QCOMPARE(chart->candleCount(), static_cast<std::size_t>(barCount));
+
+    QElapsedTimer releaseTimer;
+    releaseTimer.start();
+    seek->setSliderDown(false);
+    QCoreApplication::processEvents();
+    const auto released = bte::test::waitUntil([&] {
+      return seek->value() == target &&
+             chart->candleCount() == static_cast<std::size_t>(target + 1);
+    });
+    QVERIFY(released);
+    if (sample >= 2) {
+      dragMicroseconds.push_back(dragTime);
+      releaseMicroseconds.push_back(releaseTimer.nsecsElapsed() / 1'000);
+    }
+  }
+
+  std::vector<qint64> panMicroseconds;
+  std::vector<qint64> zoomMicroseconds;
+  panMicroseconds.reserve(20);
+  zoomMicroseconds.reserve(20);
+  const auto plotCenter = [&chartViewport] {
+    return chartViewport->mapFromScene(
+        chartViewport->chart()->plotArea().center());
+  };
+  for (auto sample = 0; sample < 22; ++sample) {
+    chart->resetZoom();
+    const auto position = plotCenter();
+    QElapsedTimer panTimer;
+    panTimer.start();
+    QTest::mousePress(chartViewport->viewport(), Qt::LeftButton, {}, position);
+    QTest::mouseMove(chartViewport->viewport(), position + QPoint{24, 0});
+    QTest::mouseRelease(chartViewport->viewport(), Qt::LeftButton, {},
+                        position + QPoint{24, 0});
+    QCoreApplication::processEvents();
+    if (sample >= 2) {
+      panMicroseconds.push_back(panTimer.nsecsElapsed() / 1'000);
+    }
+
+    chart->resetZoom();
+    QElapsedTimer zoomTimer;
+    zoomTimer.start();
+    QTest::mouseClick(zoomIn, Qt::LeftButton);
+    QCoreApplication::processEvents();
+    if (sample >= 2) {
+      zoomMicroseconds.push_back(zoomTimer.nsecsElapsed() / 1'000);
+    }
+  }
+
+  const auto nearestRank = [](std::vector<qint64> samples,
+                              const std::size_t rank) {
+    std::ranges::sort(samples);
+    return samples.at(rank - 1);
+  };
+  const auto rawSamples = [](const std::vector<qint64> &samples) {
+    auto raw = QString{};
+    for (const auto sample : samples) {
+      if (!raw.isEmpty()) {
+        raw.append(',');
+      }
+      raw.append(QString::number(sample));
+    }
+    return raw;
+  };
+  const auto report = [&nearestRank, &rawSamples](const char *name,
+                                                  const auto &samples) {
+    qInfo().noquote() << "50,000-bar Release" << name
+                      << "p50/p95 us=" << nearestRank(samples, 10) << "/"
+                      << nearestRank(samples, 19)
+                      << "raw_us=" << rawSamples(samples);
+  };
+  report("Replay open", openMicroseconds);
+  report("backward drag handling", dragMicroseconds);
+  report("release-to-presentation", releaseMicroseconds);
+  report("pan", panMicroseconds);
+  report("zoom", zoomMicroseconds);
 }
 
 void ResultReplayTabTest::resultSeekSliderCoalescesDragAndKeepsKeyboardSeek() {

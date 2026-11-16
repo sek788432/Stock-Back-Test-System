@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +25,10 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/resource.h>
+#endif
 
 namespace {
 
@@ -59,12 +64,13 @@ public:
   }
 
   [[nodiscard]] bte::data::SnapshotBuildRequest
-  buildRequest(std::vector<std::string> symbols = {"SYN"}) const {
+  buildRequest(std::vector<std::string> symbols = {"SYN"},
+               const std::size_t rowsPerSegment = 2) const {
     return bte::data::SnapshotBuildRequest{
         .sourceDirectory = source_,
         .storeDirectory = store_,
         .symbols = std::move(symbols),
-        .rowsPerSegment = 2,
+        .rowsPerSegment = rowsPerSegment,
         .calendarHash = std::string(64, 'a'),
         .splitManifestHash = std::string(64, 'b'),
     };
@@ -103,6 +109,22 @@ std::string readFile(const std::filesystem::path &path) {
   std::ifstream input{path, std::ios::binary};
   return {std::istreambuf_iterator<char>{input},
           std::istreambuf_iterator<char>{}};
+}
+
+std::optional<std::uint64_t> peakResidentSetBytes() {
+#if defined(__APPLE__) || defined(__linux__)
+  rusage usage{};
+  if (getrusage(RUSAGE_SELF, &usage) != 0) {
+    return std::nullopt;
+  }
+#if defined(__APPLE__)
+  return static_cast<std::uint64_t>(usage.ru_maxrss);
+#else
+  return static_cast<std::uint64_t>(usage.ru_maxrss) * 1'024U;
+#endif
+#else
+  return std::nullopt;
+#endif
 }
 
 void writeFile(const std::filesystem::path &path, const std::string &content) {
@@ -833,6 +855,159 @@ TEST(ReleaseSnapshotTest,
   EXPECT_EQ(selected.value().identity.spans[1].firstRow, 0);
   EXPECT_EQ(selected.value().identity.spans[1].rowCount, 1);
   EXPECT_EQ(selected.value().identity.snapshotId, built.value().snapshotId);
+}
+
+TEST(ReleaseSnapshotTest,
+     releaseSnapshotSelectionReportsOpenSelectHistoryAndSpanMetrics) {
+#if !defined(NDEBUG)
+  GTEST_SKIP() << "P04 performance sampling runs in the Release profile";
+#endif
+  ScopedSnapshotFixture fixture{"selection-stage-measurement"};
+  constexpr auto barsPerSymbol = 10'000;
+  const auto firstTimestamp = timestamp("2020-01-01 00:00:00+00:00");
+  for (const auto &symbol : {std::string{"BTE000"}, std::string{"BTE001"}}) {
+    std::ofstream output{fixture.source() / (symbol + ".csv")};
+    output << "symbol,ts,open,high,low,close,volume,schemaName\n";
+    for (auto index = 0; index < barsPerSymbol; ++index) {
+      const auto barTimestamp =
+          firstTimestamp + std::chrono::hours{static_cast<std::int64_t>(index)};
+      output << symbol << ',' << bte::core::time::toIso8601(barTimestamp)
+             << ",100,102,99,101,1000,ohlcv-1h\n";
+    }
+    ASSERT_TRUE(output.good()) << symbol;
+  }
+  const auto built = bte::data::buildReleaseSnapshot(
+      fixture.buildRequest({"BTE000", "BTE001"}, 1'000));
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  ASSERT_EQ(built.value().barCount, barsPerSymbol * 2U);
+  ASSERT_EQ(built.value().segmentCount, 20U);
+
+  const auto rangeStart = firstTimestamp + std::chrono::hours{8'904};
+  const auto rangeEnd = rangeStart + std::chrono::hours{200};
+  const auto historyStart = rangeStart - std::chrono::hours{24 * 10};
+  const bte::data::SnapshotSelectRequest request{
+      .symbols = {"BTE000"},
+      .range = {.start = rangeStart, .end = rangeEnd},
+      .timeframe = "ohlcv-1h",
+  };
+  constexpr auto warmupCount = 2;
+  constexpr auto measuredCount = 20;
+  std::vector<std::int64_t> openMicroseconds;
+  std::vector<std::int64_t> selectMicroseconds;
+  std::vector<std::int64_t> lastCloseMicroseconds;
+  std::vector<std::int64_t> historyDaysMicroseconds;
+  openMicroseconds.reserve(measuredCount);
+  selectMicroseconds.reserve(measuredCount);
+  lastCloseMicroseconds.reserve(measuredCount);
+  historyDaysMicroseconds.reserve(measuredCount);
+  const auto peakRssBefore = peakResidentSetBytes();
+  bte::data::testing::resetSnapshotSegmentReadCount();
+  std::vector<std::size_t> lastSpanWidths;
+
+  for (auto sample = 0; sample < warmupCount + measuredCount; ++sample) {
+    auto started = std::chrono::steady_clock::now();
+    auto reader = bte::data::ReleaseSnapshotReader::open(
+        fixture.store(), built.value().snapshotId);
+    const auto openedAt = std::chrono::steady_clock::now();
+    ASSERT_TRUE(reader.ok()) << reader.error().message;
+
+    const auto selected = reader.value()->select(request);
+    const auto selectedAt = std::chrono::steady_clock::now();
+    ASSERT_TRUE(selected.ok()) << selected.error().message;
+    ASSERT_EQ(selected.value().bars.size(), 200U)
+        << bte::core::time::toIso8601(rangeStart) << ".."
+        << bte::core::time::toIso8601(rangeEnd)
+        << " spans=" << selected.value().identity.spans.size();
+    ASSERT_EQ(selected.value().identity.spans.size(), 2U);
+    ASSERT_EQ(selected.value().identity.spans[0].rowCount, 96U);
+    ASSERT_EQ(selected.value().identity.spans[1].rowCount, 104U);
+
+    const auto priorClose =
+        reader.value()->lastCloseBeforeUtcDate("BTE000", rangeStart);
+    const auto priorCloseAt = std::chrono::steady_clock::now();
+    ASSERT_TRUE(priorClose.ok()) << priorClose.error().message;
+    ASSERT_TRUE(priorClose.value().has_value());
+    EXPECT_EQ(priorClose.value()->timestamp,
+              firstTimestamp + std::chrono::hours{8'903});
+
+    const auto history =
+        reader.value()->lastDataDaysBeforeUtcDate("BTE000", rangeStart, 10);
+    const auto historyAt = std::chrono::steady_clock::now();
+    ASSERT_TRUE(history.ok()) << history.error().message;
+    ASSERT_EQ(history.value().size(), 10U);
+    EXPECT_EQ(history.value().front().utcDateStart,
+              std::chrono::floor<std::chrono::days>(historyStart));
+
+    if (sample == warmupCount + measuredCount - 1) {
+      lastSpanWidths = {selected.value().identity.spans[0].rowCount,
+                        selected.value().identity.spans[1].rowCount};
+    }
+    if (sample >= warmupCount) {
+      openMicroseconds.push_back(
+          std::chrono::duration_cast<std::chrono::microseconds>(openedAt -
+                                                                started)
+              .count());
+      selectMicroseconds.push_back(
+          std::chrono::duration_cast<std::chrono::microseconds>(selectedAt -
+                                                                openedAt)
+              .count());
+      lastCloseMicroseconds.push_back(
+          std::chrono::duration_cast<std::chrono::microseconds>(priorCloseAt -
+                                                                selectedAt)
+              .count());
+      historyDaysMicroseconds.push_back(
+          std::chrono::duration_cast<std::chrono::microseconds>(historyAt -
+                                                                priorCloseAt)
+              .count());
+    }
+  }
+
+  const auto nearestRank = [](std::vector<std::int64_t> samples,
+                              const std::size_t rank) {
+    std::ranges::sort(samples);
+    return samples.at(rank - 1U);
+  };
+  const auto rawSamples = [](const std::vector<std::int64_t> &samples) {
+    auto raw = std::string{};
+    for (const auto sample : samples) {
+      if (!raw.empty()) {
+        raw.append(",");
+      }
+      raw.append(std::to_string(sample));
+    }
+    return raw;
+  };
+  const auto recordStage =
+      [&nearestRank, &rawSamples](const std::string &stage,
+                                  const std::vector<std::int64_t> &samples) {
+        RecordProperty(stage + "P50Microseconds", nearestRank(samples, 10U));
+        RecordProperty(stage + "P95Microseconds", nearestRank(samples, 19U));
+        RecordProperty(stage + "RawMicroseconds", rawSamples(samples));
+      };
+  RecordProperty("fixtureBars", barsPerSymbol * 2U);
+  RecordProperty("fixtureSymbols", 2);
+  RecordProperty("fixtureSegments", built.value().segmentCount);
+  RecordProperty("warmupCount", warmupCount);
+  RecordProperty("measuredSampleCount", measuredCount);
+  RecordProperty("selectionBars", 200);
+  RecordProperty("selectionSpanCount", lastSpanWidths.size());
+  RecordProperty("selectionSpanWidths",
+                 rawSamples({static_cast<std::int64_t>(lastSpanWidths[0]),
+                             static_cast<std::int64_t>(lastSpanWidths[1])}));
+  RecordProperty("requiredPriorDataDays", 10);
+  RecordProperty("requiredPriorHourlyRows", 240);
+  recordStage("snapshotOpen", openMicroseconds);
+  recordStage("rangeSelect", selectMicroseconds);
+  recordStage("lastClose", lastCloseMicroseconds);
+  recordStage("historyDays", historyDaysMicroseconds);
+  EXPECT_EQ(bte::data::testing::snapshotSegmentReadCount(), 440U);
+  RecordProperty("segmentReadsAcrossAllSamples",
+                 bte::data::testing::snapshotSegmentReadCount());
+  const auto peakRssAfter = peakResidentSetBytes();
+  if (peakRssBefore.has_value() && peakRssAfter.has_value()) {
+    RecordProperty("peakRssBeforeSamplingBytes", *peakRssBefore);
+    RecordProperty("peakRssAfterSamplingBytes", *peakRssAfter);
+  }
 }
 
 TEST(ReleaseSnapshotTest, lastCloseBeforeUtcDateExcludesRowsFromBoundaryDate) {

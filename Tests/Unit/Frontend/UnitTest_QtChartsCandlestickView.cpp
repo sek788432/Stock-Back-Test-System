@@ -2,6 +2,7 @@
 
 #include "WaitUntil.h"
 
+#include <QAccessible>
 #include <QCandlestickSeries>
 #include <QCandlestickSet>
 #include <QChart>
@@ -18,6 +19,7 @@
 #include <QGraphicsScene>
 #include <QGraphicsSimpleTextItem>
 #include <QImage>
+#include <QLabel>
 #include <QLayout>
 #include <QLegend>
 #include <QLineSeries>
@@ -110,6 +112,8 @@ class QtChartsCandlestickViewTest final : public QObject {
 private slots:
   void emptyWindowRendersSafely();
   void chartLegendAndAxisTitleUseReadableTextColors();
+  void accessibleDescriptionTracksReachedBarAndMixedFills();
+  void emptyChartGuidesTheUserUntilTheFirstReachedBar();
   void tinyLayoutHidesPreviouslyVisibleVolumeBarsSafely();
   void setBarWindowReplacesCandles();
   void literalBarsPreserveEveryOhlcvFieldAndTimestamp();
@@ -420,6 +424,86 @@ void QtChartsCandlestickViewTest::
   QVERIFY(priceAxis != nullptr);
   QCOMPARE(chart->legend()->labelColor(), expectedTextColor);
   QCOMPARE(priceAxis->titleBrush().color(), expectedTextColor);
+}
+
+void QtChartsCandlestickViewTest::
+    accessibleDescriptionTracksReachedBarAndMixedFills() {
+  bte::frontend::QtChartsCandlestickView view;
+  auto *summaryLabel = view.findChild<QLabel *>("replayChartSummaryLabel");
+  QVERIFY(summaryLabel != nullptr);
+  QVERIFY(summaryLabel->isHidden());
+  QVERIFY(view.accessibleDescription().contains("No candles are loaded"));
+  QVERIFY(view.accessibleDescription().contains("Show replay setup"));
+
+  const std::array bars{makeBar(1, 100.0, 102.0), makeBar(2, 102.0, 101.0),
+                        makeBar(3, 101.0, 104.0)};
+  view.setBarWindow(bars);
+  auto description = view.accessibleDescription();
+  QVERIFY(description.contains("Latest reached bar:"));
+  QVERIFY(description.contains("3 reached bars"));
+  QVERIFY(description.contains("2024-01-03 00:00 UTC"));
+  QVERIFY(description.contains("Open 101.00 USD"));
+  QVERIFY(description.contains("high 106.00 USD"));
+  QVERIFY(description.contains("low 99.00 USD"));
+  QVERIFY(description.contains("close 104.00 USD"));
+  QVERIFY(description.contains("volume 1000000 shares"));
+  QVERIFY(description.contains("Reached bars contain no buy or sell fills"));
+  QVERIFY(!summaryLabel->isHidden());
+  QCOMPARE(summaryLabel->text(), description);
+  QCOMPARE(summaryLabel->accessibleName(), QString{"Replay chart summary"});
+  auto *accessibleSummary = QAccessible::queryAccessibleInterface(summaryLabel);
+  QVERIFY(accessibleSummary != nullptr);
+  QCOMPARE(accessibleSummary->text(QAccessible::Name),
+           QString{"Replay chart summary"});
+  QCOMPARE(accessibleSummary->text(QAccessible::Description), description);
+
+  auto *chartViewport = view.findChild<QChartView *>("replayChartView");
+  QVERIFY(chartViewport != nullptr);
+  auto *accessibleChart = QAccessible::queryAccessibleInterface(chartViewport);
+  QVERIFY(accessibleChart != nullptr);
+  QCOMPARE(accessibleChart->text(QAccessible::Name),
+           QString{"K-line chart viewport"});
+  QCOMPARE(accessibleChart->text(QAccessible::Description), description);
+  QVERIFY(accessibleChart->role() != QAccessible::NoRole);
+  QVERIFY(accessibleChart->state().focusable);
+
+  const std::array markers{
+      bte::frontend::ChartMarker{
+          .timestamp = makeTimestamp(2), .price = 101.0, .isBuy = true},
+      bte::frontend::ChartMarker{
+          .timestamp = makeTimestamp(3), .price = 104.0, .isBuy = false},
+  };
+  view.setMarkers(markers);
+  description = view.accessibleDescription();
+  QVERIFY(description.contains("1 buy fill"));
+  QVERIFY(description.contains("1 sell fill"));
+  QVERIFY(
+      description.contains("Reached bars contain 1 buy fill and 1 sell fill."));
+  QCOMPARE(summaryLabel->text(), description);
+}
+
+void QtChartsCandlestickViewTest::
+    emptyChartGuidesTheUserUntilTheFirstReachedBar() {
+  bte::frontend::QtChartsCandlestickView view;
+  auto *chartCanvas = view.findChild<QWidget *>("replayChartCanvas");
+  auto *emptyState = view.findChild<QLabel *>("replayChartEmptyStateLabel");
+  auto *volumeView = view.findChild<QChartView *>("replayVolumeChartView");
+  QVERIFY(chartCanvas != nullptr);
+  QCOMPARE(chartCanvas->accessibleName(), QString{"Replay chart canvas"});
+  QVERIFY2(emptyState != nullptr, "The empty chart needs an actionable prompt");
+  QVERIFY(volumeView != nullptr);
+  QVERIFY(!emptyState->isHidden());
+  QVERIFY(volumeView->isHidden());
+  QVERIFY(emptyState->text().contains("Show replay setup"));
+  QVERIFY(emptyState->text().contains("preview"));
+  QVERIFY(view.accessibleDescription().contains("No candles are loaded"));
+
+  const std::array bars{makeBar(1, 100.0, 102.0)};
+  view.setBarWindow(bars);
+
+  QVERIFY(emptyState->isHidden());
+  QVERIFY(!volumeView->isHidden());
+  QVERIFY(view.accessibleDescription().contains("Latest reached bar:"));
 }
 
 void QtChartsCandlestickViewTest::
@@ -974,8 +1058,10 @@ void QtChartsCandlestickViewTest::priceAndVolumeFormOneContinuousSurface() {
                             .arg(size.height())));
     QCOMPARE(price->frameShape(), QFrame::NoFrame);
     QCOMPARE(volume->frameShape(), QFrame::NoFrame);
-    QVERIFY(std::abs(price->geometry().bottom() + 1 -
-                     volume->geometry().top()) <= 1);
+    const auto priceBottom =
+        price->mapTo(&view, QPoint{0, price->height()}).y();
+    const auto volumeTop = volume->mapTo(&view, QPoint{0, 0}).y();
+    QVERIFY(std::abs(priceBottom - volumeTop) <= 1);
     QVERIFY(!price->chart()->axes(Qt::Horizontal).front()->isVisible() ||
             !qobject_cast<QDateTimeAxis *>(
                  price->chart()->axes(Qt::Horizontal).front())
