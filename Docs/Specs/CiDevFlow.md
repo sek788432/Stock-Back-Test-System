@@ -361,9 +361,13 @@ The CI coverage job uses Clang source-based instrumentation
 local `RunQuality.sh` workflow gathers one profile per process, lists the
 instrumented test binaries for gcovr, and applies the same changed-line and
 changed-decision thresholds. For line coverage, it also exports LLVM LCOV
-counts and overlays hits only onto existing, non-excluded gcovr source-line
-records, then regenerates every report from those line counts and gcovr's
-original branch and decision data. This avoids interpreting Apple Clang's gcov
+counts and merges compiler-mapped lines into gcovr's source-line data. Existing
+non-excluded rows receive the greater compiler or gcovr hit count; LLVM-mapped
+source lines missing from gcovr are added with compiler-reported counts,
+including zero-hit lines and gcovr line-digest metadata. Existing excluded
+rows are preserved, and branch and decision records remain gcovr-authored.
+Every report is regenerated from the merged line data and gcovr's original
+branch and decision data. This avoids interpreting Apple Clang's gcov
 compatibility output with the GCC-oriented decision heuristic while retaining
 the same coverage thresholds.
 
