@@ -495,6 +495,7 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   chart_->addSeries(buyMarkers_);
   chart_->addSeries(sellMarkers_);
   chart_->legend()->setVisible(true);
+  chart_->legend()->setLabelColor(QColor{198, 220, 239});
   chart_->setBackgroundBrush(QColor{6, 18, 28});
   chart_->setPlotAreaBackgroundBrush(QColor{7, 21, 33});
   chart_->setPlotAreaBackgroundVisible(true);
@@ -519,6 +520,7 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   volumeAxisX_->setTitleText({});
   axisY_->setLabelFormat("%.2f");
   axisY_->setTitleText(tr("Price (USD)"));
+  axisY_->setTitleBrush(QColor{198, 220, 239});
   volumeAxis_->setLabelFormat("%.0f");
   volumeAxis_->setTickCount(3);
   volumeAxis_->setTitleText({});

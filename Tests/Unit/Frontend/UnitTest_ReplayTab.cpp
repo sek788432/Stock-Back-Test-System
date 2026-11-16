@@ -153,8 +153,16 @@ void ReplayTabTest::exposesPlaybackControls() {
   const bte::frontend::ReplayTab tab;
 
   QVERIFY(tab.findChild<QToolButton *>("replayStepBackButton") != nullptr);
-  QVERIFY(tab.findChild<QToolButton *>("replayPlayPauseButton") != nullptr);
-  QVERIFY(tab.findChild<QToolButton *>("replayStepForwardButton") != nullptr);
+  const auto *stepBack = tab.findChild<QToolButton *>("replayStepBackButton");
+  const auto *playPause = tab.findChild<QToolButton *>("replayPlayPauseButton");
+  const auto *stepForward =
+      tab.findChild<QToolButton *>("replayStepForwardButton");
+  QVERIFY(stepBack != nullptr);
+  QVERIFY(playPause != nullptr);
+  QVERIFY(stepForward != nullptr);
+  QCOMPARE(stepBack->accessibleName(), QString{"Step back"});
+  QCOMPARE(playPause->accessibleName(), QString{"Play"});
+  QCOMPARE(stepForward->accessibleName(), QString{"Step forward"});
 
   const auto *speedCombo = tab.findChild<QComboBox *>("replaySpeedCombo");
   QVERIFY(speedCombo != nullptr);
@@ -174,9 +182,9 @@ void ReplayTabTest::exposesPlaybackControls() {
   QVERIFY(zoomOutButton != nullptr);
   QVERIFY(zoomInButton != nullptr);
   QVERIFY(zoomResetButton != nullptr);
-  QCOMPARE(zoomOutButton->text(), QString{"Out"});
-  QCOMPARE(zoomInButton->text(), QString{"In"});
-  QCOMPARE(zoomResetButton->text(), QString{"Reset"});
+  QCOMPARE(zoomOutButton->text(), QString{"Zoom out"});
+  QCOMPARE(zoomInButton->text(), QString{"Zoom in"});
+  QCOMPARE(zoomResetButton->text(), QString{"Reset zoom"});
   const auto *follow = tab.findChild<QToolButton *>("replayFollowLatestButton");
   const auto *fit = tab.findChild<QToolButton *>("replayFitReachedBarsButton");
   QVERIFY(follow != nullptr);
@@ -456,6 +464,7 @@ void ReplayTabTest::playAdvancesReplay() {
 
   speedCombo->setCurrentText("10x");
   QTest::mouseClick(playPauseButton, Qt::LeftButton);
+  QCOMPARE(playPauseButton->accessibleName(), QString{"Pause"});
 
   QVERIFY(bte::test::waitUntil(
       [&chartView] { return chartView->candleCount() > 1U; },
@@ -483,6 +492,7 @@ void ReplayTabTest::pauseStopsReplayAdvance() {
       std::chrono::milliseconds{1'000}));
 
   QTest::mouseClick(playPauseButton, Qt::LeftButton);
+  QCOMPARE(playPauseButton->accessibleName(), QString{"Play"});
   const auto pausedCount = chartView->candleCount();
   QTest::qWait(250);
 

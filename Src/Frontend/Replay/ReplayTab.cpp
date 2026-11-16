@@ -365,7 +365,9 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
   };
 
   const auto setPlaying = [=](const bool isPlaying) {
-    playback.playPauseButton->setText(isPlaying ? tr("Pause") : tr("Play"));
+    const auto label = isPlaying ? tr("Pause") : tr("Play");
+    playback.playPauseButton->setText(label);
+    playback.playPauseButton->setAccessibleName(label);
   };
 
   const auto resetVisibleReplay = [=]() {

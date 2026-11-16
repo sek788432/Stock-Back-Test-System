@@ -92,8 +92,8 @@ QString replayTabStyleSheet() {
     }
     #replayLoadButton,
     #replayPlayPauseButton {
-      background: #1f63c6;
-      border: 1px solid #3b7df0;
+      background: #1e91a0;
+      border: 1px solid #41b5bd;
       color: #ffffff;
       font-weight: 700;
     }
@@ -116,8 +116,8 @@ QString replayTabStyleSheet() {
     }
     #replayLoadButton:hover,
     #replayPlayPauseButton:hover {
-      background: #2874df;
-      border-color: #5790ff;
+      background: #27aaba;
+      border-color: #72d4d5;
     }
     #replayTab QPushButton:pressed,
     #replayTab QToolButton:pressed {
@@ -125,7 +125,22 @@ QString replayTabStyleSheet() {
     }
     #replayLoadButton:pressed,
     #replayPlayPauseButton:pressed {
-      background: #184d9d;
+      background: #166b75;
+    }
+    #replayTab QPushButton:disabled,
+    #replayTab QToolButton:disabled {
+      background: #263747;
+      border-color: #3b5062;
+      color: #8394a4;
+    }
+    #replayTab QPushButton:focus,
+    #replayTab QToolButton:focus,
+    #replayTab QComboBox:focus,
+    #replayTab QDateEdit:focus,
+    #replayTab QDoubleSpinBox:focus,
+    #replayTab QSlider:focus,
+    #replayTab QTableWidget:focus {
+      border: 2px solid #7ed6c3;
     }
     #replayProgressBar {
       background: #07111b;

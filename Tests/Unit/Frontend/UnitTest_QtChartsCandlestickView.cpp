@@ -19,6 +19,7 @@
 #include <QGraphicsSimpleTextItem>
 #include <QImage>
 #include <QLayout>
+#include <QLegend>
 #include <QLineSeries>
 #include <QMouseEvent>
 #include <QPainter>
@@ -108,6 +109,7 @@ class QtChartsCandlestickViewTest final : public QObject {
 
 private slots:
   void emptyWindowRendersSafely();
+  void chartLegendAndAxisTitleUseReadableTextColors();
   void tinyLayoutHidesPreviouslyVisibleVolumeBarsSafely();
   void setBarWindowReplacesCandles();
   void literalBarsPreserveEveryOhlcvFieldAndTimestamp();
@@ -405,6 +407,19 @@ void QtChartsCandlestickViewTest::emptyWindowRendersSafely() {
 
   QCOMPARE(view.candleCount(), 0U);
   QCOMPARE(view.volumePointCount(), 0U);
+}
+
+void QtChartsCandlestickViewTest::
+    chartLegendAndAxisTitleUseReadableTextColors() {
+  bte::frontend::QtChartsCandlestickView view;
+  auto *chart = chartViewport(view)->chart();
+  const auto *priceAxis =
+      qobject_cast<QValueAxis *>(chart->axes(Qt::Vertical).front());
+  const QColor expectedTextColor{198, 220, 239};
+
+  QVERIFY(priceAxis != nullptr);
+  QCOMPARE(chart->legend()->labelColor(), expectedTextColor);
+  QCOMPARE(priceAxis->titleBrush().color(), expectedTextColor);
 }
 
 void QtChartsCandlestickViewTest::
