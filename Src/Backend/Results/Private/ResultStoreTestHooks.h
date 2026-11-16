@@ -39,11 +39,16 @@ void cancelNextOpenResultWithDataAfterReaderOpen(
     core::CancellationSource *source) noexcept;
 void resetCatalogSummaryIndexCounts() noexcept;
 void resetCatalogSummaryIndexTimings() noexcept;
+void resetRecordAppendTimings() noexcept;
 [[nodiscard]] std::uint64_t catalogFullValidationCountForTesting() noexcept;
 [[nodiscard]] std::uint64_t catalogSummaryIndexHitCountForTesting() noexcept;
 [[nodiscard]] std::uint64_t
 catalogArtifactHashMicrosecondsForTesting() noexcept;
 [[nodiscard]] std::uint64_t
 catalogSelectionCheckMicrosecondsForTesting() noexcept;
+[[nodiscard]] std::uint64_t
+recordStatementPrepareNanosecondsForTesting() noexcept;
+[[nodiscard]] std::uint64_t recordBatchWriteNanosecondsForTesting() noexcept;
+[[nodiscard]] std::uint64_t recordDurableCommitNanosecondsForTesting() noexcept;
 
 } // namespace bte::results::testing

@@ -4718,6 +4718,118 @@ TEST_F(ResultStoreFixture,
 }
 
 TEST_F(ResultStoreFixture,
+       releaseAppendReportsPrepareWriteAndDurableCommitAtScale) {
+#if !defined(NDEBUG)
+  GTEST_SKIP() << "P05 performance sampling runs in the Release profile";
+#endif
+  constexpr auto warmupCount = 2;
+  constexpr auto measuredCount = 20;
+  RecordProperty("appendWarmupCount", warmupCount);
+  RecordProperty("appendMeasuredSampleCount", measuredCount);
+  const std::array<std::size_t, 3> recordCounts{1'000, 10'000, 31'000};
+  const auto eventTimestamp = timestamp("2024-01-01 23:00:00+00:00");
+  auto store = bte::results::ResultStore::open(
+      root_ / "AppendStageMeasurements", root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+
+  const auto nearestRank = [](std::vector<std::uint64_t> samples,
+                              const std::size_t rank) {
+    std::ranges::sort(samples);
+    return samples.at(rank - 1U);
+  };
+  const auto rawSamples = [](const std::vector<std::uint64_t> &samples) {
+    auto raw = std::string{};
+    for (const auto sample : samples) {
+      if (!raw.empty()) {
+        raw.append(",");
+      }
+      raw.append(std::to_string(sample));
+    }
+    return raw;
+  };
+
+  for (const auto recordCount : recordCounts) {
+    std::vector<bte::results::CanonicalRecord> batch;
+    batch.reserve(recordCount);
+    for (std::size_t index = 0; index < recordCount; ++index) {
+      batch.push_back({
+          .sequence = static_cast<std::uint64_t>(index),
+          .timestamp = eventTimestamp,
+          .symbol = "SYN",
+          .family = bte::results::RecordFamily::portfolio,
+          .cashMicrodollars = 100'000'000,
+          .marketValueMicrodollars = 0,
+          .equityMicrodollars = 100'000'000,
+          .pnlMicrodollars = 0,
+          .positionShares = 0,
+      });
+    }
+
+    std::vector<std::uint64_t> prepareNanoseconds;
+    std::vector<std::uint64_t> rowWriteNanoseconds;
+    std::vector<std::uint64_t> durableCommitNanoseconds;
+    std::vector<std::uint64_t> appendTotalNanoseconds;
+    prepareNanoseconds.reserve(measuredCount);
+    rowWriteNanoseconds.reserve(measuredCount);
+    durableCommitNanoseconds.reserve(measuredCount);
+    appendTotalNanoseconds.reserve(measuredCount);
+    for (auto sample = 0; sample < warmupCount + measuredCount; ++sample) {
+      auto writer = store.value()->begin(descriptor());
+      ASSERT_TRUE(writer.ok()) << writer.error().message;
+      bte::results::testing::resetRecordAppendTimings();
+      const auto started = std::chrono::steady_clock::now();
+      const auto appended = writer.value()->append(batch);
+      const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::steady_clock::now() - started)
+                               .count();
+      ASSERT_TRUE(appended.ok()) << appended.error().message;
+      if (sample >= warmupCount) {
+        prepareNanoseconds.push_back(
+            bte::results::testing::
+                recordStatementPrepareNanosecondsForTesting());
+        rowWriteNanoseconds.push_back(
+            bte::results::testing::recordBatchWriteNanosecondsForTesting());
+        durableCommitNanoseconds.push_back(
+            bte::results::testing::recordDurableCommitNanosecondsForTesting());
+        appendTotalNanoseconds.push_back(static_cast<std::uint64_t>(elapsed));
+      }
+    }
+
+    const auto prefix = "records" + std::to_string(recordCount);
+    const auto recordStage = [&nearestRank, &rawSamples, &prefix](
+                                 const std::string &stage,
+                                 const std::vector<std::uint64_t> &samples) {
+      RecordProperty(prefix + stage + "P50Nanoseconds",
+                     nearestRank(samples, 10U));
+      RecordProperty(prefix + stage + "P95Nanoseconds",
+                     nearestRank(samples, 19U));
+      RecordProperty(prefix + stage + "RawNanoseconds", rawSamples(samples));
+    };
+    recordStage("Prepare", prepareNanoseconds);
+    recordStage("RowBindStepReset", rowWriteNanoseconds);
+    recordStage("DurableCommit", durableCommitNanoseconds);
+    recordStage("AppendTotal", appendTotalNanoseconds);
+
+    std::vector<std::string> canonicalHashes;
+    for (auto repeat = 0; repeat < 2; ++repeat) {
+      auto writer = store.value()->begin(descriptor());
+      ASSERT_TRUE(writer.ok()) << writer.error().message;
+      ASSERT_TRUE(writer.value()->append(batch).ok());
+      const auto finalized = writer.value()->finalizeAndPromote(
+          bte::results::RunStatus::failed, {}, "P05 deterministic fixture");
+      ASSERT_TRUE(finalized.ok()) << finalized.error().message;
+      const auto opened = store.value()->openResult(finalized.value().resultId);
+      ASSERT_TRUE(opened.ok()) << opened.error().message;
+      ASSERT_EQ(opened.value().records, batch);
+      canonicalHashes.push_back(opened.value().canonicalResultHash);
+    }
+    ASSERT_EQ(canonicalHashes.size(), 2U);
+    EXPECT_EQ(canonicalHashes[0], canonicalHashes[1]);
+    RecordProperty(prefix + "CanonicalHash", canonicalHashes.front());
+  }
+}
+
+TEST_F(ResultStoreFixture,
        trashRestoreAndPurgeManageCatalogAndSegmentLifetime) {
   auto store =
       bte::results::ResultStore::open(root_ / "ResultsStore", root_ / "Data");
@@ -4759,8 +4871,8 @@ TEST_F(ResultStoreFixture,
 
 TEST_F(ResultStoreFixture,
        purgingOneResultKeepsDisjointResultSpansInSameSnapshotOpenable) {
-  auto reader = bte::data::ReleaseSnapshotReader::open(
-      root_ / "Data", selection_.snapshotId);
+  auto reader = bte::data::ReleaseSnapshotReader::open(root_ / "Data",
+                                                       selection_.snapshotId);
   ASSERT_TRUE(reader.ok()) << reader.error().message;
   const auto firstRange = bte::core::DateRange{
       .start = timestamp("2024-01-01 00:00:00+00:00"),
@@ -4835,6 +4947,20 @@ TEST_F(ResultStoreFixture,
 
   ASSERT_TRUE(store.value()->moveToTrash(firstResult.value().resultId).ok());
   ASSERT_TRUE(store.value()->purge(firstResult.value().resultId).ok());
+
+  auto snapshotAfterPurge = bte::data::ReleaseSnapshotReader::open(
+      root_ / "Data", selection_.snapshotId);
+  ASSERT_TRUE(snapshotAfterPurge.ok()) << snapshotAfterPurge.error().message;
+  const auto firstSelectionAfterPurge = snapshotAfterPurge.value()->select({
+      .symbols = {"SYN"},
+      .range = firstRange,
+      .timeframe = "ohlcv-1h",
+  });
+  ASSERT_TRUE(firstSelectionAfterPurge.ok())
+      << firstSelectionAfterPurge.error().message;
+  EXPECT_EQ(firstSelectionAfterPurge.value().bars, firstSelection.value().bars);
+  EXPECT_EQ(firstSelectionAfterPurge.value().identity.spans,
+            firstSelection.value().identity.spans);
 
   const auto afterPurge =
       store.value()->openResultWithData(secondResult.value().resultId);
@@ -5320,7 +5446,7 @@ TEST_F(ResultStoreFixture,
 
 TEST_F(ResultStoreFixture, hundredEntryCatalogReportsP95ToUsableRows) {
   constexpr std::size_t artifactCount = 100;
-  constexpr std::size_t warmupCount = 3;
+  constexpr std::size_t warmupCount = 2;
   constexpr std::size_t measuredCount = 20;
   auto store =
       bte::results::ResultStore::open(root_ / "CatalogP95", root_ / "Data");
@@ -5382,12 +5508,18 @@ TEST_F(ResultStoreFixture, hundredEntryCatalogReportsP95ToUsableRows) {
         artifactCount);
     latenciesMicroseconds.push_back(elapsed);
   }
-  std::ranges::sort(latenciesMicroseconds);
-  const auto percentile95Index = (measuredCount * 95U + 99U) / 100U - 1U;
+  const auto nearestRank95 = [](const std::vector<std::int64_t> &samples) {
+    auto ordered = samples;
+    std::ranges::sort(ordered);
+    const auto rank = (ordered.size() * 95U + 99U) / 100U;
+    return ordered.at(rank - 1U);
+  };
   RecordProperty("catalogArtifactCount", artifactCount);
   RecordProperty("catalogMeasuredSamples", measuredCount);
   RecordProperty("catalogP95Microseconds",
-                 latenciesMicroseconds.at(percentile95Index));
+                 nearestRank95(latenciesMicroseconds));
+  RecordProperty("catalogP95SamplesMicroseconds",
+                 nlohmann::json{latenciesMicroseconds}.dump());
   RecordProperty(
       "catalogMeasuredHashMicroseconds",
       bte::results::testing::catalogArtifactHashMicrosecondsForTesting());
@@ -5431,11 +5563,12 @@ TEST_F(ResultStoreFixture, hundredEntryCatalogReportsP95ToUsableRows) {
         artifactCount);
     fullValidationLatenciesMicroseconds.push_back(elapsed);
   }
-  std::ranges::sort(fullValidationLatenciesMicroseconds);
   const auto baselineP95Microseconds =
-      fullValidationLatenciesMicroseconds.at(percentile95Index);
+      nearestRank95(fullValidationLatenciesMicroseconds);
   RecordProperty("catalogFullValidationBaselineP95Microseconds",
                  baselineP95Microseconds);
+  RecordProperty("catalogFullValidationSamplesMicroseconds",
+                 nlohmann::json{fullValidationLatenciesMicroseconds}.dump());
   EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(),
             artifactCount * (warmupCount + measuredCount));
   EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 0U);

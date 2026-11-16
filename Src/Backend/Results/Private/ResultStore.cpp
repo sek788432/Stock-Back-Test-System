@@ -144,6 +144,21 @@ std::atomic<std::uint64_t> &catalogSelectionCheckMicroseconds() {
   return value;
 }
 
+std::atomic<std::uint64_t> &recordStatementPrepareNanoseconds() {
+  static std::atomic<std::uint64_t> value{0};
+  return value;
+}
+
+std::atomic<std::uint64_t> &recordBatchWriteNanoseconds() {
+  static std::atomic<std::uint64_t> value{0};
+  return value;
+}
+
+std::atomic<std::uint64_t> &recordDurableCommitNanoseconds() {
+  static std::atomic<std::uint64_t> value{0};
+  return value;
+}
+
 std::mutex &forcedResultIdMutex() {
   static std::mutex value;
   return value;
@@ -345,10 +360,19 @@ public:
     if (consumeFailure(testing::FailurePoint::statementPreparation)) {
       return injectedFailure("statement preparation");
     }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    const auto started = std::chrono::steady_clock::now();
+#endif
     if (sqlite3_prepare_v2(database.handle(), std::string{sql}.c_str(), -1,
                            &handle_, nullptr) != SQLITE_OK) {
       return database.error("Unable to prepare Result statement");
     }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    recordStatementPrepareNanoseconds().fetch_add(static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - started)
+            .count()));
+#endif
     return {};
   }
 
@@ -3508,6 +3532,9 @@ void clearFailure() {
   catalogSummaryIndexHitCount().store(0);
   catalogArtifactHashMicroseconds().store(0);
   catalogSelectionCheckMicroseconds().store(0);
+  recordStatementPrepareNanoseconds().store(0);
+  recordBatchWriteNanoseconds().store(0);
+  recordDurableCommitNanoseconds().store(0);
   const std::scoped_lock lock{forcedResultIdMutex()};
   forcedResultId().reset();
 }
@@ -3542,6 +3569,12 @@ void resetCatalogSummaryIndexTimings() noexcept {
   catalogSelectionCheckMicroseconds().store(0);
 }
 
+void resetRecordAppendTimings() noexcept {
+  recordStatementPrepareNanoseconds().store(0);
+  recordBatchWriteNanoseconds().store(0);
+  recordDurableCommitNanoseconds().store(0);
+}
+
 std::uint64_t catalogFullValidationCountForTesting() noexcept {
   return catalogFullValidationCount().load();
 }
@@ -3556,6 +3589,18 @@ std::uint64_t catalogArtifactHashMicrosecondsForTesting() noexcept {
 
 std::uint64_t catalogSelectionCheckMicrosecondsForTesting() noexcept {
   return catalogSelectionCheckMicroseconds().load();
+}
+
+std::uint64_t recordStatementPrepareNanosecondsForTesting() noexcept {
+  return recordStatementPrepareNanoseconds().load();
+}
+
+std::uint64_t recordBatchWriteNanosecondsForTesting() noexcept {
+  return recordBatchWriteNanoseconds().load();
+}
+
+std::uint64_t recordDurableCommitNanosecondsForTesting() noexcept {
+  return recordDurableCommitNanoseconds().load();
 }
 
 } // namespace testing
@@ -3598,6 +3643,9 @@ insertRecordBatch(Database &database,
   if (!prepared.ok()) {
     return prepared.error();
   }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  const auto batchWriteStarted = std::chrono::steady_clock::now();
+#endif
   for (const auto &record : records) {
     if (!statement.integer(1, static_cast<std::int64_t>(record.sequence))
              .ok() ||
@@ -3626,6 +3674,12 @@ insertRecordBatch(Database &database,
       return reset.error();
     }
   }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  recordBatchWriteNanoseconds().fetch_add(static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now() - batchWriteStarted)
+          .count()));
+#endif
   return {};
 }
 
@@ -3675,7 +3729,16 @@ ResultWriter::append(const std::vector<CanonicalRecord> &records) {
     (void)impl_->database->execute("ROLLBACK");
     return inserted.error();
   }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  const auto commitStarted = std::chrono::steady_clock::now();
+#endif
   auto committed = impl_->database->execute("COMMIT");
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  recordDurableCommitNanoseconds().fetch_add(static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now() - commitStarted)
+          .count()));
+#endif
   if (!committed.ok()) {
     const auto ignored = impl_->database->execute("ROLLBACK");
     static_cast<void>(ignored);
