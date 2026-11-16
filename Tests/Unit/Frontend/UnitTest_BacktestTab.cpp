@@ -17,6 +17,7 @@
 #include <QCoreApplication>
 #include <QDateEdit>
 #include <QDoubleSpinBox>
+#include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -659,13 +660,18 @@ void BacktestTabTest::nonPersistedTestConstructorsRejectSaveAndDiscard() {
       noDraftStorage.findChild<QComboBox *>("backtestUnsavedRunsCombo");
   auto *discard =
       noDraftStorage.findChild<QPushButton *>("backtestDiscardDraftButton");
+  auto *refresh = noDraftStorage.findChild<QPushButton *>(
+      "backtestRefreshUnsavedRunsButton");
   auto *discardStatus =
       noDraftStorage.findChild<QLabel *>("backtestStatusLabel");
   QVERIFY(drafts != nullptr);
   QVERIFY(discard != nullptr);
+  QVERIFY(refresh != nullptr);
   QVERIFY(discardStatus != nullptr);
+  QVERIFY(bte::test::waitUntil([refresh] { return refresh->isEnabled(); }));
   const auto draftId = QString::fromStdString(snapshot.resultId);
   drafts->addItem(draftId, draftId);
+  drafts->setCurrentIndex(0);
   QVERIFY(bte::test::waitUntil([discard] { return discard->isEnabled(); }));
   QTest::mouseClick(discard, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil([discardStatus] {
@@ -867,7 +873,24 @@ void BacktestTabTest::compactAndWideViewportsKeepBacktestReachable() {
   auto *symbol = tab.findChild<QComboBox *>("backtestSymbolCombo");
   auto *strategy = tab.findChild<QComboBox *>("backtestStrategyCombo");
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
-  QVERIFY(scroll && symbol && strategy && run);
+  auto *configuration = tab.findChild<QGroupBox *>("backtestConfigurationBox");
+  auto *unsavedRuns = tab.findChild<QGroupBox *>("backtestUnsavedRunsBox");
+  auto *drafts = tab.findChild<QComboBox *>("backtestUnsavedRunsCombo");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
+  auto *saveActions = tab.findChild<QWidget *>("backtestSaveActions");
+  QVERIFY(scroll && symbol && strategy && run && configuration && unsavedRuns &&
+          drafts && status && saveActions);
+  QCOMPARE(configuration->sizePolicy().verticalPolicy(), QSizePolicy::Maximum);
+  QCOMPARE(unsavedRuns->sizePolicy().verticalPolicy(), QSizePolicy::Maximum);
+  QCOMPARE(drafts->placeholderText(), QString{"No unsaved runs"});
+  const auto saveActionsPosition =
+      saveActions->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto statusPosition = status->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto statusToSaveGap =
+      saveActionsPosition.y() - statusPosition.y() - status->height();
+  QVERIFY2(
+      statusToSaveGap <= 32,
+      qPrintable(QString{"Status-to-save gap is %1 px"}.arg(statusToSaveGap)));
   QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
   QVERIFY(run->isVisible());
   const auto runPosition = run->mapTo(scroll->viewport(), QPoint{0, 0});
@@ -889,6 +912,14 @@ void BacktestTabTest::compactAndWideViewportsKeepBacktestReachable() {
   QCoreApplication::processEvents();
   QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
   QVERIFY(run->isVisible());
+  const auto wideSaveActionsPosition =
+      saveActions->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto wideStatusPosition = status->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto wideStatusToSaveGap =
+      wideSaveActionsPosition.y() - wideStatusPosition.y() - status->height();
+  QVERIFY2(wideStatusToSaveGap <= 32,
+           qPrintable(QString{"Wide status-to-save gap is %1 px"}.arg(
+               wideStatusToSaveGap)));
 }
 
 void BacktestTabTest::calendarYearsAreDirectlySelectable() {

@@ -38,6 +38,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSizePolicy>
 #include <QStandardPaths>
 #include <QString>
 #include <QTableWidget>
@@ -1366,10 +1367,13 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
     QGroupBox { border: 1px solid #28435e; border-radius: 6px; margin-top: 10px; padding-top: 12px; }
     QGroupBox::title { color: #8ed6df; left: 12px; padding: 0 5px; }
     QComboBox, QDateEdit, QDoubleSpinBox, QSpinBox, QLineEdit, QTableWidget { background: #0d1d2c; border: 1px solid #34536e; color: #e8f1f8; padding: 5px; }
-    QPushButton { background: #1e91a0; border: 0; border-radius: 4px; color: white; font-weight: 600; padding: 8px 18px; }
-    QPushButton:hover { background: #27aaba; }
+    QPushButton { background: #0d1d2c; border: 1px solid #34536e; border-radius: 6px; color: #dce9f5; font-weight: 600; min-height: 30px; padding: 5px 12px; }
+    QPushButton:hover:enabled { background: #1a3145; border-color: #52728e; }
     QPushButton:disabled { background: #263747; border: 1px solid #3b5062; color: #8394a4; }
-    #backtestSaveResultButton, #backtestSaveAndReplayButton, #backtestDiscardDraftButton { background: #33485c; }
+    #backtestRunButton:enabled { background: #1e91a0; border-color: #41b5bd; color: #ffffff; }
+    #backtestRunButton:hover:enabled { background: #27aaba; }
+    #backtestSaveResultButton:enabled, #backtestSaveAndReplayButton:enabled, #backtestDiscardDraftButton:enabled, #backtestRefreshUnsavedRunsButton:enabled, #backtestVerifyReproducibilityButton:enabled { background: #263747; border-color: #435970; }
+    #backtestTab QPushButton:focus, #backtestTab QToolButton:focus, #backtestTab QComboBox:focus, #backtestTab QDateEdit:focus, #backtestTab QDoubleSpinBox:focus, #backtestTab QSpinBox:focus, #backtestTab QLineEdit:focus, #backtestTab QTableWidget:focus { border: 2px solid #7ed6c3; }
     #backtestEquityLabel, #backtestPnlLabel { color: #f3f8fc; font-size: 16px; font-weight: 700; }
   )");
 
@@ -1401,6 +1405,7 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   auto *configuration =
       std::make_unique<QGroupBox>(tr("Run configuration"), this).release();
   configuration->setObjectName("backtestConfigurationBox");
+  configuration->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
   configuration->setAccessibleName("Backtest run configuration");
   auto *form = std::make_unique<QGridLayout>(configuration).release();
 
@@ -1731,11 +1736,13 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   auto *unsavedRuns =
       std::make_unique<QGroupBox>(tr("Unsaved Runs"), this).release();
   unsavedRuns->setObjectName("backtestUnsavedRunsBox");
+  unsavedRuns->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
   unsavedRuns->setAccessibleName("Unsaved Backtest runs");
   auto *unsavedLayout = std::make_unique<QHBoxLayout>(unsavedRuns).release();
   auto *drafts = std::make_unique<QComboBox>(unsavedRuns).release();
   drafts->setObjectName("backtestUnsavedRunsCombo");
   drafts->setAccessibleName("Unsaved Backtest runs");
+  drafts->setPlaceholderText(tr("No unsaved runs"));
   auto *refreshDrafts =
       std::make_unique<QPushButton>(tr("Refresh"), unsavedRuns).release();
   refreshDrafts->setObjectName("backtestRefreshUnsavedRunsButton");
