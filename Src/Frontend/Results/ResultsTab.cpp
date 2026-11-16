@@ -267,10 +267,18 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
   setAccessibleName("Saved Backtest results");
   setStyleSheet(R"(
     QWidget { background: #07111b; color: #dce9f5; }
-    QPushButton, QComboBox { background: #0b2232; border: 1px solid #2b526b;
-                           border-radius: 4px; padding: 8px; }
-    QPushButton:enabled:hover { background: #123448; }
-    QPushButton:disabled { color: #6f879b; }
+    QPushButton, QComboBox { background: #0d1d2c; border: 1px solid #34536e;
+                           border-radius: 6px; color: #dce9f5; min-height: 30px;
+                           padding: 5px 12px; }
+    QPushButton:enabled:hover { background: #1a3145; border-color: #52728e; }
+    QPushButton:disabled { background: #263747; border-color: #3b5062;
+                           color: #8394a4; }
+    #resultsOpenReplayButton:enabled { background: #1e91a0;
+                                      border-color: #41b5bd; color: #ffffff; }
+    #resultsOpenReplayButton:hover:enabled { background: #27aaba; }
+    QPushButton:focus, QComboBox:focus, QTableWidget:focus {
+      border: 2px solid #7ed6c3;
+    }
     QTableWidget { background: #091d2b; gridline-color: #18384b; }
   )");
 

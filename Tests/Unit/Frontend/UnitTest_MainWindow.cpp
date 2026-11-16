@@ -10,10 +10,12 @@
 #include <QComboBox>
 #include <QFile>
 #include <QLabel>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStandardPaths>
+#include <QStatusBar>
 #include <QTabWidget>
 #include <QTest>
 
@@ -29,6 +31,7 @@ private slots:
   void initTestCase();
   void mountsBacktestAsTheSelectedApplicationPage();
   void exposesOnlyApprovedApplicationPages();
+  void shellShowsOnlyActionableMenuAndNoStaticStatus();
   void libraryPagesExplainCurrentDeliveryStatus();
   void strategyHandoffSelectsBacktestAndPageChangesSaveDraft();
   void resultNavigationSelectsReplayAndPassesExactId();
@@ -73,6 +76,16 @@ void MainWindowTest::exposesOnlyApprovedApplicationPages() {
     QCOMPARE(tabs->tabText(index),
              expectedTabs.at(static_cast<std::size_t>(index)));
   }
+}
+
+void MainWindowTest::shellShowsOnlyActionableMenuAndNoStaticStatus() {
+  const bte::app::MainWindow window;
+  const auto *menuBar = window.findChild<QMenuBar *>();
+
+  QVERIFY(menuBar != nullptr);
+  QCOMPARE(menuBar->actions().size(), 1);
+  QCOMPARE(menuBar->actions().front()->text(), QString{"&Help"});
+  QVERIFY(window.findChild<QStatusBar *>() == nullptr);
 }
 
 void MainWindowTest::libraryPagesExplainCurrentDeliveryStatus() {
