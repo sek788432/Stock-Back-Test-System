@@ -453,7 +453,8 @@ their exact paths are not a current contract.
 
 - Every widget has `accessibleName`.
 - Every action is keyboard-accessible. Replay shortcuts include `Space`
-  play/pause and arrow-key stepping.
+  play/pause and arrow-key stepping while the Replay page itself has focus;
+  focused controls retain their native keyboard behavior.
 - The Replay chart shows a compact accessible summary that updates
   with the latest reached bar's UTC time, OHLCV, reached-bar count, and buy/sell
   fill counts accumulated among reached bars. The summary is hidden while no
@@ -465,8 +466,9 @@ their exact paths are not a current contract.
   loaded, and backward stepping or zoom stays disabled until reached bars
   support those actions.
 - The Replay trade log has the accessible name `Trade log`, is reachable by
-  Tab from the seek control, and supports keyboard row navigation. Persisted
-  fill rows expose their buy/sell details through accessible descriptions.
+  Tab from the seek control, and supports single-row keyboard navigation.
+  Persisted fill rows expose their buy/sell details through accessible
+  descriptions.
 - Color choices for buy/sell markers also use shape (▲/▼) so colorblind users still distinguish.
 
 ---

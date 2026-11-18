@@ -397,7 +397,8 @@ ReplayTradeLogSection makeReplayTradeLogSection(QWidget *owner) {
   section.table->horizontalHeader()->setStretchLastSection(true);
   section.table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   section.table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  section.table->setSelectionMode(QAbstractItemView::NoSelection);
+  section.table->setSelectionBehavior(QAbstractItemView::SelectRows);
+  section.table->setSelectionMode(QAbstractItemView::SingleSelection);
 
   tradeLogLayout->addWidget(section.table);
   return section;

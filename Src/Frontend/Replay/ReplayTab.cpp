@@ -750,7 +750,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
   const auto addShortcut = [this](const QKeySequence &sequence,
                                   QToolButton *button) {
     auto *shortcut = std::make_unique<QShortcut>(sequence, this).release();
-    shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    shortcut->setContext(Qt::WidgetShortcut);
     QObject::connect(shortcut, &QShortcut::activated, button,
                      &QToolButton::click);
   };

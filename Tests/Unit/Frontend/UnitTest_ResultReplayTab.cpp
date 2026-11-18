@@ -115,6 +115,7 @@ private slots:
   void dailyMarkersAnchorToTheirCandleAndKeepActualFillTime();
   void externalOpenDefersCatalogRefreshUntilOpenCompletes();
   void resultKeyboardShortcutsRestartAndSpeedMapping();
+  void replayStepShortcutsYieldToFocusedControls();
   void selectionWhilePlayingStopsPriorPlayback();
   void timeframeChangeDuringOpenReplacesThePendingRequest();
   void timeframeSwitchKeepsTheProgressivePrefixAndCurrentDate();
@@ -1093,6 +1094,35 @@ void ResultReplayTabTest::resultKeyboardShortcutsRestartAndSpeedMapping() {
   QTest::keyClick(&tab, Qt::Key_Space);
   QCOMPARE(play->text(), QString{"Play"});
   QVERIFY(!timer->isActive());
+}
+
+void ResultReplayTabTest::replayStepShortcutsYieldToFocusedControls() {
+  bte::frontend::ReplayTab tab{root_ / "Store", root_ / "Data"};
+  auto *status = tab.findChild<QLabel *>("replayResultStatusLabel");
+  auto *seek = tab.findChild<QSlider *>("replaySeekSlider");
+  auto *trades = tab.findChild<QTableWidget *>("replayTradeLogTable");
+  QVERIFY(status && seek && trades);
+  tab.resize(1440, 900);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  tab.openResult(QString::fromStdString(multiDayMultiFillResultId_));
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text().startsWith("Result ") && seek->maximum() == 519;
+  }));
+
+  seek->setValue(12);
+  trades->setFocus();
+  QTest::keyClick(trades, Qt::Key_Left);
+  QCOMPARE(seek->value(), 12);
+
+  seek->setValue(12);
+  trades->setFocus();
+  QTest::keyClick(trades, Qt::Key_Right);
+  QCOMPARE(seek->value(), 12);
+
+  trades->setCurrentCell(0, 0);
+  QTest::keyClick(trades, Qt::Key_Down);
+  QCOMPARE(trades->currentRow(), 1);
 }
 
 void ResultReplayTabTest::
