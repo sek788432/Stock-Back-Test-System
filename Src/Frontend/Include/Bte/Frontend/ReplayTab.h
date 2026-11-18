@@ -8,8 +8,6 @@
 #include <memory>
 
 class QFrame;
-class QFocusEvent;
-class QResizeEvent;
 
 namespace bte::frontend {
 

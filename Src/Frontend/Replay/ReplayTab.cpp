@@ -22,7 +22,6 @@
 #include <QDateEdit>
 #include <QDateTime>
 #include <QDoubleSpinBox>
-#include <QFocusEvent>
 #include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -32,7 +31,6 @@
 #include <QObject>
 #include <QProgressBar>
 #include <QPushButton>
-#include <QResizeEvent>
 #include <QScrollArea>
 #include <QShortcut>
 #include <QSplitter>
