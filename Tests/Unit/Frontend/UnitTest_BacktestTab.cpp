@@ -5,6 +5,7 @@
 #include <Bte/Data/ReleaseSnapshot.h>
 
 #include "BacktestSnapshotSummaryWorker.h"
+#include "ColorContrastTest.h"
 
 #include "WaitUntil.h"
 
@@ -286,6 +287,9 @@ private slots:
   void initTestCase();
   void exposesAccessibleRunConfiguration();
   void disabledActionsUseTheNeutralButtonColor();
+  void defaultInputBorderMeetsTheControlContrastTarget();
+  void primaryActionTextMeetsContrastTargetInNormalAndHoverStates();
+  void focusedPrimaryActionHasAContrastingFocusRing();
   void compactAndWideViewportsKeepBacktestReachable();
   void completedDraftEnablesSaveActionsAndReplayUsesPublishedId();
   void invalidDisplayNameDoesNotStartResultPublication();
@@ -941,6 +945,111 @@ void BacktestTabTest::disabledActionsUseTheNeutralButtonColor() {
   const auto interiorColor = image.pixelColor(8, image.height() / 2);
   const QColor expectedColor{0x26, 0x37, 0x47};
   QCOMPARE(interiorColor, expectedColor);
+  const auto disabledBorderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image,
+                                                            interiorColor);
+  const auto disabledBorderContrast =
+      bte::test::contrast::ratio(disabledBorderColor, interiorColor);
+  QVERIFY2(bte::test::contrast::ratio(
+               bte::test::contrast::brightestInteriorColor(image),
+               bte::test::contrast::dominantInteriorColor(image)) >= 4.5,
+           "Disabled-action text must meet the 4.5:1 text contrast target");
+  QVERIFY2(disabledBorderContrast >= 3.0,
+           qPrintable(QString{"Disabled border %1 against fill %2 gives %3:1 "
+                              "at DPR %4, image %5x%6"}
+                          .arg(disabledBorderColor.name())
+                          .arg(interiorColor.name())
+                          .arg(disabledBorderContrast)
+                          .arg(image.devicePixelRatio())
+                          .arg(image.width())
+                          .arg(image.height())));
+}
+
+void BacktestTabTest::defaultInputBorderMeetsTheControlContrastTarget() {
+  bte::frontend::BacktestTab tab;
+  auto *symbol = tab.findChild<QComboBox *>("backtestSymbolCombo");
+  QVERIFY(symbol != nullptr);
+
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+
+  const auto image =
+      symbol->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto fillColor = bte::test::contrast::dominantInteriorColor(image);
+  const auto borderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image, fillColor);
+  const auto borderContrast =
+      bte::test::contrast::ratio(borderColor, fillColor);
+  QVERIFY2(borderContrast >= 3.0,
+           qPrintable(QString{"Input border %1 against fill %2 gives %3:1 "
+                              "at DPR %4, image %5x%6"}
+                          .arg(borderColor.name())
+                          .arg(fillColor.name())
+                          .arg(borderContrast)
+                          .arg(image.devicePixelRatio())
+                          .arg(image.width())
+                          .arg(image.height())));
+}
+
+void BacktestTabTest::
+    primaryActionTextMeetsContrastTargetInNormalAndHoverStates() {
+  bte::frontend::BacktestTab tab;
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  QVERIFY(run != nullptr);
+  run->setEnabled(true);
+
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+
+  const auto image = [run] {
+    return run->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  };
+  const auto normalImage = image();
+  QVERIFY(!normalImage.isNull());
+  QVERIFY2(
+      bte::test::contrast::ratio(
+          bte::test::contrast::brightestInteriorColor(normalImage),
+          bte::test::contrast::dominantInteriorColor(normalImage)) >= 4.5,
+      "Enabled primary-action text must meet the 4.5:1 text contrast target");
+
+  QTest::mouseMove(run, run->rect().center());
+  QApplication::processEvents();
+  const auto hoverImage = image();
+  QVERIFY(!hoverImage.isNull());
+  QVERIFY2(
+      bte::test::contrast::ratio(
+          bte::test::contrast::brightestInteriorColor(hoverImage),
+          bte::test::contrast::dominantInteriorColor(hoverImage)) >= 4.5,
+      "Hovered primary-action text must meet the 4.5:1 text contrast target");
+}
+
+void BacktestTabTest::focusedPrimaryActionHasAContrastingFocusRing() {
+  bte::frontend::BacktestTab tab;
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  QVERIFY(run != nullptr);
+  run->setEnabled(true);
+
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  run->setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), run);
+  QApplication::processEvents();
+
+  const auto image =
+      run->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto fillColor = bte::test::contrast::dominantInteriorColor(image);
+  const auto focusBorderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image, fillColor);
+  QVERIFY2(bte::test::contrast::ratio(focusBorderColor, fillColor) >= 3.0,
+           "The focused primary-action border must meet the 3:1 control "
+           "contrast target");
 }
 
 void BacktestTabTest::compactAndWideViewportsKeepBacktestReachable() {

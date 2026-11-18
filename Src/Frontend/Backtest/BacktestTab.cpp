@@ -1370,7 +1370,7 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
     #backtestRefreshUnsavedRunsButton:enabled,
     #backtestVerifyReproducibilityButton:enabled {
       background: #263747;
-      border-color: #435970;
+      border-color: #71899a;
     }
     #backtestEquityLabel,
     #backtestPnlLabel {

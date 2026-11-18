@@ -72,7 +72,7 @@ inline QString desktopTabStyleSheet() {
     QDoubleSpinBox,
     QSpinBox {
       background: #0d1d2c;
-      border: 1px solid #34536e;
+      border: 1px solid #52708a;
       border-radius: 5px;
       color: #e8f1f8;
       min-height: 30px;
@@ -99,7 +99,7 @@ inline QString desktopTabStyleSheet() {
     QPushButton,
     QToolButton {
       background: #0d1d2c;
-      border: 1px solid #34536e;
+      border: 1px solid #52708a;
       border-radius: 6px;
       color: #dce9f5;
       min-height: 30px;
@@ -108,7 +108,7 @@ inline QString desktopTabStyleSheet() {
     QPushButton:hover:enabled,
     QToolButton:hover:enabled {
       background: #1a3145;
-      border-color: #52728e;
+      border-color: #71899a;
     }
     QPushButton:pressed:enabled,
     QToolButton:pressed:enabled {
@@ -122,8 +122,8 @@ inline QString desktopTabStyleSheet() {
     QDoubleSpinBox:disabled,
     QSpinBox:disabled {
       background: #263747;
-      border-color: #3b5062;
-      color: #8394a4;
+      border-color: #71899a;
+      color: #9baab7;
     }
     QPushButton:focus,
     QToolButton:focus,
@@ -142,8 +142,8 @@ inline QString desktopTabStyleSheet() {
     #resultsOpenReplayButton:enabled,
     #replayLoadButton:enabled,
     #replayPlayPauseButton:enabled {
-      background: #1e91a0;
-      border-color: #41b5bd;
+      background: #176e78;
+      border-color: #72d4d5;
       color: #ffffff;
       font-weight: 700;
     }
@@ -152,8 +152,15 @@ inline QString desktopTabStyleSheet() {
     #resultsOpenReplayButton:hover:enabled,
     #replayLoadButton:hover:enabled,
     #replayPlayPauseButton:hover:enabled {
-      background: #27aaba;
-      border-color: #72d4d5;
+      background: #1d747d;
+      border-color: #7ed6c3;
+    }
+    #pythonStrategyUseInBacktestButton:focus,
+    #backtestRunButton:focus,
+    #resultsOpenReplayButton:focus,
+    #replayLoadButton:focus,
+    #replayPlayPauseButton:focus {
+      border: 2px solid #7ed6c3;
     }
   )");
 }

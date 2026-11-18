@@ -3,6 +3,7 @@
 
 #include "Bte/Frontend/QtChartsCandlestickView.h"
 
+#include "ColorContrastTest.h"
 #include "ReplayDataLoaderTestHooks.h"
 #include "WaitUntil.h"
 
@@ -92,6 +93,10 @@ private slots:
   void emptyAndCompletedPlaybackBoundariesRemainStable();
   void playbackControlsReflectLoadedAndReachedReplayState();
   void chartFirstLayoutIsCollapsibleAdjustableAndUsesMostOfTheViewport();
+  void setupToggleShowsAContrastingKeyboardFocusIndicator();
+  void replayTransportButtonBorderMeetsTheControlContrastTarget();
+  void replayProgressIndicatorMeetsTheControlContrastTarget();
+  void splitterHandleMeetsTheControlContrastTarget();
   void expandedSetupKeepsControlsReachableAtWindowSizes();
   void previewLoadsOnlyOnExplicitRequestAndReportsFailure();
   void cancelingPreviewForSettingsChangeRestoresLoadButton();
@@ -721,6 +726,106 @@ void ReplayTabTest::
   QCoreApplication::processEvents();
   QCOMPARE(scrollArea->horizontalScrollBar()->maximum(), 0);
   verifyChartShare();
+}
+
+void ReplayTabTest::setupToggleShowsAContrastingKeyboardFocusIndicator() {
+  bte::frontend::ReplayTab tab;
+  auto *setupToggle = tab.findChild<QToolButton *>("replaySetupToggleButton");
+  QVERIFY(setupToggle != nullptr);
+
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  setupToggle->setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), setupToggle);
+  QApplication::processEvents();
+
+  const auto image =
+      setupToggle->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto fillColor = bte::test::contrast::dominantInteriorColor(image);
+  const auto focusBorderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image, fillColor);
+  QVERIFY2(
+      bte::test::contrast::ratio(focusBorderColor, fillColor) >= 3.0,
+      "Replay setup toggle focus must meet the 3:1 control contrast target");
+}
+
+void ReplayTabTest::replayTransportButtonBorderMeetsTheControlContrastTarget() {
+  bte::frontend::ReplayTab tab;
+  auto *stepForward = tab.findChild<QToolButton *>("replayStepForwardButton");
+  QVERIFY(stepForward != nullptr);
+  stepForward->setEnabled(true);
+
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+
+  const auto image =
+      stepForward->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto fillColor = bte::test::contrast::dominantInteriorColor(image);
+  const auto borderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image, fillColor);
+  const auto borderContrast =
+      bte::test::contrast::ratio(borderColor, fillColor);
+  QVERIFY2(borderContrast >= 3.0,
+           qPrintable(QString{"Transport border %1 against fill %2 gives %3:1 "
+                              "at DPR %4, image %5x%6"}
+                          .arg(borderColor.name())
+                          .arg(fillColor.name())
+                          .arg(borderContrast)
+                          .arg(image.devicePixelRatio())
+                          .arg(image.width())
+                          .arg(image.height())));
+}
+
+void ReplayTabTest::replayProgressIndicatorMeetsTheControlContrastTarget() {
+  bte::frontend::ReplayTab tab;
+  auto *progress = tab.findChild<QProgressBar *>("replayProgressBar");
+  QVERIFY(progress != nullptr);
+
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+
+  const auto image =
+      progress->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto trackColor = bte::test::contrast::dominantInteriorColor(image);
+  const auto borderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image, trackColor);
+  const auto borderContrast =
+      bte::test::contrast::ratio(borderColor, trackColor);
+  QVERIFY2(borderContrast >= 3.0,
+           qPrintable(QString{"Progress border %1 against track %2 gives %3:1"}
+                          .arg(borderColor.name())
+                          .arg(trackColor.name())
+                          .arg(borderContrast)));
+}
+
+void ReplayTabTest::splitterHandleMeetsTheControlContrastTarget() {
+  bte::frontend::ReplayTab tab;
+  auto *splitter = tab.findChild<QSplitter *>("replayChartTradeSplitter");
+  QVERIFY(splitter != nullptr);
+
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+
+  auto *handle = splitter->handle(1);
+  QVERIFY(handle != nullptr);
+  const auto image =
+      handle->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto handleColor =
+      image.pixelColor(image.width() / 2, image.height() / 2);
+  const auto panelColor = QColor{0x0b, 0x17, 0x24};
+  QVERIFY2(bte::test::contrast::ratio(handleColor, panelColor) >= 3.0,
+           "Replay splitter handle must meet the 3:1 control contrast target");
 }
 
 void ReplayTabTest::expandedSetupKeepsControlsReachableAtWindowSizes() {

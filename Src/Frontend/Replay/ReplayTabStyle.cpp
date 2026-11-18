@@ -46,8 +46,11 @@ QString replayTabStyleSheet() {
       min-width: 148px;
       padding: 3px 6px;
     }
+    #replaySetupToggleButton:focus {
+      border: 2px solid #7ed6c3;
+    }
     #replayChartTradeSplitter::handle {
-      background: #29435e;
+      background: #52708a;
       border-radius: 2px;
       height: 6px;
       margin: 2px 40px;
@@ -58,7 +61,7 @@ QString replayTabStyleSheet() {
     #replayZoomInButton,
     #replayZoomResetButton {
       background: #0a1826;
-      border: 1px solid #2a425c;
+      border: 1px solid #52708a;
       color: #cfe0ee;
     }
     #replayZoomResetButton {
@@ -66,7 +69,7 @@ QString replayTabStyleSheet() {
     }
     #replayProgressBar {
       background: #07111b;
-      border: 1px solid #29435e;
+      border: 1px solid #52708a;
       border-radius: 5px;
       color: transparent;
       max-height: 14px;
