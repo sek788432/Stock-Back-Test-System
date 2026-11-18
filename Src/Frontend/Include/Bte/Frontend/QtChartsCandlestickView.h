@@ -87,7 +87,7 @@ private:
 
   QChart *chart_ = nullptr;
   QChart *volumeChart_ = nullptr;
-  InteractiveChartView *chartView_ = nullptr;
+  InteractiveChartView *chartView_;
   QChartView *volumeChartView_ = nullptr;
   QLabel *summaryLabel_ = nullptr;
   QLabel *emptyStateLabel_ = nullptr;

@@ -23,6 +23,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QShowEvent>
 #include <QSlider>
 #include <QSplitter>
 #include <QTableWidget>
@@ -95,6 +96,8 @@ private slots:
   void chartFirstLayoutIsCollapsibleAdjustableAndUsesMostOfTheViewport();
   void setupToggleShowsAContrastingKeyboardFocusIndicator();
   void replayPageShowsAContrastingKeyboardFocusIndicator();
+  void replayPageFocusIndicatorTracksKeyboardFocusLoss();
+  void replayPageShowEventPreservesFocusIndicator();
   void replayTransportButtonBorderMeetsTheControlContrastTarget();
   void replayProgressIndicatorMeetsTheControlContrastTarget();
   void splitterHandleMeetsTheControlContrastTarget();
@@ -777,6 +780,58 @@ void ReplayTabTest::replayPageShowsAContrastingKeyboardFocusIndicator() {
                           .arg(focusBorderColor.name())
                           .arg(fillColor.name())
                           .arg(focusContrast)));
+}
+
+void ReplayTabTest::replayPageFocusIndicatorTracksKeyboardFocusLoss() {
+  bte::frontend::ReplayTab tab;
+  auto *setupToggle = tab.findChild<QToolButton *>("replaySetupToggleButton");
+  const auto *indicator = tab.findChild<QWidget *>("replayPageFocusIndicator");
+  QVERIFY(setupToggle != nullptr);
+  QVERIFY(indicator != nullptr);
+
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  tab.setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+  QVERIFY(indicator->isVisible());
+
+  setupToggle->setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), setupToggle);
+  QVERIFY(!indicator->isVisible());
+
+  tab.setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+  QVERIFY(indicator->isVisible());
+}
+
+void ReplayTabTest::replayPageShowEventPreservesFocusIndicator() {
+  bte::frontend::ReplayTab tab;
+  auto *setupToggle = tab.findChild<QToolButton *>("replaySetupToggleButton");
+  QVERIFY(setupToggle != nullptr);
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  tab.setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+
+  auto *indicator = tab.findChild<QWidget *>("replayPageFocusIndicator");
+  QVERIFY(indicator != nullptr);
+  indicator->hide();
+
+  QShowEvent showEvent;
+  QApplication::sendEvent(&tab, &showEvent);
+
+  QVERIFY(indicator->isVisible());
+
+  setupToggle->setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), setupToggle);
+  QVERIFY(!indicator->isVisible());
+
+  QShowEvent showEventWithoutPageFocus;
+  QApplication::sendEvent(&tab, &showEventWithoutPageFocus);
+
+  QVERIFY(!indicator->isVisible());
 }
 
 void ReplayTabTest::replayTransportButtonBorderMeetsTheControlContrastTarget() {

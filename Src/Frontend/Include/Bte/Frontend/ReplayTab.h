@@ -35,7 +35,7 @@ protected:
 
 private:
   struct State;
-  QFrame *focusIndicator_ = nullptr;
+  QFrame *focusIndicator_;
   std::unique_ptr<State> state_;
 };
 

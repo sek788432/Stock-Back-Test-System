@@ -715,9 +715,7 @@ void QtChartsCandlestickView::updateAccessibleSummary() {
   summaryLabel_->setAccessibleDescription(description);
   summaryLabel_->setVisible(!bars_.empty());
   setAccessibleDescription(description);
-  if (chartView_ != nullptr) {
-    chartView_->setAccessibleDescription(description);
-  }
+  chartView_->setAccessibleDescription(description);
 }
 
 void QtChartsCandlestickView::setBarWindow(

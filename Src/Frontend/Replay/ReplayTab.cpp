@@ -204,7 +204,9 @@ ReplayTab::ReplayTab(QWidget *parent)
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): Qt wiring
 ReplayTab::ReplayTab(std::filesystem::path resultStore,
                      std::filesystem::path dataStore, QWidget *parent)
-    : QWidget(parent), state_(std::make_unique<State>()) {
+    : QWidget(parent),
+      focusIndicator_(std::make_unique<QFrame>(this).release()),
+      state_(std::make_unique<State>()) {
   state_->catalogRequests = std::make_unique<bindings::ResultReplayRequests>(
       resultStore, dataStore, this);
   state_->catalogRequests->setObjectName("resultReplayCatalogRequests");
@@ -217,6 +219,16 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
   setObjectName("replayTab");
   setAccessibleName("K-line replay tab");
   setFocusPolicy(Qt::StrongFocus);
+  focusIndicator_->setObjectName("replayPageFocusIndicator");
+  focusIndicator_->setAccessibleName(tr("Replay page focus indicator"));
+  focusIndicator_->setFrameShape(QFrame::Box);
+  focusIndicator_->setFrameShadow(QFrame::Plain);
+  focusIndicator_->setLineWidth(2);
+  focusIndicator_->setFocusPolicy(Qt::NoFocus);
+  focusIndicator_->setAttribute(Qt::WA_TransparentForMouseEvents);
+  focusIndicator_->setGeometry(rect());
+  focusIndicator_->hide();
+  focusIndicator_->raise();
   setStyleSheet(replayTabStyleSheet());
 
   auto *outer = std::make_unique<QVBoxLayout>(this).release();
@@ -1007,54 +1019,34 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
         });
   };
   state_->reloadCatalog();
-
-  focusIndicator_ = std::make_unique<QFrame>(this).release();
-  focusIndicator_->setObjectName("replayPageFocusIndicator");
-  focusIndicator_->setAccessibleName(tr("Replay page focus indicator"));
-  focusIndicator_->setFrameShape(QFrame::Box);
-  focusIndicator_->setFrameShadow(QFrame::Plain);
-  focusIndicator_->setLineWidth(2);
-  focusIndicator_->setFocusPolicy(Qt::NoFocus);
-  focusIndicator_->setAttribute(Qt::WA_TransparentForMouseEvents);
-  focusIndicator_->setGeometry(rect());
-  focusIndicator_->hide();
-  focusIndicator_->raise();
 }
 
 ReplayTab::~ReplayTab() = default;
 
 void ReplayTab::focusInEvent(QFocusEvent *event) {
   QWidget::focusInEvent(event);
-  if (focusIndicator_ != nullptr) {
-    focusIndicator_->setGeometry(rect());
-    focusIndicator_->show();
-    focusIndicator_->raise();
-  }
+  focusIndicator_->setGeometry(rect());
+  focusIndicator_->show();
+  focusIndicator_->raise();
 }
 
 void ReplayTab::focusOutEvent(QFocusEvent *event) {
-  if (focusIndicator_ != nullptr) {
-    focusIndicator_->hide();
-  }
+  focusIndicator_->hide();
   QWidget::focusOutEvent(event);
 }
 
 void ReplayTab::resizeEvent(QResizeEvent *event) {
   QWidget::resizeEvent(event);
-  if (focusIndicator_ != nullptr) {
-    focusIndicator_->setGeometry(rect());
-    focusIndicator_->raise();
-  }
+  focusIndicator_->setGeometry(rect());
+  focusIndicator_->raise();
 }
 
 void ReplayTab::showEvent(QShowEvent *event) {
   QWidget::showEvent(event);
-  if (focusIndicator_ != nullptr) {
-    focusIndicator_->setGeometry(rect());
-    if (hasFocus()) {
-      focusIndicator_->show();
-      focusIndicator_->raise();
-    }
+  focusIndicator_->setGeometry(rect());
+  if (hasFocus()) {
+    focusIndicator_->show();
+    focusIndicator_->raise();
   }
   if (state_->openingResult) {
     state_->refreshCatalogAfterOpen = true;
