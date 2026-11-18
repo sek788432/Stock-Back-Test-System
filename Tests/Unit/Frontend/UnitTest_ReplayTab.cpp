@@ -94,6 +94,7 @@ private slots:
   void playbackControlsReflectLoadedAndReachedReplayState();
   void chartFirstLayoutIsCollapsibleAdjustableAndUsesMostOfTheViewport();
   void setupToggleShowsAContrastingKeyboardFocusIndicator();
+  void replayPageShowsAContrastingKeyboardFocusIndicator();
   void replayTransportButtonBorderMeetsTheControlContrastTarget();
   void replayProgressIndicatorMeetsTheControlContrastTarget();
   void splitterHandleMeetsTheControlContrastTarget();
@@ -749,6 +750,33 @@ void ReplayTabTest::setupToggleShowsAContrastingKeyboardFocusIndicator() {
   QVERIFY2(
       bte::test::contrast::ratio(focusBorderColor, fillColor) >= 3.0,
       "Replay setup toggle focus must meet the 3:1 control contrast target");
+}
+
+void ReplayTabTest::replayPageShowsAContrastingKeyboardFocusIndicator() {
+  bte::frontend::ReplayTab tab;
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  tab.setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+  QApplication::processEvents();
+  const auto *indicator = tab.findChild<QWidget *>("replayPageFocusIndicator");
+  QVERIFY(indicator != nullptr);
+  QVERIFY(indicator->isVisible());
+
+  const auto image = tab.grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto fillColor = bte::test::contrast::dominantInteriorColor(image);
+  const auto focusBorderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image, fillColor);
+  const auto focusContrast =
+      bte::test::contrast::ratio(focusBorderColor, fillColor);
+  QVERIFY2(focusContrast >= 3.0,
+           qPrintable(QString{"Replay page focus color %1 vs fill %2 gives "
+                              "%3:1; target is 3:1"}
+                          .arg(focusBorderColor.name())
+                          .arg(fillColor.name())
+                          .arg(focusContrast)));
 }
 
 void ReplayTabTest::replayTransportButtonBorderMeetsTheControlContrastTarget() {

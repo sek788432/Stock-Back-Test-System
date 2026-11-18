@@ -22,6 +22,7 @@
 #include <QDateEdit>
 #include <QDateTime>
 #include <QDoubleSpinBox>
+#include <QFocusEvent>
 #include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -31,6 +32,7 @@
 #include <QObject>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QShortcut>
 #include <QSplitter>
@@ -216,6 +218,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
   state_->previewRequests->setObjectName("replayPreviewRequests");
   setObjectName("replayTab");
   setAccessibleName("K-line replay tab");
+  setFocusPolicy(Qt::StrongFocus);
   setStyleSheet(replayTabStyleSheet());
 
   auto *outer = std::make_unique<QVBoxLayout>(this).release();
@@ -1006,12 +1009,55 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
         });
   };
   state_->reloadCatalog();
+
+  focusIndicator_ = std::make_unique<QFrame>(this).release();
+  focusIndicator_->setObjectName("replayPageFocusIndicator");
+  focusIndicator_->setAccessibleName(tr("Replay page focus indicator"));
+  focusIndicator_->setFrameShape(QFrame::Box);
+  focusIndicator_->setFrameShadow(QFrame::Plain);
+  focusIndicator_->setLineWidth(2);
+  focusIndicator_->setFocusPolicy(Qt::NoFocus);
+  focusIndicator_->setAttribute(Qt::WA_TransparentForMouseEvents);
+  focusIndicator_->setGeometry(rect());
+  focusIndicator_->hide();
+  focusIndicator_->raise();
 }
 
 ReplayTab::~ReplayTab() = default;
 
+void ReplayTab::focusInEvent(QFocusEvent *event) {
+  QWidget::focusInEvent(event);
+  if (focusIndicator_ != nullptr) {
+    focusIndicator_->setGeometry(rect());
+    focusIndicator_->show();
+    focusIndicator_->raise();
+  }
+}
+
+void ReplayTab::focusOutEvent(QFocusEvent *event) {
+  if (focusIndicator_ != nullptr) {
+    focusIndicator_->hide();
+  }
+  QWidget::focusOutEvent(event);
+}
+
+void ReplayTab::resizeEvent(QResizeEvent *event) {
+  QWidget::resizeEvent(event);
+  if (focusIndicator_ != nullptr) {
+    focusIndicator_->setGeometry(rect());
+    focusIndicator_->raise();
+  }
+}
+
 void ReplayTab::showEvent(QShowEvent *event) {
   QWidget::showEvent(event);
+  if (focusIndicator_ != nullptr) {
+    focusIndicator_->setGeometry(rect());
+    if (hasFocus()) {
+      focusIndicator_->show();
+      focusIndicator_->raise();
+    }
+  }
   if (state_->openingResult) {
     state_->refreshCatalogAfterOpen = true;
   } else {

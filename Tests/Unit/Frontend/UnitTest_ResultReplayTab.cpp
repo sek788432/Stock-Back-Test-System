@@ -40,6 +40,7 @@
 #include <QTimeZone>
 #include <QTimer>
 #include <QToolButton>
+#include <QVBoxLayout>
 #include <QWidget>
 
 #include <algorithm>
@@ -1049,7 +1050,16 @@ void ResultReplayTabTest::
 }
 
 void ResultReplayTabTest::resultKeyboardShortcutsRestartAndSpeedMapping() {
-  bte::frontend::ReplayTab tab{root_ / "Store", root_ / "Data"};
+  QWidget host;
+  QVBoxLayout layout{&host};
+  QPushButton before{"Before", &host};
+  QPushButton after{"After", &host};
+  bte::frontend::ReplayTab tab{root_ / "Store", root_ / "Data", &host};
+  layout.addWidget(&before);
+  layout.addWidget(&tab);
+  layout.addWidget(&after);
+  QWidget::setTabOrder(&before, &tab);
+  QWidget::setTabOrder(&tab, &after);
   auto *status = tab.findChild<QLabel *>("replayResultStatusLabel");
   auto *seek = tab.findChild<QSlider *>("replaySeekSlider");
   auto *speed = tab.findChild<QComboBox *>("replaySpeedCombo");
@@ -1060,17 +1070,22 @@ void ResultReplayTabTest::resultKeyboardShortcutsRestartAndSpeedMapping() {
   QVERIFY(speed != nullptr);
   QVERIFY(timer != nullptr);
   QVERIFY(play != nullptr);
-  tab.show();
-  tab.activateWindow();
-  tab.setFocus();
+  host.resize(1440, 900);
+  host.show();
+  host.activateWindow();
+  QVERIFY(QTest::qWaitForWindowExposed(&host));
+  before.setFocus();
+  QTest::keyClick(&before, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+  QVERIFY(tab.hasFocus());
   tab.openResult(QString::fromStdString(firstResultId_));
   QVERIFY(bte::test::waitUntil([&] {
     return status->text().startsWith("Result ") && seek->maximum() == 2;
   }));
 
-  QTest::keyClick(&tab, Qt::Key_Right);
+  QTest::keyClick(QApplication::focusWidget(), Qt::Key_Right);
   QCOMPARE(seek->value(), 1);
-  QTest::keyClick(&tab, Qt::Key_Left);
+  QTest::keyClick(QApplication::focusWidget(), Qt::Key_Left);
   QCOMPARE(seek->value(), 0);
 
   speed->setCurrentText("5x");
@@ -1082,16 +1097,16 @@ void ResultReplayTabTest::resultKeyboardShortcutsRestartAndSpeedMapping() {
   speed->setCurrentText("1x");
   QCOMPARE(timer->interval(), 1000);
 
-  QTest::keyClick(&tab, Qt::Key_Space);
+  QTest::keyClick(QApplication::focusWidget(), Qt::Key_Space);
   QCOMPARE(seek->value(), 1);
   QVERIFY(timer->isActive());
-  QTest::keyClick(&tab, Qt::Key_Space);
+  QTest::keyClick(QApplication::focusWidget(), Qt::Key_Space);
   QVERIFY(!timer->isActive());
   seek->setValue(2);
-  QTest::keyClick(&tab, Qt::Key_Space);
+  QTest::keyClick(QApplication::focusWidget(), Qt::Key_Space);
   QCOMPARE(seek->value(), 1);
   QVERIFY(timer->isActive());
-  QTest::keyClick(&tab, Qt::Key_Space);
+  QTest::keyClick(QApplication::focusWidget(), Qt::Key_Space);
   QCOMPARE(play->text(), QString{"Play"});
   QVERIFY(!timer->isActive());
 }

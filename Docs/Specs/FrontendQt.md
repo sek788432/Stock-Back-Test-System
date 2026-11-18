@@ -452,9 +452,10 @@ their exact paths are not a current contract.
 ## 8. Accessibility
 
 - Every widget has `accessibleName`.
-- Every action is keyboard-accessible. Replay shortcuts include `Space`
-  play/pause and arrow-key stepping while the Replay page itself has focus;
-  focused controls retain their native keyboard behavior.
+- Every action is keyboard-accessible. Tab can focus the Replay page itself
+  and shows a visible focus indicator; while it has focus, Replay shortcuts
+  include `Space` play/pause and arrow-key stepping. Focused controls retain
+  their native keyboard behavior.
 - The Replay chart shows a compact accessible summary that updates
   with the latest reached bar's UTC time, OHLCV, reached-bar count, and buy/sell
   fill counts accumulated among reached bars. The summary is hidden while no

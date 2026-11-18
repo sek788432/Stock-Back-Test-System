@@ -23,6 +23,11 @@ QString replayTabStyleSheet() {
       font-size: 16px;
       font-weight: 700;
     }
+    #replayPageFocusIndicator {
+      background: transparent;
+      border: 2px solid #7ed6c3;
+      border-radius: 4px;
+    }
     #replayTitleLabel {
       color: #f6fbff;
       font-size: 20px;

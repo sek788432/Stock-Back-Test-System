@@ -7,6 +7,10 @@
 #include <filesystem>
 #include <memory>
 
+class QFrame;
+class QFocusEvent;
+class QResizeEvent;
+
 namespace bte::frontend {
 
 class ReplayTab final : public QWidget {
@@ -26,10 +30,14 @@ public:
   Q_SLOT void closeResultIfId(const QString &resultId);
 
 protected:
+  void focusInEvent(QFocusEvent *event) override;
+  void focusOutEvent(QFocusEvent *event) override;
+  void resizeEvent(QResizeEvent *event) override;
   void showEvent(QShowEvent *event) override;
 
 private:
   struct State;
+  QFrame *focusIndicator_ = nullptr;
   std::unique_ptr<State> state_;
 };
 
