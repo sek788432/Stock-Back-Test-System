@@ -609,6 +609,14 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QVERIFY(bte::test::waitUntil(
       [&] { return status->text() == "No results in this location."; }));
   QCOMPARE(table->rowCount(), 0);
+  QVERIFY(table->selectedItems().isEmpty());
+  QVERIFY(table->currentRow() < 0);
+  QCOMPARE(details->text(), QString{"Select a result to view its details."});
+  QVERIFY(!view->isEnabled());
+  QVERIFY(!open->isEnabled());
+  QVERIFY(!rename->isEnabled());
+  QVERIFY(!remove->isEnabled());
+  QVERIFY(!restore->isEnabled());
   location->setCurrentIndex(0);
   QVERIFY(bte::test::waitUntil([&] { return table->rowCount() == 1; }));
   table->selectRow(0);
