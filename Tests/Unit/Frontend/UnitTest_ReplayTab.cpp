@@ -7,6 +7,7 @@
 #include "ReplayDataLoaderTestHooks.h"
 #include "WaitUntil.h"
 
+#include <QAccessible>
 #include <QApplication>
 #include <QChart>
 #include <QChartView>
@@ -98,6 +99,7 @@ private slots:
   void replayPageShowsAContrastingKeyboardFocusIndicator();
   void replayPageFocusIndicatorTracksKeyboardFocusLoss();
   void replayPageShowEventPreservesFocusIndicator();
+  void replayPageFocusIndicatorDoesNotMaskAccessibleChildHitTesting();
   void replayTransportButtonBorderMeetsTheControlContrastTarget();
   void replayProgressIndicatorMeetsTheControlContrastTarget();
   void splitterHandleMeetsTheControlContrastTarget();
@@ -832,6 +834,37 @@ void ReplayTabTest::replayPageShowEventPreservesFocusIndicator() {
   QApplication::sendEvent(&tab, &showEventWithoutPageFocus);
 
   QVERIFY(!indicator->isVisible());
+}
+
+void ReplayTabTest::
+    replayPageFocusIndicatorDoesNotMaskAccessibleChildHitTesting() {
+  bte::frontend::ReplayTab tab;
+  auto *setupToggle = tab.findChild<QToolButton *>("replaySetupToggleButton");
+  QVERIFY(setupToggle != nullptr);
+
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  tab.setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+
+  const auto *indicator = tab.findChild<QWidget *>("replayPageFocusIndicator");
+  QVERIFY(indicator != nullptr);
+  QVERIFY(indicator->isVisible());
+
+  auto *tabInterface = QAccessible::queryAccessibleInterface(&tab);
+  QVERIFY(tabInterface != nullptr);
+  const auto buttonCenter =
+      setupToggle->mapToGlobal(setupToggle->rect().center());
+  auto *hit = tabInterface;
+  for (auto depth = 0; depth < 16; ++depth) {
+    auto *child = hit->childAt(buttonCenter.x(), buttonCenter.y());
+    if (child == nullptr || child == hit) {
+      break;
+    }
+    hit = child;
+  }
+  QCOMPARE(hit->object(), static_cast<QObject *>(setupToggle));
 }
 
 void ReplayTabTest::replayTransportButtonBorderMeetsTheControlContrastTarget() {
