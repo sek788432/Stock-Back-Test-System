@@ -8,6 +8,7 @@
 #include "Bte/Results/ResultStore.h"
 
 #include <QAbstractButton>
+#include <QAbstractItemModel>
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QByteArray>
@@ -330,6 +331,11 @@ void ResultsTabTest::refreshPreservesSelectionDetailsAndScrollPosition() {
   QVERIFY(bte::test::waitUntil(
       [&] { return details->toPlainText().contains(selectedId); }));
   const auto previousDetails = details->toPlainText();
+  QSignalSpy cellChanges{table->model(), &QAbstractItemModel::dataChanged};
+  QSignalSpy rowRemovals{table->model(),
+                         &QAbstractItemModel::rowsAboutToBeRemoved};
+  QSignalSpy rowInsertions{table->model(),
+                           &QAbstractItemModel::rowsAboutToBeInserted};
   tab.refresh();
   QVERIFY(bte::test::waitUntil([&] {
     return status->text() == QString{"32 results"} &&
@@ -338,6 +344,27 @@ void ResultsTabTest::refreshPreservesSelectionDetailsAndScrollPosition() {
   QCOMPARE(table->item(table->currentRow(), 2)->text(), selectedId);
   QCOMPARE(details->toPlainText(), previousDetails);
   QCOMPARE(table->verticalScrollBar()->value(), previousScroll);
+  QCOMPARE(cellChanges.count(), 0);
+  QCOMPARE(rowRemovals.count(), 0);
+  QCOMPARE(rowInsertions.count(), 0);
+
+  const auto replacementRow = targetRow - 1;
+  const auto replacementId = table->item(replacementRow, 2)->text();
+  tab.refresh();
+  QCOMPARE(status->text(), QString{"Loading results…"});
+  table->selectRow(replacementRow);
+  QCOMPARE(table->item(table->currentRow(), 2)->text(), replacementId);
+  QCOMPARE(details->toPlainText(),
+           QString{"Select View Details to inspect this result."});
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text() == QString{"32 results"} && view->isEnabled();
+  }));
+  QCOMPARE(table->item(table->currentRow(), 2)->text(), replacementId);
+  QCOMPARE(details->toPlainText(),
+           QString{"Select View Details to inspect this result."});
+  view->click();
+  QVERIFY(bte::test::waitUntil(
+      [&] { return details->toPlainText().contains(replacementId); }));
 }
 
 void ResultsTabTest::

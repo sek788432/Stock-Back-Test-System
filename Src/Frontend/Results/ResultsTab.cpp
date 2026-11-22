@@ -95,10 +95,64 @@ QString moneyText(const std::optional<std::int64_t> microdollars) {
              : QString{"Unavailable"};
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
 
+bool resultRowsMatchCatalog(
+    const QTableWidget *table,
+    const std::vector<bindings::ResultCatalogEntry> &summaries) {
+  if (table->rowCount() != static_cast<int>(summaries.size())) {
+    return false;
+  }
+  for (auto row = 0; row < table->rowCount(); ++row) {
+    const auto &entry = summaries.at(static_cast<std::size_t>(row));
+    const auto resultId = QString::fromStdString(entry.resultId);
+    const auto expectedName =
+        entry.displayName.empty()
+            ? resultId
+            : QString::fromStdString(entry.displayName);
+    const auto expectedSaved =
+        entry.available
+            ? QDateTime::fromMSecsSinceEpoch(entry.savedUtcMillis,
+                                             QTimeZone::UTC)
+                  .toString(Qt::ISODate)
+            : ResultsTab::tr("—");
+    const auto expectedStatus = entry.available
+                                    ? statusText(entry.status)
+                                    : ResultsTab::tr("Unknown");
+    const auto expectedAvailability =
+        entry.available
+            ? ResultsTab::tr("Available")
+            : ResultsTab::tr("Unavailable — %1")
+                  .arg(QString::fromStdString(entry.unavailableReason));
+    const auto *name = table->item(row, 0);
+    const auto *saved = table->item(row, 1);
+    const auto *id = table->item(row, 2);
+    const auto *status = table->item(row, 3);
+    const auto *availability = table->item(row, 4);
+    if (name == nullptr || saved == nullptr || id == nullptr ||
+        status == nullptr || availability == nullptr ||
+        name->text() != expectedName ||
+        name->data(Qt::UserRole).toString() != resultId ||
+        saved->text() != expectedSaved || id->text() != resultId ||
+        id->toolTip() != resultId || status->text() != expectedStatus ||
+        availability->text() != expectedAvailability) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool populateResultRows(
     QTableWidget *table,
     const std::vector<bindings::ResultCatalogEntry> &summaries,
     const QString &selectedId) {
+  if (resultRowsMatchCatalog(table, summaries)) {
+    for (const auto &entry : summaries) {
+      if (QString::fromStdString(entry.resultId) == selectedId) {
+        return entry.available;
+      }
+    }
+    return false;
+  }
+
   table->clearSelection();
   table->setRowCount(static_cast<int>(summaries.size()));
   auto restoreDetails = false;
@@ -223,7 +277,9 @@ struct ResultsTab::State final {
   std::optional<bool> displayedTrash;
 
   void setDetailsText(const QString &text, const int scrollPosition = 0) const {
-    details->setPlainText(text);
+    if (details->toPlainText() != text) {
+      details->setPlainText(text);
+    }
     details->verticalScrollBar()->setValue(scrollPosition);
   }
 
@@ -607,9 +663,12 @@ void ResultsTab::refresh() {
         state_->recoveryNotices->present(snapshot.notices);
         state_->summaries = std::move(snapshot.entries);
         state_->displayedTrash = requestedTrash;
+        const auto currentSelectedId = state_->selectedId();
+        const auto selectionUnchanged = currentSelectedId == selectedId;
         const auto restoreDetails =
-            populateResultRows(state_->table, state_->summaries, selectedId);
-        if (restoreDetails &&
+            populateResultRows(state_->table, state_->summaries,
+                               currentSelectedId);
+        if (restoreDetails && selectionUnchanged &&
             previousDetails != tr("Loading result details…")) {
           state_->setDetailsText(previousDetails, previousDetailsScroll);
         }
