@@ -104,19 +104,16 @@ bool resultRowsMatchCatalog(
   for (auto row = 0; row < table->rowCount(); ++row) {
     const auto &entry = summaries.at(static_cast<std::size_t>(row));
     const auto resultId = QString::fromStdString(entry.resultId);
-    const auto expectedName =
-        entry.displayName.empty()
-            ? resultId
-            : QString::fromStdString(entry.displayName);
+    const auto expectedName = entry.displayName.empty()
+                                  ? resultId
+                                  : QString::fromStdString(entry.displayName);
     const auto expectedSaved =
-        entry.available
-            ? QDateTime::fromMSecsSinceEpoch(entry.savedUtcMillis,
-                                             QTimeZone::UTC)
-                  .toString(Qt::ISODate)
-            : ResultsTab::tr("—");
-    const auto expectedStatus = entry.available
-                                    ? statusText(entry.status)
-                                    : ResultsTab::tr("Unknown");
+        entry.available ? QDateTime::fromMSecsSinceEpoch(entry.savedUtcMillis,
+                                                         QTimeZone::UTC)
+                              .toString(Qt::ISODate)
+                        : ResultsTab::tr("—");
+    const auto expectedStatus =
+        entry.available ? statusText(entry.status) : ResultsTab::tr("Unknown");
     const auto expectedAvailability =
         entry.available
             ? ResultsTab::tr("Available")
@@ -665,9 +662,8 @@ void ResultsTab::refresh() {
         state_->displayedTrash = requestedTrash;
         const auto currentSelectedId = state_->selectedId();
         const auto selectionUnchanged = currentSelectedId == selectedId;
-        const auto restoreDetails =
-            populateResultRows(state_->table, state_->summaries,
-                               currentSelectedId);
+        const auto restoreDetails = populateResultRows(
+            state_->table, state_->summaries, currentSelectedId);
         if (restoreDetails && selectionUnchanged &&
             previousDetails != tr("Loading result details…")) {
           state_->setDetailsText(previousDetails, previousDetailsScroll);
