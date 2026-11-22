@@ -314,7 +314,14 @@ The current **View Details** pane lists the persisted capabilities for schema-2
 and schema-3 Results as Supported or Unavailable. It also shows persisted
 warning records as selectable plain text; when no warning was recorded it says
 so explicitly. Unavailable families remain unavailable and are not represented
-by synthesized values.
+by synthesized values. The details heading stays visible above a word-wrapped,
+selectable plain-text viewport. Long unbroken tokens wrap within the viewport
+instead of widening the details pane. The viewport scrolls vertically only when
+its content exceeds the pane, remains keyboard-focusable, and keeps the list
+beside the details. Selecting another Result starts the viewport at the top;
+refreshing the same selected Result preserves its scroll position. Tab from the
+result list reaches the details viewport before the focus sequence returns to
+the toolbar.
 
 ---
 

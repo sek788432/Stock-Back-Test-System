@@ -13,16 +13,20 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
 #include <QList>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QTableWidget>
+#include <QTextOption>
 #include <QTimeZone>
 #include <QVariant>
 #include <QtCore/Qt>
@@ -205,7 +209,7 @@ struct ResultsTab::State final {
   QTableWidget *table{};
   QLabel *message{};
   ResultRecoveryNoticeLabel *recoveryNotices{};
-  QLabel *details{};
+  QPlainTextEdit *details{};
   QPushButton *refreshButton{};
   QPushButton *viewButton{};
   QPushButton *openButton{};
@@ -217,6 +221,11 @@ struct ResultsTab::State final {
   bool loading = false;
   bool pendingRefresh = false;
   std::optional<bool> displayedTrash;
+
+  void setDetailsText(const QString &text, const int scrollPosition = 0) const {
+    details->setPlainText(text);
+    details->verticalScrollBar()->setValue(scrollPosition);
+  }
 
   [[nodiscard]] bool showingTrash() const {
     return location->currentIndex() == 1;
@@ -357,15 +366,20 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
       std::make_unique<QLabel>(tr("Result details"), detailsPanel).release();
   detailsTitle->setObjectName("resultsDetailsTitleLabel");
   detailsLayout->addWidget(detailsTitle);
-  state_->details =
-      std::make_unique<QLabel>(tr("Select a result to view its details."),
-                               detailsPanel)
-          .release();
-  state_->details->setObjectName("resultsDetailsLabel");
+  state_->details = std::make_unique<QPlainTextEdit>(detailsPanel).release();
+  state_->details->setObjectName("resultsDetailsTextEdit");
   state_->details->setAccessibleName(tr("Selected result details"));
-  state_->details->setWordWrap(true);
-  state_->details->setTextFormat(Qt::PlainText);
-  state_->details->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  state_->details->setAccessibleDescription(tr(
+      "Use Page Up, Page Down, or the arrow keys to scroll result details."));
+  state_->details->setReadOnly(true);
+  state_->details->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+  state_->details->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+  state_->details->setTabChangesFocus(true);
+  state_->details->setFocusPolicy(Qt::StrongFocus);
+  state_->details->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  state_->details->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+  state_->details->setFrameShape(QFrame::NoFrame);
+  state_->details->setPlainText(tr("Select a result to view its details."));
   detailsLayout->addWidget(state_->details, 1);
   workspace->addWidget(detailsPanel);
   workspace->setStretchFactor(0, 3);
@@ -373,6 +387,8 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
   workspace->setCollapsible(0, false);
   workspace->setCollapsible(1, false);
   layout->addWidget(workspace, 1);
+  QWidget::setTabOrder(state_->table, state_->details);
+  QWidget::setTabOrder(state_->details, state_->location);
 
   QObject::connect(state_->location, &QComboBox::currentIndexChanged, this,
                    [this]() { refresh(); });
@@ -381,7 +397,7 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
   QObject::connect(state_->table, &QTableWidget::itemSelectionChanged, this,
                    [this]() {
                      state_->detailsRequests->cancel();
-                     state_->details->setText(
+                     state_->setDetailsText(
                          tr("Select View Details to inspect this result."));
                      state_->updateActions();
                    });
@@ -390,11 +406,11 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
     if (resultId.isEmpty()) {
       return;
     }
-    state_->details->setText(tr("Loading result details…"));
+    state_->setDetailsText(tr("Loading result details…"));
     state_->detailsRequests->requestDetails(
         resultId.toStdString(), [this, resultId](auto result) {
           if (!result.ok()) {
-            state_->details->setText(
+            state_->setDetailsText(
                 tr("Cannot view result — %1")
                     .arg(QString::fromStdString(result.error().message)));
             return;
@@ -432,7 +448,7 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
                   .arg(opened.terminalReason.empty()
                            ? tr("None recorded")
                            : QString::fromStdString(opened.terminalReason)));
-          state_->details->setText(detailLines.join('\n'));
+          state_->setDetailsText(detailLines.join('\n'));
         });
   });
   QObject::connect(state_->openButton, &QPushButton::clicked, this, [this]() {
@@ -477,7 +493,7 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
             }
             return;
           }
-          state_->details->setText(
+          state_->setDetailsText(
               tr("Select View Details to inspect this result."));
           refresh();
         });
@@ -554,7 +570,7 @@ void ResultsTab::refresh() {
       state_->detailsRequests->cancel();
       state_->summaries.clear();
       state_->table->setRowCount(0);
-      state_->details->setText(tr("Select a result to view its details."));
+      state_->setDetailsText(tr("Select a result to view its details."));
       state_->message->setText(tr("Waiting for the current operation…"));
       state_->updateActions();
     }
@@ -564,19 +580,21 @@ void ResultsTab::refresh() {
   const auto requestedTrash = state_->showingTrash();
   const auto sameLocation = state_->displayedTrash == requestedTrash;
   const auto selectedId = sameLocation ? state_->selectedId() : QString{};
-  const auto previousDetails = state_->details->text();
+  const auto previousDetails = state_->details->toPlainText();
+  const auto previousDetailsScroll =
+      state_->details->verticalScrollBar()->value();
   state_->detailsRequests->cancel();
   if (!sameLocation) {
     state_->summaries.clear();
     state_->table->setRowCount(0);
-    state_->details->setText(tr("Select a result to view its details."));
+    state_->setDetailsText(tr("Select a result to view its details."));
   }
   state_->loading = true;
   state_->message->setText(tr("Loading results…"));
   state_->updateActions();
   state_->catalogRequests->requestCatalog(
-      requestedTrash,
-      [this, requestedTrash, selectedId, previousDetails](auto result) {
+      requestedTrash, [this, requestedTrash, selectedId, previousDetails,
+                       previousDetailsScroll](auto result) {
         state_->loading = false;
         if (!result.ok()) {
           state_->message->setText(
@@ -593,7 +611,7 @@ void ResultsTab::refresh() {
             populateResultRows(state_->table, state_->summaries, selectedId);
         if (restoreDetails &&
             previousDetails != tr("Loading result details…")) {
-          state_->details->setText(previousDetails);
+          state_->setDetailsText(previousDetails, previousDetailsScroll);
         }
         state_->message->setText(
             state_->summaries.empty()
