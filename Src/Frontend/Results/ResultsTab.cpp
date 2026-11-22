@@ -26,7 +26,6 @@
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QTableWidget>
-#include <QTextOption>
 #include <QTimeZone>
 #include <QVariant>
 #include <QtCore/Qt>
@@ -34,6 +33,7 @@
 #include <QtCore/qchar.h>
 #include <QtCore/qcontainerfwd.h>
 #include <QtCore/qtenvironmentvariables.h>
+#include <QtGui/qtextoption.h>
 #include <QtWidgets/qlineedit.h>
 
 #include <algorithm> // IWYU pragma: keep
