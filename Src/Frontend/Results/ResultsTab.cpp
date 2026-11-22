@@ -121,15 +121,15 @@ bool resultRowsMatchCatalog(
                   .arg(QString::fromStdString(entry.unavailableReason));
     const auto *name = table->item(row, 0);
     const auto *saved = table->item(row, 1);
-    const auto *id = table->item(row, 2);
+    const auto *idItem = table->item(row, 2);
     const auto *status = table->item(row, 3);
     const auto *availability = table->item(row, 4);
-    if (name == nullptr || saved == nullptr || id == nullptr ||
+    if (name == nullptr || saved == nullptr || idItem == nullptr ||
         status == nullptr || availability == nullptr ||
         name->text() != expectedName ||
         name->data(Qt::UserRole).toString() != resultId ||
-        saved->text() != expectedSaved || id->text() != resultId ||
-        id->toolTip() != resultId || status->text() != expectedStatus ||
+        saved->text() != expectedSaved || idItem->text() != resultId ||
+        idItem->toolTip() != resultId || status->text() != expectedStatus ||
         availability->text() != expectedAvailability) {
       return false;
     }
