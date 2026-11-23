@@ -697,27 +697,17 @@ void StrategyTab::markDraftChanged() {
   state_->diagnostics->clear();
   state_->draftStatus->setText(tr("Draft has unsaved changes"));
   if (!state_->validationWatcher.isRunning()) {
-    state_->status->setText(tr("Draft has unsaved changes"));
+    state_->status->setText(tr("Draft changed; validation is out of date"));
   }
   state_->draftTimer->start();
 }
 
 void StrategyTab::handleDraftTimerTimeout() {
-  if (!autosaveDraft()) {
-    state_->draftStatus->setText(
-        tr("Cannot save draft to the local data folder"));
-    if (state_->status->text().startsWith(tr("Cannot")) ||
-        state_->status->text().startsWith(tr("Draft was not saved"))) {
-      state_->status->setText(tr("Cannot save draft to the local data folder"));
-    }
-  }
+  static_cast<void>(autosaveDraft());
 }
 
 void StrategyTab::handleSaveDraft() {
-  const auto previousStatus = state_->status->text();
-  if (!saveDraft() && state_->status->text() == previousStatus) {
-    state_->status->setText(tr("Cannot save the Python Strategy draft"));
-  }
+  static_cast<void>(saveDraft());
 }
 
 void StrategyTab::chooseSourceFile() {
@@ -853,14 +843,7 @@ bool StrategyTab::autosaveDraft() {
   if (fingerprint(currentDraft(*state_)) == state_->savedFingerprint) {
     return true;
   }
-  const auto previousStatus = state_->status->text();
-  const auto saved = saveDraft();
-  state_->draftStatus->setText(state_->status->text());
-  if (previousStatus != tr("Draft has unsaved changes") &&
-      previousStatus != tr("Ready")) {
-    state_->status->setText(previousStatus);
-  }
-  return saved;
+  return saveDraft();
 }
 
 bool StrategyTab::saveDraft() {
@@ -869,58 +852,59 @@ bool StrategyTab::saveDraft() {
   std::string encoded;
   auto source = draft.source;
   if (!validSource(source, encoded) || draft.fastPeriod >= draft.slowPeriod) {
-    state_->status->setText(tr("Draft was not saved because its source or "
-                               "parameters are invalid"));
+    state_->draftStatus->setText(
+        tr("Draft was not saved because its source or parameters are invalid"));
     return false;
   }
   const auto currentPath = state_->draftDirectory / "python-draft.json";
   const auto previousPath =
       state_->draftDirectory / "python-draft.previous.json";
   if (!state_->savedDiskFingerprintAvailable) {
-    state_->status->setText(tr("Draft was not saved because its disk version "
-                               "could not be checked"));
+    state_->draftStatus->setText(
+        tr("Draft was not saved because its disk version could not be checked"));
     return false;
   }
   std::error_code directoryError;
   std::filesystem::create_directories(state_->draftDirectory, directoryError);
   if (directoryError) {
-    state_->status->setText(
+    state_->draftStatus->setText(
         tr("Cannot create the local Strategy draft folder"));
     return false;
   }
   QLockFile writeLock{QString::fromStdString(
       (state_->draftDirectory / "python-draft.lock").string())};
   if (!writeLock.tryLock(0)) {
-    state_->status->setText(tr("Draft was not saved because another window "
-                               "is saving it; retry shortly"));
+    state_->draftStatus->setText(
+        tr("Draft was not saved because another window is saving it; retry "
+           "shortly"));
     return false;
   }
   const auto currentDiskFingerprint = draftDiskFingerprint(currentPath);
   if (!currentDiskFingerprint.ok()) {
-    state_->status->setText(tr("Draft was not saved because its disk version "
-                               "could not be checked"));
+    state_->draftStatus->setText(
+        tr("Draft was not saved because its disk version could not be checked"));
     return false;
   }
   if (currentDiskFingerprint.value() != state_->savedDiskFingerprint) {
-    state_->status->setText(
+    state_->draftStatus->setText(
         tr("Draft was not saved because it changed in another window. Your "
            "edits are still here; reopen the current draft before saving."));
     return false;
   }
   if (fingerprint(draft) == state_->savedFingerprint) {
     state_->draftStatus->setText(tr("Draft saved"));
-    state_->status->setText(tr("Draft saved"));
     return true;
   }
   if (const auto previous = readDraft(currentPath); previous.has_value()) {
     if (!writeAtomically(previousPath, draftBytes(*previous))) {
-      state_->status->setText(tr("Cannot preserve the previous valid draft"));
+      state_->draftStatus->setText(tr("Cannot preserve the previous valid draft"));
       return false;
     }
   }
   const auto bytes = draftBytes(draft);
   if (!writeAtomically(currentPath, bytes)) {
-    state_->status->setText(tr("Cannot atomically write the Strategy draft"));
+    state_->draftStatus->setText(
+        tr("Cannot atomically write the Strategy draft"));
     return false;
   }
   state_->savedFingerprint = fingerprint(draft);
@@ -928,7 +912,6 @@ bool StrategyTab::saveDraft() {
   state_->savedDiskFingerprintAvailable = true;
   state_->preserveUnrecoverableDrafts = false;
   state_->draftStatus->setText(tr("Draft saved"));
-  state_->status->setText(tr("Draft saved"));
   return true;
 }
 
