@@ -706,9 +706,7 @@ void StrategyTab::handleDraftTimerTimeout() {
   static_cast<void>(autosaveDraft());
 }
 
-void StrategyTab::handleSaveDraft() {
-  static_cast<void>(saveDraft());
-}
+void StrategyTab::handleSaveDraft() { static_cast<void>(saveDraft()); }
 
 void StrategyTab::chooseSourceFile() {
   const auto path = QFileDialog::getOpenFileName(this, tr("Load Python source"),
@@ -860,8 +858,8 @@ bool StrategyTab::saveDraft() {
   const auto previousPath =
       state_->draftDirectory / "python-draft.previous.json";
   if (!state_->savedDiskFingerprintAvailable) {
-    state_->draftStatus->setText(
-        tr("Draft was not saved because its disk version could not be checked"));
+    state_->draftStatus->setText(tr(
+        "Draft was not saved because its disk version could not be checked"));
     return false;
   }
   std::error_code directoryError;
@@ -881,8 +879,8 @@ bool StrategyTab::saveDraft() {
   }
   const auto currentDiskFingerprint = draftDiskFingerprint(currentPath);
   if (!currentDiskFingerprint.ok()) {
-    state_->draftStatus->setText(
-        tr("Draft was not saved because its disk version could not be checked"));
+    state_->draftStatus->setText(tr(
+        "Draft was not saved because its disk version could not be checked"));
     return false;
   }
   if (currentDiskFingerprint.value() != state_->savedDiskFingerprint) {
@@ -897,7 +895,8 @@ bool StrategyTab::saveDraft() {
   }
   if (const auto previous = readDraft(currentPath); previous.has_value()) {
     if (!writeAtomically(previousPath, draftBytes(*previous))) {
-      state_->draftStatus->setText(tr("Cannot preserve the previous valid draft"));
+      state_->draftStatus->setText(
+          tr("Cannot preserve the previous valid draft"));
       return false;
     }
   }

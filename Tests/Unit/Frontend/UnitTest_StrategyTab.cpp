@@ -246,9 +246,9 @@ void StrategyTabTest::draftSaveStatusStaysSeparateFromValidationStatus() {
 
   editor->setPlainText(editor->toPlainText() + "\n# Updated draft\n");
   QCOMPARE(status->text(), QString{"Draft changed; validation is out of date"});
-  QVERIFY(bte::test::waitUntil(
-      [&] { return draftStatus->text() == "Draft saved"; },
-      std::chrono::milliseconds{2000}));
+  QVERIFY(
+      bte::test::waitUntil([&] { return draftStatus->text() == "Draft saved"; },
+                           std::chrono::milliseconds{2000}));
   QCOMPARE(status->text(), QString{"Draft changed; validation is out of date"});
 }
 
@@ -277,8 +277,7 @@ void StrategyTabTest::draftSaveFailureDoesNotReplaceValidationResult() {
       [&] { return status->text() == "Validation failed"; }));
 
   QLockFile otherWindowLock{
-      QString::fromStdString(
-          (draftDirectory / "python-draft.lock").string())};
+      QString::fromStdString((draftDirectory / "python-draft.lock").string())};
   QVERIFY(otherWindowLock.tryLock(0));
   QVERIFY(!tab.saveDraft());
   QCOMPARE(status->text(), QString{"Validation failed"});
@@ -469,8 +468,7 @@ void StrategyTabTest::saveDraftButtonReportsInvalidSource() {
   bte::frontend::StrategyTab tab{drafts, {}};
   auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
   auto *save = tab.findChild<QPushButton *>("pythonStrategySaveDraftButton");
-  auto *draftStatus =
-      tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
+  auto *draftStatus = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
   QVERIFY(editor != nullptr);
   QVERIFY(save != nullptr);
   QVERIFY(draftStatus != nullptr);
@@ -723,8 +721,7 @@ void StrategyTabTest::concurrentWriterLockPreventsDraftRotation() {
   const auto drafts = std::filesystem::path{directory.path().toStdString()};
   bte::frontend::StrategyTab tab{drafts, {}};
   auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
-  auto *draftStatus =
-      tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
+  auto *draftStatus = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
   QVERIFY(editor != nullptr);
   QVERIFY(draftStatus != nullptr);
   editor->setPlainText("# saved generation\n");
@@ -794,8 +791,7 @@ void StrategyTabTest::autosaveFailureDoesNotOverwriteValidationFailure() {
       [](const std::string &) { return true; }};
   auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
   auto *status = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
-  auto *draftStatus =
-      tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
+  auto *draftStatus = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
   auto *diagnostics =
       tab.findChild<QPlainTextEdit *>("pythonStrategyDiagnostics");
   auto *validate = tab.findChild<QPushButton *>("pythonStrategyValidateButton");
@@ -1339,8 +1335,7 @@ void StrategyTabTest::autosaveReportsWhenItsDraftDirectoryIsUnavailable() {
   QVERIFY(writeSourceFile(blockedDirectory, QByteArray{"not a directory"}));
   bte::frontend::StrategyTab tab{blockedDirectory, {}};
   auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
-  auto *draftStatus =
-      tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
+  auto *draftStatus = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
   QVERIFY(editor != nullptr);
   QVERIFY(draftStatus != nullptr);
 
@@ -1363,8 +1358,7 @@ void StrategyTabTest::
   const auto draftDirectory = root / "drafts";
   bte::frontend::StrategyTab tab{draftDirectory, {}};
   auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
-  auto *draftStatus =
-      tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
+  auto *draftStatus = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
   QVERIFY(editor != nullptr);
   QVERIFY(draftStatus != nullptr);
   editor->setPlainText("first valid generation\n");
@@ -1379,8 +1373,8 @@ void StrategyTabTest::
   editor->setPlainText("second generation\n");
 
   QVERIFY(!tab.saveDraft());
-  QVERIFY(draftStatus->text().contains(
-      "Cannot preserve the previous valid draft"));
+  QVERIFY(
+      draftStatus->text().contains("Cannot preserve the previous valid draft"));
   QFile currentAfter{QString::fromStdString(currentPath.string())};
   QVERIFY(currentAfter.open(QIODevice::ReadOnly));
   QCOMPARE(currentAfter.readAll(), currentBytes);
