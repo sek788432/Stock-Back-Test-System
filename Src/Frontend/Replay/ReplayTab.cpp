@@ -216,15 +216,14 @@ std::optional<std::size_t> detail::replayCursorPosition(
   if (firstFrameOnDate == timeline.end()) {
     return nearestPriorPosition();
   }
+  // Daily frames anchor at midnight; resolve their date first so a missing
+  // midnight hourly bar cannot select the prior day.
   if (dateOf(*firstFrameOnDate) != utcDate) {
     return nearestPriorPosition();
   }
-
-  // Daily frames anchor at midnight; resolve their date first so a missing
-  // midnight hourly bar cannot select the prior day.
-  const auto firstFrameAfterDate =
-      std::ranges::lower_bound(firstFrameOnDate, timeline.end(),
-                               utcDate + std::chrono::days{1}, {}, dateOf);
+  const auto nextUtcDate = utcDate + std::chrono::days{1};
+  const auto firstFrameAfterDate = std::ranges::lower_bound(
+      firstFrameOnDate, timeline.end(), nextUtcDate, {}, dateOf);
   const auto withinDayPosition = std::ranges::lower_bound(
       firstFrameOnDate, firstFrameAfterDate, anchor, {},
       [](const auto &frame) { return frame.candle.ts; });
