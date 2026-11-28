@@ -182,8 +182,12 @@ candle prefix, volume, synchronized persisted fill markers/rows, post-slice
 portfolio values, partial-day labelling, and terminal reasons. Hourly can replay
 every saved hourly candle and UTC Daily every aggregate daily candle over the
 same saved range. Changing timeframe preserves the current UTC date when
-that date exists in the destination timeline. Replay setup is collapsed by
-default behind a keyboard-focusable **Show replay setup** toggle. The chart has
+that date exists in the destination timeline. Within that date, Replay restores
+the first destination frame at or after the current anchor time, or the date's
+final frame when the anchor is later than its available bars. A Daily-to-Hourly
+switch anchors at UTC midnight, so a date whose first hourly bar is at 01:00
+resumes at that first actual bar. Replay setup is collapsed by default behind a
+keyboard-focusable **Show replay setup** toggle. The chart has
 a 500-pixel minimum height, occupies at least 55% of the Replay viewport at the
 tested 1024×768, 1200×800, and 1440×900 sizes, and shares a vertical splitter
 with the portfolio/trade details so users can adjust their relative height.

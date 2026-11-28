@@ -11,6 +11,7 @@ add_library(
     Charts/ReplayBarViewport.cpp
     Charts/QtChartsCandlestickView.cpp
     Backtest/BacktestTab.cpp
+    Replay/ReplayCursorRestoration.h
     Replay/ReplayTab.cpp
     Replay/ReplayTabSections.cpp
     Replay/ReplayTabStyle.cpp
