@@ -731,10 +731,11 @@ TEST(ManagedWorkerProcessTest,
     EXPECT_TRUE(noNewOpenDescriptors(descriptorsBefore))
         << "Worker startup failure left a descriptor open.";
     constexpr auto reservedChildDescriptors = std::array{0, 1, 2, 3, 4, 5};
-    EXPECT_TRUE(std::ranges::all_of(
-        reservedChildDescriptors, [](const int descriptor) {
-          return ::fcntl(descriptor, F_GETFD) != -1;
-        })) << "Worker startup failure closed a reserved child descriptor.";
+    EXPECT_TRUE(std::ranges::all_of(reservedChildDescriptors,
+                                    [](const int descriptor) {
+                                      return ::fcntl(descriptor, F_GETFD) != -1;
+                                    }))
+        << "Worker startup failure closed a reserved child descriptor.";
     EXPECT_NE(::fcntl(source.descriptor(), F_GETFD), -1)
         << "Worker startup failure closed the caller-owned source descriptor.";
     EXPECT_NE(::fcntl(history.descriptor(), F_GETFD), -1)
