@@ -406,8 +406,16 @@ case "$coverage_format" in
         --instr-profile="$merged_profile" \
         "$first_coverage_binary" > "$llvm_lcov"
     fi
+    # gcovr exports LLVM data once per search-path profile. Point it at the
+    # indexed aggregate through a .profraw alias instead of re-exporting every
+    # process profile across every instrumented binary.
+    merged_profile_search_path="Output/coverage/coverage-merged.profraw"
+    rm -f "$merged_profile_search_path"
+    cmake -E create_symlink "$(basename "$merged_profile")" \
+      "$merged_profile_search_path"
     gcov_arguments+=(--llvm-profdata-executable "$llvm_profdata")
     gcov_arguments+=("${llvm_coverage_binaries[@]}")
+    gcov_arguments+=("$merged_profile_search_path")
     ;;
   gcov)
     ctest --preset coverage --no-tests=error

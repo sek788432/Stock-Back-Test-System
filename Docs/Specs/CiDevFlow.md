@@ -351,12 +351,14 @@ The CI coverage job uses Clang source-based instrumentation
 `-fcoverage-mapping`) so gcovr receives source-mapped decision counts. The
 local `RunQuality.sh` workflow gathers one profile per process, lists the
 instrumented test binaries for gcovr, and applies the same changed-line and
-changed-decision thresholds. For line coverage, it also exports LLVM LCOV
-counts and overlays hits only onto existing, non-excluded gcovr source-line
-records, then regenerates every report from those line counts and gcovr's
-original branch and decision data. This avoids interpreting Apple Clang's gcov
-compatibility output with the GCC-oriented decision heuristic while retaining
-the same coverage thresholds.
+changed-decision thresholds. It merges the process profiles into one indexed
+aggregate and gives gcovr a single `.profraw` alias for branch and decision
+export, avoiding a repeated export for every test process. For line coverage,
+it also exports LLVM LCOV counts and overlays hits only onto existing,
+non-excluded gcovr source-line records, then regenerates every report from those
+line counts and gcovr's original branch and decision data. This avoids
+interpreting Apple Clang's gcov compatibility output with the GCC-oriented
+decision heuristic while retaining the same coverage thresholds.
 
 The merge removes a non-excluded gcovr line record only when LLVM supplies DA
 records for its readable source file but none for that line, the source line

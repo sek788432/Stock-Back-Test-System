@@ -902,6 +902,42 @@ fi
         self.assertIn("/tmp/coverage-binary", export)
         self.assertIn("--object /tmp/coverage-binary-2", export)
 
+    def test_run_quality_gcovr_reads_the_merged_llvm_profile_once(self) -> None:
+        script = self.copy_script("RunQuality.sh")
+        self.install_quality_commands()
+        environment = self.environment()
+        environment["BTE_FAKE_COVERAGE_FORMAT"] = "llvm-source-based"
+        environment["BTE_QUALITY_OS"] = "Linux"
+        environment["BTE_QUALITY_PYTHON"] = "python3"
+        environment["BTE_QUALITY_DIFF_COVER"] = "diff-cover"
+
+        result = subprocess.run(
+            ["bash", str(script), "--fast"],
+            cwd=Path(self.temporary_directory.name),
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = self.logged_commands()
+        profile_link = (
+            "cmake -E create_symlink coverage.profdata "
+            "Output/coverage/coverage-merged.profraw"
+        )
+        self.assertIn(profile_link, commands)
+        gcovr = next(command for command in commands if "-m gcovr" in command)
+        self.assertIn("Output/coverage/coverage-merged.profraw", gcovr)
+        self.assertNotIn("Output/coverage/profiles", gcovr)
+        merged_profile = next(
+            index
+            for index, command in enumerate(commands)
+            if command.startswith(("llvm-profdata merge ", "llvm-profdata-18 merge "))
+        )
+        self.assertLess(merged_profile, commands.index(profile_link))
+        self.assertLess(commands.index(profile_link), commands.index(gcovr))
+
     def test_run_quality_default_includes_whole_tree_scan_build(self) -> None:
         script = self.copy_script("RunQuality.sh")
         self.install_quality_commands()
