@@ -331,6 +331,45 @@ core::Result<void> moveSegment(const std::filesystem::path &source,
   return {};
 }
 
+core::Result<SegmentMove>
+moveReleasedSegmentToTrash(const std::filesystem::path &storeDirectory,
+                           const std::string &segmentId) {
+  const auto active = storeDirectory / "Segments" / (segmentId + ".btedata");
+  const auto trashed =
+      storeDirectory / "Trash" / "Segments" / (segmentId + ".btedata");
+  std::error_code filesystemError;
+  const auto activeExists = std::filesystem::exists(active, filesystemError);
+  if (filesystemError) {
+    return core::makeError(core::ErrorCode::permissionDenied,
+                           "Unable to inspect Data Segment: " +
+                               filesystemError.message());
+  }
+  if (!activeExists) {
+    const auto alreadyTrashed =
+        std::filesystem::exists(trashed, filesystemError);
+    if (filesystemError) {
+      return core::makeError(core::ErrorCode::permissionDenied,
+                             "Unable to inspect trashed Data Segment: " +
+                                 filesystemError.message());
+    }
+    if (alreadyTrashed) {
+      auto validated = validateTrashedSegment(trashed, segmentId);
+      if (!validated.ok()) {
+        return validated.error();
+      }
+      // A previous process may have moved this segment before its SQLite
+      // transaction committed. The caller tracks this move for rollback.
+      return SegmentMove{.source = active, .destination = trashed};
+    }
+  }
+
+  auto moved = moveSegment(active, trashed, "Unable to trash Data Segment");
+  if (!moved.ok()) {
+    return moved.error();
+  }
+  return SegmentMove{.source = active, .destination = trashed};
+}
+
 core::Result<std::optional<SegmentRecoveryAction>>
 recoveryActionForSegment(const std::filesystem::directory_entry &entry,
                          const std::filesystem::path &storeDirectory,
@@ -858,48 +897,12 @@ SegmentRetentionStore::release(const std::string &resultId) const {
       return count.error();
     }
     if (count.value() == 0 && !published.value().contains(segmentId)) {
-      const auto active =
-          storeDirectory_ / "Segments" / (segmentId + ".btedata");
-      const auto trashed =
-          storeDirectory_ / "Trash" / "Segments" / (segmentId + ".btedata");
-      std::error_code filesystemError;
-      const bool activeExists =
-          std::filesystem::exists(active, filesystemError);
-      if (filesystemError) {
-        rollback();
-        return core::makeError(core::ErrorCode::permissionDenied,
-                               "Unable to inspect Data Segment: " +
-                                   filesystemError.message());
-      }
-      if (!activeExists) {
-        const bool alreadyTrashed =
-            std::filesystem::exists(trashed, filesystemError);
-        if (filesystemError) {
-          rollback();
-          return core::makeError(core::ErrorCode::permissionDenied,
-                                 "Unable to inspect trashed Data Segment: " +
-                                     filesystemError.message());
-        }
-        if (alreadyTrashed) {
-          auto validated = validateTrashedSegment(trashed, segmentId);
-          if (!validated.ok()) {
-            rollback();
-            return validated.error();
-          }
-          // A previous process may have moved this segment before its SQLite
-          // transaction committed. Treat the move as this transaction's work
-          // so a later rollback restores the referenced file to Segments.
-          movedToTrash.push_back({.source = active, .destination = trashed});
-          purged.push_back(segmentId);
-          continue;
-        }
-      }
-      auto moved = moveSegment(active, trashed, "Unable to trash Data Segment");
+      auto moved = moveReleasedSegmentToTrash(storeDirectory_, segmentId);
       if (!moved.ok()) {
         rollback();
         return moved.error();
       }
-      movedToTrash.push_back({.source = active, .destination = trashed});
+      movedToTrash.push_back(std::move(moved).value());
       purged.push_back(segmentId);
     }
   }
