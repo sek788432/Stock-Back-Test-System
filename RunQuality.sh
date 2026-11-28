@@ -322,11 +322,13 @@ fi
 export CC CXX
 cmake -E remove_directory Output/coverage
 coverage_arguments=(-DBTE_BUILD_QT_APP=ON)
+include_managed_python_runtime=0
 if [[ "$operating_system" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
   runtime_artifacts_dir="${BTE_PYTHON_RUNTIME_ARTIFACTS_DIR:-${ROOT}/Output/PythonRuntimeArtifacts}"
   if "$quality_python" Tools/BuildPythonRuntime.py \
     --verify-artifacts --artifacts-dir "$runtime_artifacts_dir"; then
     echo "Including verified managed Python runtime in coverage."
+    include_managed_python_runtime=1
     coverage_arguments+=(
       -DBTE_BUNDLE_MANAGED_PYTHON_RUNTIME=ON
       "-DBTE_PYTHON_RUNTIME_ARTIFACTS_DIR=$runtime_artifacts_dir"
@@ -337,6 +339,10 @@ if [[ "$operating_system" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
 fi
 CC="$CC" CXX="$CXX" \
   cmake --preset coverage "${coverage_arguments[@]}"
+if [[ "$include_managed_python_runtime" -eq 1 ]]; then
+  # Import verification is CPU- and I/O-intensive; finish it before parallel C++ compilation.
+  cmake --build --preset coverage --target bte_python_runtime_profile
+fi
 cmake --build --preset coverage --parallel
 
 coverage_format="$(sed -n 's/^BTE_COVERAGE_FORMAT:INTERNAL=//p' Output/coverage/CMakeCache.txt)"

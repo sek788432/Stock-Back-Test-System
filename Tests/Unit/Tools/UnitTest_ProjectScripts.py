@@ -650,7 +650,10 @@ fi
         self.assertFalse(any(command.startswith("scan-build ") for command in commands))
 
     def run_darwin_coverage_only(
-        self, architecture: str, runtime_verification_status: int = 0
+        self,
+        architecture: str,
+        runtime_verification_status: int = 0,
+        failure_match: str | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         script = self.copy_script("RunQuality.sh")
         self.install_quality_commands()
@@ -667,6 +670,8 @@ fi
         environment["BTE_FAKE_RUNTIME_VERIFY_STATUS"] = str(
             runtime_verification_status
         )
+        if failure_match is not None:
+            environment["BTE_FAIL_MATCH"] = failure_match
 
         result = subprocess.run(
             [
@@ -696,6 +701,21 @@ fi
                 for command in commands
             )
         )
+        runtime_profile_build_command = (
+            "cmake --build --preset coverage --target bte_python_runtime_profile"
+        )
+        self.assertIn(runtime_profile_build_command, commands)
+        coverage_configure = next(
+            index
+            for index, command in enumerate(commands)
+            if command.startswith("cmake --preset coverage ")
+        )
+        runtime_profile_build = commands.index(runtime_profile_build_command)
+        coverage_build = commands.index(
+            "cmake --build --preset coverage --parallel"
+        )
+        self.assertLess(coverage_configure, runtime_profile_build)
+        self.assertLess(runtime_profile_build, coverage_build)
         self.assertTrue(
             any(
                 command.startswith("cmake --preset coverage ")
@@ -705,6 +725,21 @@ fi
             )
         )
         self.assertIn("coverage-env CC=locked-clang CXX=locked-clang++", commands)
+
+    def test_run_quality_stops_when_managed_runtime_profile_build_fails(self) -> None:
+        runtime_profile_build = (
+            "cmake --build --preset coverage --target bte_python_runtime_profile"
+        )
+        result, commands = self.run_darwin_coverage_only(
+            "arm64", failure_match=runtime_profile_build
+        )
+
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertIn(runtime_profile_build, commands)
+        self.assertNotIn("cmake --build --preset coverage --parallel", commands)
+        self.assertFalse(
+            any(command.startswith("ctest --preset coverage") for command in commands)
+        )
 
     def test_run_quality_darwin_coverage_only_skips_runtime_when_artifacts_are_invalid(self) -> None:
         result, commands = self.run_darwin_coverage_only("arm64", 17)
@@ -725,6 +760,9 @@ fi
         self.assertFalse(
             any("-DBTE_BUNDLE_MANAGED_PYTHON_RUNTIME=ON" in command for command in commands)
         )
+        self.assertFalse(
+            any("--target bte_python_runtime_profile" in command for command in commands)
+        )
         self.assertTrue(any(command.startswith("ctest --preset coverage") for command in commands))
 
     def test_run_quality_darwin_non_arm64_coverage_omits_managed_runtime(self) -> None:
@@ -736,6 +774,9 @@ fi
         )
         self.assertFalse(
             any("-DBTE_BUNDLE_MANAGED_PYTHON_RUNTIME=ON" in command for command in commands)
+        )
+        self.assertFalse(
+            any("--target bte_python_runtime_profile" in command for command in commands)
         )
         self.assertTrue(any(command.startswith("ctest --preset coverage") for command in commands))
 

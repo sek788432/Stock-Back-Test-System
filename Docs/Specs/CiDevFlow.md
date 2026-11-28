@@ -323,7 +323,9 @@ The CI merge-blocking coverage job runs on the supported macOS arm64 target,
 downloads and verifies the locked managed Python runtime artifacts, then uses
 LLVM 18 and the hash-locked Python coverage tools. `RunQuality.sh` configures
 the coverage build with those artifacts when verification succeeds and applies
-the same local gates.
+the same local gates. When the managed profile is enabled, it builds
+`bte_python_runtime_profile` by itself before starting parallel C++ compilation,
+so the profile's import verification does not compete with the coverage build.
 
 On macOS arm64, prepare the verified runtime artifacts first when the
 managed Python runtime tests should be included. `RunQuality.sh` skips that
