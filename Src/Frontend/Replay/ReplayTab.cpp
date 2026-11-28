@@ -14,6 +14,7 @@
 #include "Bte/Frontend/QtChartsCandlestickView.h"
 #include "Bte/Frontend/ReplayBarViewport.h"
 
+#include "ReplayCursorRestoration.h"
 #include "ReplayTabSections.h"
 #include "ReplayTabStyle.h"
 
@@ -77,6 +78,15 @@ namespace {
 constexpr std::size_t maximumPlaybackBatchSize = 32;
 constexpr std::string_view hourlySourceTimeframe{"ohlcv-1h"};
 constexpr std::string_view dailySourceTimeframe{"ohlcv-1d"};
+
+void restoreReplayCursor(bindings::ResultReplay &replay,
+                         const core::Timestamp anchor) {
+  if (const auto position =
+          detail::replayCursorPosition(replay.timeline(), anchor);
+      position.has_value()) {
+    (void)replay.seek(*position);
+  }
+}
 
 void updatePreviewTimeframes(const ReplaySetupControls &setup) {
   const auto sourceTimeframe =
@@ -181,6 +191,47 @@ QTableWidgetItem *makeItem(const QString &text,
 }
 
 } // namespace
+
+std::optional<std::size_t> detail::replayCursorPosition(
+    const std::span<const bindings::ResultReplayFrame> timeline,
+    const core::Timestamp anchor) {
+  const auto utcDate = std::chrono::floor<std::chrono::days>(anchor);
+  const auto dateOf = [](const auto &frame) {
+    return std::chrono::floor<std::chrono::days>(frame.candle.ts);
+  };
+  const auto firstFrameOnDate =
+      std::ranges::lower_bound(timeline, utcDate, {}, dateOf);
+
+  const auto nearestPriorPosition = [&]() -> std::optional<std::size_t> {
+    const auto priorPosition =
+        std::ranges::upper_bound(timeline, anchor, {}, [](const auto &frame) {
+          return frame.candle.ts;
+        });
+    if (priorPosition == timeline.begin()) {
+      return std::nullopt;
+    }
+    return static_cast<std::size_t>(priorPosition - timeline.begin() - 1);
+  };
+
+  if (firstFrameOnDate == timeline.end()) {
+    return nearestPriorPosition();
+  }
+  // Daily frames anchor at midnight; resolve their date first so a missing
+  // midnight hourly bar cannot select the prior day.
+  if (dateOf(*firstFrameOnDate) != utcDate) {
+    return nearestPriorPosition();
+  }
+  const auto nextUtcDate = utcDate + std::chrono::days{1};
+  const auto firstFrameAfterDate = std::ranges::lower_bound(
+      firstFrameOnDate, timeline.end(), nextUtcDate, {}, dateOf);
+  const auto withinDayPosition = std::ranges::lower_bound(
+      firstFrameOnDate, firstFrameAfterDate, anchor, {},
+      [](const auto &frame) { return frame.candle.ts; });
+  const auto selectedPosition = withinDayPosition == firstFrameAfterDate
+                                    ? firstFrameAfterDate - 1
+                                    : withinDayPosition;
+  return static_cast<std::size_t>(selectedPosition - timeline.begin());
+}
 
 struct ReplayTab::State final {
   State() = default;
@@ -842,15 +893,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
           state_->resultReplay = opened.value();
           state_->resultMode = true;
           if (cursorAnchor.has_value()) {
-            const auto timeline = state_->resultReplay->timeline();
-            const auto position = std::ranges::upper_bound(
-                timeline, *cursorAnchor, {},
-                [](const auto &frame) { return frame.candle.ts; });
-            if (position != timeline.begin()) {
-              const auto index =
-                  static_cast<std::size_t>(position - timeline.begin() - 1);
-              (void)state_->resultReplay->seek(index);
-            }
+            restoreReplayCursor(*state_->resultReplay, *cursorAnchor);
           }
           setLabelText(
               setup.resultStatusLabel,
