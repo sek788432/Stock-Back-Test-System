@@ -276,6 +276,34 @@ struct SegmentRecoveryDirectories final {
   std::filesystem::path store;
 };
 
+core::Result<void>
+validateTrashedSegment(const std::filesystem::path &trashedPath,
+                       const std::string &segmentId) {
+  std::error_code error;
+  const auto status = std::filesystem::symlink_status(trashedPath, error);
+  if (error) {
+    return core::makeError(core::ErrorCode::permissionDenied,
+                           "Unable to inspect trashed Data Segment: " +
+                               error.message());
+  }
+  if (!std::filesystem::is_regular_file(status)) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Trashed Data Segment is unavailable");
+  }
+  std::ifstream input{trashedPath, std::ios::binary};
+  if (!input) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Trashed Data Segment is unavailable");
+  }
+  const std::string bytes{std::istreambuf_iterator<char>{input},
+                          std::istreambuf_iterator<char>{}};
+  if (input.bad() || core::sha256(bytes) != segmentId) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Trashed Data Segment hash is invalid");
+  }
+  return {};
+}
+
 void restoreMoves(std::vector<SegmentMove> &moves) noexcept {
   for (const auto &move : moves | std::views::reverse) {
     std::error_code ignored;
@@ -338,27 +366,9 @@ recoveryActionForSegment(const std::filesystem::directory_entry &entry,
                                error.message());
   }
   if (alreadyTrashed) {
-    const auto trashedStatus =
-        std::filesystem::symlink_status(trashedPath, error);
-    if (error) {
-      return core::makeError(core::ErrorCode::permissionDenied,
-                             "Unable to inspect trashed snapshot segment: " +
-                                 error.message());
-    }
-    if (!std::filesystem::is_regular_file(trashedStatus)) {
-      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                             "Trashed Data Segment is unavailable");
-    }
-    std::ifstream input{trashedPath, std::ios::binary};
-    if (!input) {
-      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                             "Trashed Data Segment is unavailable");
-    }
-    const std::string bytes{std::istreambuf_iterator<char>{input},
-                            std::istreambuf_iterator<char>{}};
-    if (input.bad() || core::sha256(bytes) != segmentId) {
-      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                             "Trashed Data Segment hash is invalid");
+    auto validated = validateTrashedSegment(trashedPath, segmentId);
+    if (!validated.ok()) {
+      return validated.error();
     }
   }
   return std::optional<SegmentRecoveryAction>{SegmentRecoveryAction{
@@ -852,6 +862,38 @@ SegmentRetentionStore::release(const std::string &resultId) const {
           storeDirectory_ / "Segments" / (segmentId + ".btedata");
       const auto trashed =
           storeDirectory_ / "Trash" / "Segments" / (segmentId + ".btedata");
+      std::error_code filesystemError;
+      const bool activeExists =
+          std::filesystem::exists(active, filesystemError);
+      if (filesystemError) {
+        rollback();
+        return core::makeError(core::ErrorCode::permissionDenied,
+                               "Unable to inspect Data Segment: " +
+                                   filesystemError.message());
+      }
+      if (!activeExists) {
+        const bool alreadyTrashed =
+            std::filesystem::exists(trashed, filesystemError);
+        if (filesystemError) {
+          rollback();
+          return core::makeError(core::ErrorCode::permissionDenied,
+                                 "Unable to inspect trashed Data Segment: " +
+                                     filesystemError.message());
+        }
+        if (alreadyTrashed) {
+          auto validated = validateTrashedSegment(trashed, segmentId);
+          if (!validated.ok()) {
+            rollback();
+            return validated.error();
+          }
+          // A previous process may have moved this segment before its SQLite
+          // transaction committed. Treat the move as this transaction's work
+          // so a later rollback restores the referenced file to Segments.
+          movedToTrash.push_back({.source = active, .destination = trashed});
+          purged.push_back(segmentId);
+          continue;
+        }
+      }
       auto moved = moveSegment(active, trashed, "Unable to trash Data Segment");
       if (!moved.ok()) {
         rollback();
