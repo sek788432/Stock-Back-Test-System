@@ -7,6 +7,7 @@
 #include "Bte/Results/ResultStore.h"
 #include "Bte/Strategy/SelectableStrategy.h"
 
+#include "ReplayCursorRestoration.h"
 #include "ResultReplayRequestsTestHooks.h"
 #include "WaitUntil.h"
 
@@ -92,6 +93,8 @@ private slots:
   void selectionWhilePlayingStopsPriorPlayback();
   void timeframeChangeDuringOpenReplacesThePendingRequest();
   void timeframeSwitchKeepsTheProgressivePrefixAndCurrentDate();
+  void timeframeSwitchKeepsPartialUtcDayAndReachedPrefix();
+  void restoreCursorUsesNearestPriorFrameWhenUtcDateIsMissing();
   void resultControlsCoverEmptyTerminalUnavailableAndNavigationBoundaries();
   void catalogEmptyAndFailureStatesArePresented();
   void configuredDefaultStoreUsesEnvironmentOverride();
@@ -119,6 +122,7 @@ private:
   std::string emptyResultId_;
   std::string terminalResultId_;
   std::string largeResultId_;
+  std::string partialDayResultId_;
   std::string multiDayMultiFillResultId_;
   std::string unavailableResultId_ = std::string(32, 'd');
 };
@@ -382,10 +386,18 @@ void ResultReplayTabTest::initTestCase() {
     timestamp = timestamp.addSecs(3'600);
   }
   largeSource.close();
+  std::ofstream partialDaySource{root_ / "Source" / "GAP.csv"};
+  partialDaySource
+      << "symbol,ts,open,high,low,close,volume,schemaName\n"
+         "GAP,2024-01-01 23:00:00+00:00,100,102,99,101,1200,ohlcv-1h\n"
+         "GAP,2024-01-02 01:00:00+00:00,101,104,100,103,2300,ohlcv-1h\n"
+         "GAP,2024-01-02 03:00:00+00:00,103,105,102,104,3400,ohlcv-1h\n"
+         "GAP,2024-01-03 02:00:00+00:00,104,106,103,105,4500,ohlcv-1h\n";
+  partialDaySource.close();
   auto built = bte::data::buildReleaseSnapshot({
       .sourceDirectory = root_ / "Source",
       .storeDirectory = root_ / "Data",
-      .symbols = {"BIG", "SYN"},
+      .symbols = {"BIG", "GAP", "SYN"},
       .rowsPerSegment = 100,
       .calendarHash = std::string(64, 'a'),
       .splitManifestHash = std::string(64, 'b'),
@@ -426,6 +438,31 @@ void ResultReplayTabTest::initTestCase() {
        .strategyHash = std::string(64, 'c')});
   QVERIFY2(large.ok(), large.error().message.c_str());
   largeResultId_ = large.value().resultId;
+  const auto partialDayPlan = bte::strategy::SelectableStrategyPlan{
+      .buy = {.logic = bte::strategy::ConditionLogic::all,
+              .conditions = {{.source =
+                                  bte::strategy::ConditionSource::barField,
+                              .comparison = bte::strategy::Comparison::lessThan,
+                              .threshold = 102.0}}},
+      .sell = {
+          .logic = bte::strategy::ConditionLogic::all,
+          .conditions = {{.source = bte::strategy::ConditionSource::barField,
+                          .comparison = bte::strategy::Comparison::greaterThan,
+                          .threshold = 103.0}}}};
+  auto partialDay = bte::bindings::runPersistedBacktestConfiguration(
+      {.symbol = "GAP",
+       .schema = "ohlcv-1h",
+       .startDate = QDate{2024, 1, 1},
+       .endDate = QDate{2024, 1, 3},
+       .initialCapital = 1'000'000,
+       .quantityShares = 1,
+       .selectableStrategy = partialDayPlan},
+      {.resultStore = root_ / "Store",
+       .dataStore = root_ / "Data",
+       .snapshotId = built.value().snapshotId,
+       .strategyHash = std::string(64, 'c')});
+  QVERIFY2(partialDay.ok(), partialDay.error().message.c_str());
+  partialDayResultId_ = partialDay.value().resultId;
   const auto multiFillPlan = bte::strategy::SelectableStrategyPlan{
       .buy = {.logic = bte::strategy::ConditionLogic::all,
               .conditions = {{.source =
@@ -468,8 +505,9 @@ void ResultReplayTabTest::initTestCase() {
   QVERIFY2(selected.ok(), selected.error().message.c_str());
   auto store = bte::results::ResultStore::open(root_ / "Store", root_ / "Data");
   QVERIFY2(store.ok(), store.error().message.c_str());
-  for (const auto &resultId : {firstResultId_, secondResultId_, largeResultId_,
-                               multiDayMultiFillResultId_}) {
+  for (const auto &resultId :
+       {firstResultId_, secondResultId_, largeResultId_, partialDayResultId_,
+        multiDayMultiFillResultId_}) {
     const auto published = store.value()->publishDraft(resultId);
     QVERIFY2(published.ok(), published.error().message.c_str());
   }
@@ -742,6 +780,145 @@ void ResultReplayTabTest::
   QCOMPARE(seek->value(), 48);
   QCOMPARE(chart->candleCount(), 49U);
   QCOMPARE(chart->markerCount(), 1U);
+}
+
+void ResultReplayTabTest::timeframeSwitchKeepsPartialUtcDayAndReachedPrefix() {
+  bte::frontend::ReplayTab tab{root_ / "Store", root_ / "Data"};
+  auto *status = tab.findChild<QLabel *>("replayResultStatusLabel");
+  auto *timeframe = tab.findChild<QComboBox *>("replayResultTimeframeCombo");
+  auto *seek = tab.findChild<QSlider *>("replaySeekSlider");
+  auto *chart = tab.findChild<bte::frontend::QtChartsCandlestickView *>(
+      "replayCandlestickChartView");
+  auto *tradeLog = tab.findChild<QTableWidget *>("replayTradeLogTable");
+  auto *barIndex = tab.findChild<QLabel *>("replayBarIndexLabel");
+  QVERIFY(status != nullptr);
+  QVERIFY(timeframe != nullptr);
+  QVERIFY(seek != nullptr);
+  QVERIFY(chart != nullptr);
+  QVERIFY(tradeLog != nullptr);
+  QVERIFY(barIndex != nullptr);
+
+  tab.openResult(QString::fromStdString(partialDayResultId_));
+  QVERIFY2(bte::test::waitUntil([&] {
+             return status->text().startsWith("Result ") &&
+                    seek->maximum() == 3;
+           }),
+           qPrintable(status->text()));
+
+  seek->setValue(0);
+  timeframe->setCurrentIndex(1);
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text().startsWith("Result ") && seek->maximum() == 2;
+  }));
+  QCOMPARE(seek->value(), 0);
+  QCOMPARE(barIndex->text(), QString{"Bar: 1/3"});
+  QCOMPARE(chart->candleCount(), 1U);
+  QCOMPARE(chart->markerCount(), 0U);
+  QCOMPARE(tradeLog->rowCount(), 0);
+  timeframe->setCurrentIndex(0);
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text().startsWith("Result ") && seek->maximum() == 3;
+  }));
+  QCOMPARE(seek->value(), 0);
+  QCOMPARE(chart->candleCount(), 1U);
+  QCOMPARE(chart->markerCount(), 0U);
+
+  seek->setValue(1);
+  QCOMPARE(chart->candleCount(), 2U);
+  timeframe->setCurrentIndex(1);
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text().startsWith("Result ") && seek->maximum() == 2;
+  }));
+  QCOMPARE(seek->value(), 1);
+  QCOMPARE(barIndex->text(), QString{"Bar: 2/3"});
+  QCOMPARE(chart->candleCount(), 2U);
+  QCOMPARE(chart->markerCount(), 1U);
+  QCOMPARE(tradeLog->rowCount(), 1);
+  QVERIFY(tradeLog->item(0, 0) != nullptr);
+  QVERIFY(tradeLog->item(0, 0)->text().startsWith("2024-01-02T01:00:00"));
+
+  for (auto switchCount = 0; switchCount < 2; ++switchCount) {
+    timeframe->setCurrentIndex(0);
+    QVERIFY(bte::test::waitUntil([&] {
+      return status->text().startsWith("Result ") && seek->maximum() == 3;
+    }));
+    QCOMPARE(seek->value(), 1);
+    QCOMPARE(chart->candleCount(), 2U);
+    QCOMPARE(chart->markerCount(), 1U);
+    QCOMPARE(tradeLog->rowCount(), 1);
+
+    timeframe->setCurrentIndex(1);
+    QVERIFY(bte::test::waitUntil([&] {
+      return status->text().startsWith("Result ") && seek->maximum() == 2;
+    }));
+    QCOMPARE(seek->value(), 1);
+    QCOMPARE(chart->candleCount(), 2U);
+    QCOMPARE(chart->markerCount(), 1U);
+  }
+
+  timeframe->setCurrentIndex(0);
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text().startsWith("Result ") && seek->maximum() == 3;
+  }));
+  seek->setValue(3);
+  QCOMPARE(chart->candleCount(), 4U);
+  timeframe->setCurrentIndex(1);
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text().startsWith("Result ") && seek->maximum() == 2;
+  }));
+  QCOMPARE(seek->value(), 2);
+  QCOMPARE(barIndex->text(), QString{"Bar: 3/3"});
+  QCOMPARE(chart->candleCount(), 3U);
+  timeframe->setCurrentIndex(0);
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text().startsWith("Result ") && seek->maximum() == 3;
+  }));
+  QCOMPARE(seek->value(), 3);
+  QCOMPARE(chart->candleCount(), 4U);
+  QCOMPARE(chart->markerCount(), 2U);
+  QCOMPARE(tradeLog->rowCount(), 2);
+  QVERIFY(tradeLog->item(1, 0) != nullptr);
+  QVERIFY(tradeLog->item(1, 0)->text().startsWith("2024-01-03T02:00:00"));
+}
+
+void ResultReplayTabTest::
+    restoreCursorUsesNearestPriorFrameWhenUtcDateIsMissing() {
+  const auto firstTimestamp =
+      bte::core::time::parseIso8601("2024-01-01 00:00:00+00:00");
+  const auto laterTimestamp =
+      bte::core::time::parseIso8601("2024-01-03 00:00:00+00:00");
+  const auto missingDateAnchor =
+      bte::core::time::parseIso8601("2024-01-02 12:00:00+00:00");
+  const auto beforeTimelineAnchor =
+      bte::core::time::parseIso8601("2023-12-31 12:00:00+00:00");
+  const auto afterTimelineAnchor =
+      bte::core::time::parseIso8601("2024-01-04 12:00:00+00:00");
+  QVERIFY(firstTimestamp.ok());
+  QVERIFY(laterTimestamp.ok());
+  QVERIFY(missingDateAnchor.ok());
+  QVERIFY(beforeTimelineAnchor.ok());
+  QVERIFY(afterTimelineAnchor.ok());
+
+  const auto makeFrame = [](const bte::core::Timestamp timestamp) {
+    auto frame = bte::bindings::ResultReplayFrame{};
+    frame.candle.ts = timestamp;
+    return frame;
+  };
+  const std::array timeline{makeFrame(firstTimestamp.value()),
+                            makeFrame(laterTimestamp.value())};
+  const auto prior = bte::frontend::detail::replayCursorPosition(
+      timeline, missingDateAnchor.value());
+  QVERIFY(prior.has_value());
+  QCOMPARE(*prior, 0U);
+
+  const auto noPrior = bte::frontend::detail::replayCursorPosition(
+      timeline, beforeTimelineAnchor.value());
+  QVERIFY(!noPrior.has_value());
+
+  const auto lastPrior = bte::frontend::detail::replayCursorPosition(
+      timeline, afterTimelineAnchor.value());
+  QVERIFY(lastPrior.has_value());
+  QCOMPARE(*lastPrior, 1U);
 }
 
 void ResultReplayTabTest::resultControlsAndPersistedFillDetailsAreAccessible() {

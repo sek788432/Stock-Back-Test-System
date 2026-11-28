@@ -272,6 +272,7 @@ if(BTE_BUILD_QT_APP)
   target_include_directories(
     bte_result_replay_frontend_tests
     PRIVATE
+      "${PROJECT_SOURCE_DIR}/Src/Frontend/Replay"
       "${PROJECT_SOURCE_DIR}/Src/Bindings/Replay")
 
   add_test(
