@@ -8,9 +8,7 @@
 #include "Bte/Results/ResultStore.h"
 
 #include "BacktestSessionVmTestHooks.h"
-#include "PythonWorkerStrategy.h"
 #include "ReleaseSnapshotTestHooks.h"
-#include "RuntimeProfile.h"
 
 #include <QByteArray>
 #include <QTemporaryDir>
@@ -24,7 +22,6 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <nlohmann/json.hpp>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -650,6 +647,16 @@ void BacktestSessionVmTest::
   QCOMPARE(persistedInvalidResult.error().code,
            bte::core::ErrorCode::invalidArgument);
 
+  auto invalidPersistedRange = makeConfiguration();
+  invalidPersistedRange.endDate = QDate{2024, 1, 1};
+  const auto invalidPersistedRangeResult =
+      bte::bindings::runPersistedBacktestConfiguration(invalidPersistedRange,
+                                                       storage);
+  QVERIFY(!invalidPersistedRangeResult.ok());
+  QCOMPARE(invalidPersistedRangeResult.error().code,
+           bte::core::ErrorCode::invalidArgument);
+  QVERIFY(!std::filesystem::exists(storage.resultStore));
+
   auto noPythonStrategy = makeConfiguration();
   noPythonStrategy.pythonStrategy.reset();
   const auto noPython =
@@ -942,14 +949,6 @@ def create_strategy(params):
               "create_strategy(params) failed") != std::string::npos);
   QVERIFY(!std::filesystem::exists(storage.resultStore / "Staging"));
 
-  auto invalidRangeConfiguration = configuration;
-  invalidRangeConfiguration.endDate = QDate{2023, 12, 31};
-  const auto invalidRange = bte::bindings::runPersistedBacktestConfiguration(
-      invalidRangeConfiguration, storage);
-  QVERIFY(!invalidRange.ok());
-  QCOMPARE(invalidRange.error().code, bte::core::ErrorCode::invalidArgument);
-  QVERIFY(!std::filesystem::exists(storage.resultStore / "Staging"));
-
   const auto blockedResultStorePath = root / "NotAResultStoreDirectory";
   {
     std::ofstream blocker{blockedResultStorePath};
@@ -999,92 +998,8 @@ def create_strategy(params):
   const auto batchPublished = resultStore.value()->publishDraft(
       run.value().resultId, "Python SMA integration");
   QVERIFY2(batchPublished.ok(), batchPublished.error().message.c_str());
-  const auto batchResult =
-      resultStore.value()->openResultWithData(batchPublished.value().resultId);
-  QVERIFY2(batchResult.ok(), batchResult.error().message.c_str());
-  const auto &pythonRunDescriptor = batchResult.value().result.descriptor;
-
-  const auto verifiedRuntime =
-      bte::bindings::python::verifyRuntimeProfile(profileRoot);
-  QVERIFY2(verifiedRuntime.ok(), verifiedRuntime.error().message.c_str());
-  auto historyReader = bte::data::ReleaseSnapshotReader::open(
-      storage.dataStore, storage.snapshotId);
-  QVERIFY2(historyReader.ok(), historyReader.error().message.c_str());
-  const auto historySelection = historyReader.value()->select(
-      {.symbols = pythonRunDescriptor.universe,
-       .range = {.start =
-                     pythonRunDescriptor.range.start - std::chrono::days{417},
-                 .end = pythonRunDescriptor.range.start},
-       .timeframe = pythonRunDescriptor.dataSelection.timeframe});
-  QVERIFY2(historySelection.ok(), historySelection.error().message.c_str());
-  const auto toCoreBars = [](const auto &snapshotBars) {
-    std::vector<bte::core::Bar> bars;
-    bars.reserve(snapshotBars.size());
-    for (const auto &bar : snapshotBars) {
-      bars.push_back({
-          .ts = bar.timestamp,
-          .open = static_cast<double>(bar.openNanodollars) / 1'000'000'000.0,
-          .high = static_cast<double>(bar.highNanodollars) / 1'000'000'000.0,
-          .low = static_cast<double>(bar.lowNanodollars) / 1'000'000'000.0,
-          .close = static_cast<double>(bar.closeNanodollars) / 1'000'000'000.0,
-          .volume = static_cast<double>(bar.volumeMicroshares) / 1'000'000.0,
-      });
-    }
-    return bars;
-  };
-  const auto warmupBars = toCoreBars(historySelection.value().bars);
-  auto pacedStrategy = bte::bindings::python::PythonWorkerStrategy::create(
-      verifiedRuntime.value(), packagedBootstrap, sampleSource,
-      nlohmann::json::parse(
-          configuration.pythonStrategy->canonicalParametersJson),
-      true, {}, warmupBars);
-  QVERIFY2(pacedStrategy.ok(), pacedStrategy.error().message.c_str());
-  auto executionHistory = warmupBars;
-  const auto requiredHistory =
-      pacedStrategy.value()->requirements().maxHistoryBars;
-  if (executionHistory.size() > requiredHistory) {
-    executionHistory.erase(executionHistory.begin(),
-                           executionHistory.end() -
-                               static_cast<std::ptrdiff_t>(requiredHistory));
-  }
-  auto pacedExecution = bte::engine::BacktestExecution::startRecorded(
-      {.bars = toCoreBars(batchResult.value().selection.bars),
-       .historyBars = std::move(executionHistory),
-       .symbol = configuration.symbol.toStdString(),
-       .initialCapitalMicrodollars =
-           pythonRunDescriptor.initialCapitalMicrodollars,
-       .quantityShares = configuration.quantityShares,
-       .selectableStrategy = std::nullopt,
-       .previousDataDayClose = std::nullopt,
-       .previousDataDays = {},
-       .requiredFinalMarkTimestamp = std::nullopt},
-      std::move(pacedStrategy).value(), *resultStore.value(),
-      pythonRunDescriptor);
-  QVERIFY2(pacedExecution.ok(), pacedExecution.error().message.c_str());
-  while (pacedExecution.value()->status() == bte::results::RunStatus::running) {
-    const auto advanced = pacedExecution.value()->advance();
-    QVERIFY2(advanced.ok(), advanced.error().message.c_str());
-  }
-  const auto pacedOutcome = pacedExecution.value()->finalizeRecorded();
-  QVERIFY2(pacedOutcome.ok(), pacedOutcome.error().message.c_str());
-  QCOMPARE(pacedOutcome.value().persisted.canonicalResultHash,
-           run.value().canonicalResultHash);
-  const auto pacedPublished = resultStore.value()->publishDraft(
-      pacedOutcome.value().persisted.resultId, "Python SMA paced parity");
-  QVERIFY2(pacedPublished.ok(), pacedPublished.error().message.c_str());
-  const auto pacedResult =
-      resultStore.value()->openResult(pacedPublished.value().resultId);
-  QVERIFY2(pacedResult.ok(), pacedResult.error().message.c_str());
-  QCOMPARE(pacedResult.value().records, batchResult.value().result.records);
-  const auto pacedReplay = bte::bindings::ResultReplay::open(
-      storage.resultStore, storage.dataStore, pacedPublished.value().resultId,
-      bte::bindings::ResultReplayTimeframe::hourly);
-  QVERIFY2(pacedReplay.ok(), pacedReplay.error().message.c_str());
-  QCOMPARE(pacedReplay.value()->totalFrames(), 5U);
-  const auto pacedTimeline = std::vector<bte::bindings::ResultReplayFrame>{
-      pacedReplay.value()->timeline().begin(),
-      pacedReplay.value()->timeline().end()};
-
+  // PythonWorkerStrategyTest owns batch/paced parity; this test keeps the
+  // managed-runtime persistence and Replay path.
   auto failingConfiguration = configuration;
   failingConfiguration.pythonStrategy->sourceUtf8 = R"python(import stockbt
 
@@ -1177,9 +1092,6 @@ def create_strategy(params):
   QVERIFY(replay.value()->current() != nullptr);
   QCOMPARE(replay.value()->current()->fills.size(), 1U);
   QVERIFY(!replay.value()->current()->fills.front().isBuy);
-  const auto batchTimeline = std::vector<bte::bindings::ResultReplayFrame>{
-      replay.value()->timeline().begin(), replay.value()->timeline().end()};
-  QCOMPARE(batchTimeline, pacedTimeline);
 #else
   QSKIP("The managed Python runtime profile is not enabled in this build.");
 #endif
