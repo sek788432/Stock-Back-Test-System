@@ -4,6 +4,7 @@
 #include <QString>
 #include <QWidget>
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 
@@ -29,7 +30,10 @@ signals:
   void resultMovedToTrash(const QString &resultId);
 
 private:
-  enum class DetailScrollBehavior { resetToTop, preservePosition };
+  enum class DetailScrollBehavior : std::uint8_t {
+    resetToTop,
+    preservePosition
+  };
 
   void loadSelectedDetails(DetailScrollBehavior scrollBehavior);
 
