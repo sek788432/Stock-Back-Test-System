@@ -95,7 +95,7 @@ void setActionEmphasis(QPushButton &button, const QString &emphasis) {
   button.update();
 }
 
-enum class SummaryEmphasis { primary, secondary };
+enum class SummaryEmphasis : std::uint8_t { primary, secondary };
 
 void setSummaryEmphasis(QLabel &label, const SummaryEmphasis emphasis,
                         const QString &accessibleDescription) {
