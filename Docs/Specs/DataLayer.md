@@ -325,6 +325,13 @@ A `.bteresult` stores snapshot/segment IDs and hashes, not duplicate OHLCV.
   their segments. After 30 days, purging a result releases those references;
   an unreferenced Data Segment moves to Data Trash and becomes permanently
   removable after its own 30-day recovery period.
+- Segment release is recoverable across a process exit between moving the last
+  referenced segment to Data Trash and committing its SQLite reference
+  deletion. A retry validates the existing trashed segment and completes the
+  release; if the database transaction rolls back, the reference remains and
+  release attempts to restore the segment to the active directory. If that
+  filesystem restore fails, a later retry can finish from the validated Trash
+  copy.
 
 ## 7. Public data publication gates
 
