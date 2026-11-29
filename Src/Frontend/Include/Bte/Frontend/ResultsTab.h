@@ -29,6 +29,10 @@ signals:
   void resultMovedToTrash(const QString &resultId);
 
 private:
+  enum class DetailScrollBehavior { resetToTop, preservePosition };
+
+  void loadSelectedDetails(DetailScrollBehavior scrollBehavior);
+
   struct State;
   std::unique_ptr<State> state_;
 };

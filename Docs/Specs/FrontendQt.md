@@ -285,10 +285,21 @@ Interactions:
 
 The current Results tab has a limited asynchronous saved/Trash catalog,
 read-only details, same-ID Open Replay, Rename, confirmed Move to Trash and
-Restore. A saved Result's optional display name is shown first in the catalog
-and Replay selector; the immutable ID remains visible and is still used for
-all navigation and storage operations. The Backtest save actions offer an
-optional name field, and legacy unnamed artifacts display their ID.
+Restore. The catalog and detail content stay side by side: the compact catalog
+is on the left, and the detail pane scrolls vertically independently of the
+catalog's row scrolling. A new selection loads its details and starts at the
+top. Refreshing the same location keeps the selected immutable Result ID and
+detail scroll position if that Result remains available; a missing Result or a
+Saved Results/Trash switch clears the old selection and detail context. The
+detail pane is keyboard focusable and supports Page Up/Page Down, and the
+catalog has no horizontal scrolling. The layout supports 1024×768, 1200×800,
+and 1440×900 windows.
+
+A saved Result's optional display name is shown first in the catalog and Replay
+selector; the immutable ID remains visible in the read-only detail content and
+is still used for all navigation and storage operations. The Backtest save
+actions offer an optional name field, and legacy unnamed artifacts display
+their ID.
 It does not yet implement the accepted complete page. That page is separate
 from Strategies. Its proxy-model table shows the
 stored result's Strategy, universe, timeframe, range, status, completion time,

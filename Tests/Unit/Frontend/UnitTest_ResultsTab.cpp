@@ -15,8 +15,12 @@
 #include <QMessageBox>
 #include <QPoint>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QSize>
+#include <QSplitter>
+#include <QStringList>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -28,6 +32,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -73,6 +78,7 @@ private slots:
   void corruptResultCannotOpenReplayAndKeepsReadableReason();
   void savedResultDetailsReplayTrashAndRestoreKeepExactId();
   void controlsRemainReachableAtThreeWindowSizes();
+  void detailsScrollVerticallyAndRemainsKeyboardAccessible();
 };
 
 void ResultsTabTest::inaccessibleCatalogDisablesActionsAndRefreshRecovers() {
@@ -151,7 +157,7 @@ void ResultsTabTest::controlsRemainReachableAtThreeWindowSizes() {
       "resultsRestoreButton",
   };
   for (const auto &size :
-       {QSize{1024, 768}, QSize{1440, 900}, QSize{1920, 1080}}) {
+       {QSize{1024, 768}, QSize{1200, 800}, QSize{1440, 900}}) {
     tab.resize(size);
     tab.show();
     QApplication::processEvents();
@@ -164,6 +170,50 @@ void ResultsTabTest::controlsRemainReachableAtThreeWindowSizes() {
       QVERIFY2(topLeft.y() + control->height() <= tab.height(), name);
     }
   }
+}
+
+void ResultsTabTest::detailsScrollVerticallyAndRemainsKeyboardAccessible() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  bte::frontend::ResultsTab tab{root / "Results", root / "Data"};
+  auto *splitter = tab.findChild<QSplitter *>("resultsContentSplitter");
+  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  auto *scrollArea = tab.findChild<QScrollArea *>("resultsDetailsScrollArea");
+  auto *details = tab.findChild<QLabel *>("resultsDetailsLabel");
+  QVERIFY(splitter != nullptr);
+  QVERIFY(table != nullptr);
+  QVERIFY(scrollArea != nullptr);
+  QVERIFY(details != nullptr);
+
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+  QCOMPARE(splitter->count(), 2);
+  QVERIFY(splitter->widget(0)->isAncestorOf(table));
+  QVERIFY(splitter->widget(1)->isAncestorOf(scrollArea));
+  QCOMPARE(splitter->sizes().size(), 2);
+  QVERIFY(splitter->sizes().at(0) >= 320);
+  QVERIFY(splitter->sizes().at(1) > 0);
+  QCOMPARE(table->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+  QCOMPARE(scrollArea->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+
+  auto lines = QStringList{};
+  for (auto index = 0; index < 80; ++index) {
+    lines.append(
+        QString{"Persisted result detail line %1 — available metadata"}.arg(
+            index));
+  }
+  details->setText(lines.join('\n'));
+  QApplication::processEvents();
+  auto *verticalScrollBar = scrollArea->verticalScrollBar();
+  QVERIFY(verticalScrollBar->maximum() > 0);
+
+  scrollArea->setFocus();
+  QCOMPARE(QApplication::focusWidget(), scrollArea);
+  QTest::keyClick(scrollArea, Qt::Key_PageDown);
+  QVERIFY(verticalScrollBar->value() > 0);
 }
 
 void ResultsTabTest::emptyLibraryHasNoEnabledResultActions() {
@@ -233,9 +283,15 @@ void ResultsTabTest::corruptResultCannotOpenReplayAndKeepsReadableReason() {
   auto *table = tab.findChild<QTableWidget *>("resultsTable");
   auto *view = tab.findChild<QPushButton *>("resultsViewDetailsButton");
   auto *open = tab.findChild<QPushButton *>("resultsOpenReplayButton");
+  auto *restore = tab.findChild<QPushButton *>("resultsRestoreButton");
+  auto *location = tab.findChild<QComboBox *>("resultsLocationCombo");
+  auto *details = tab.findChild<QLabel *>("resultsDetailsLabel");
   QVERIFY(table != nullptr);
   QVERIFY(view != nullptr);
   QVERIFY(open != nullptr);
+  QVERIFY(restore != nullptr);
+  QVERIFY(location != nullptr);
+  QVERIFY(details != nullptr);
   QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (1); }));
   QCOMPARE(table->rowCount(), 1);
   table->selectRow(0);
@@ -243,6 +299,20 @@ void ResultsTabTest::corruptResultCannotOpenReplayAndKeepsReadableReason() {
   QVERIFY(!open->isEnabled());
   QVERIFY(table->item(0, 4)->text().startsWith("Unavailable"));
   QVERIFY(table->item(0, 4)->text().size() > 15);
+
+  std::filesystem::create_directories(root / "Store" / "Trash");
+  std::filesystem::rename(
+      root / "Store" / "Results" / (corruptId + ".bteresult"),
+      root / "Store" / "Trash" / (corruptId + ".bteresult"));
+  location->setCurrentIndex(1);
+  QCOMPARE(table->rowCount(), 0);
+  QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (1); }));
+  table->selectRow(0);
+  QVERIFY(!restore->isEnabled());
+  QVERIFY(
+      details->text().startsWith("Name: " + QString::fromStdString(corruptId)));
+  QVERIFY(details->text().contains(
+      "This result is in Trash and cannot be restored —"));
 }
 
 void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
@@ -313,6 +383,9 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   auto *location = tab.findChild<QComboBox *>("resultsLocationCombo");
   auto *refresh = tab.findChild<QPushButton *>("resultsRefreshButton");
   auto *details = tab.findChild<QLabel *>("resultsDetailsLabel");
+  auto *listTitle = tab.findChild<QLabel *>("resultsListTitle");
+  auto *detailsScroll =
+      tab.findChild<QScrollArea *>("resultsDetailsScrollArea");
   auto *status = tab.findChild<QLabel *>("resultsStatusLabel");
   QVERIFY(table != nullptr);
   QVERIFY(view != nullptr);
@@ -323,12 +396,16 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QVERIFY(location != nullptr);
   QVERIFY(refresh != nullptr);
   QVERIFY(details != nullptr);
+  QVERIFY(listTitle != nullptr);
+  QVERIFY(detailsScroll != nullptr);
   QVERIFY(status != nullptr);
   QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (1); }));
   QCOMPARE(table->rowCount(), 1);
   QCOMPARE(table->item(0, 0)->text(),
            QString::fromStdString(run.value().resultId));
   table->selectRow(0);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return details->text().contains("Symbol: SYN"); }));
   QVERIFY(view->isEnabled());
   QVERIFY(open->isEnabled());
   tab.resize(1440, 900);
@@ -339,9 +416,11 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   const auto currentRow = table->currentRow();
   const auto currentColumn = table->currentColumn();
   QTest::keyClick(table, Qt::Key_Tab);
-  QCOMPARE(QApplication::focusWidget(), location);
+  QCOMPARE(QApplication::focusWidget(), detailsScroll);
   QCOMPARE(table->currentRow(), currentRow);
   QCOMPARE(table->currentColumn(), currentColumn);
+  QTest::keyClick(detailsScroll, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), location);
   QTest::keyClick(location, Qt::Key_Tab);
   QCOMPARE(QApplication::focusWidget(), refresh);
   QTest::keyClick(refresh, Qt::Key_Tab);
@@ -351,6 +430,8 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QTest::keyClick(refresh, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), location);
   QTest::keyClick(location, Qt::Key_Backtab);
+  QCOMPARE(QApplication::focusWidget(), detailsScroll);
+  QTest::keyClick(detailsScroll, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), table);
   QTest::keyClick(table, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), remove);
@@ -379,8 +460,66 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QVERIFY(details->text().contains("Persisted warnings:"));
   QVERIFY(details->text().contains(
       "dividendAccounting=excluded; price-return only"));
+
+  // Keep a deterministic scroll range while the persisted details are
+  // refreshed, even though this compact Result has short metadata.
+  details->setMinimumHeight(1600);
+  QApplication::processEvents();
+  auto *detailsScrollBar = detailsScroll->verticalScrollBar();
+  QVERIFY(detailsScrollBar->maximum() > 240);
+  details->setText("Same-result refresh sentinel\n" + details->text());
+  QApplication::processEvents();
+  detailsScrollBar->setValue(240);
+  tab.refresh();
+  QVERIFY(bte::test::waitUntil([&] {
+    return !details->text().contains("Same-result refresh sentinel") &&
+           details->text().contains("Symbol: SYN");
+  }));
+  QCOMPARE(table->currentRow(), 0);
+  QCOMPARE(table->item(table->currentRow(), 0)->data(Qt::UserRole).toString(),
+           QString::fromStdString(run.value().resultId));
+  QVERIFY2(
+      bte::test::waitUntil([&] { return detailsScrollBar->value() == 240; }),
+      qPrintable(QString{"Scroll position %1/%2"}
+                     .arg(detailsScrollBar->value())
+                     .arg(detailsScrollBar->maximum())));
+
+  // A new Result selection starts at the top; returning to the saved Result
+  // restores its details without changing the Result ID used by actions.
+  const auto temporaryRow = table->rowCount();
+  table->insertRow(temporaryRow);
+  auto *temporaryItem =
+      std::make_unique<QTableWidgetItem>("Temporary row").release();
+  temporaryItem->setData(Qt::UserRole, QString{32, 'f'});
+  table->setItem(temporaryRow, 0, temporaryItem);
+  table->selectRow(temporaryRow);
+  QCOMPARE(detailsScrollBar->value(), 0);
+  table->removeRow(temporaryRow);
+  table->selectRow(0);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return details->text().contains("Symbol: SYN"); }));
+
+  location->setCurrentIndex(1);
+  QCOMPARE(listTitle->text(), QString{"Trash"});
+  QCOMPARE(table->rowCount(), 0);
+  QCOMPARE(table->currentRow(), -1);
+  QCOMPARE(details->text(), QString{"Select a result to view its details."});
+  QVERIFY(bte::test::waitUntil(
+      [&] { return status->text() == "No results in this location."; }));
+  QCOMPARE(table->rowCount(), 0);
+  location->setCurrentIndex(0);
+  QCOMPARE(listTitle->text(), QString{"Saved results"});
+  QCOMPARE(table->rowCount(), 0);
+  QCOMPARE(details->text(), QString{"Select a result to view its details."});
+  QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (1); }));
+  table->selectRow(0);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return details->text().contains("Symbol: SYN"); }));
+
   QSignalSpy replayRequested{&tab,
                              &bte::frontend::ResultsTab::openResultInReplay};
+  view->setFocus();
+  QCOMPARE(QApplication::focusWidget(), view);
   QTest::keyClick(view, Qt::Key_Tab);
   QCOMPARE(QApplication::focusWidget(), open);
   QTest::keyClick(open, Qt::Key_Space);
@@ -465,6 +604,8 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QVERIFY2(moved.size() == 1, status->text().toUtf8().constData());
   QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (0); }));
   QCOMPARE(table->rowCount(), 0);
+  QCOMPARE(table->currentRow(), -1);
+  QCOMPARE(details->text(), QString{"Select a result to view its details."});
   QCOMPARE(moved.first().first().toString(),
            QString::fromStdString(run.value().resultId));
 
@@ -473,6 +614,9 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QCOMPARE(table->rowCount(), 1);
   table->selectRow(0);
   QVERIFY(restore->isEnabled());
+  QVERIFY(details->text().startsWith("Name: Named SYN run\nResult ID: "));
+  QVERIFY(details->text().contains(
+      "This result is in Trash. Restore it to view details."));
   restore->click();
   QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (0); }));
   QCOMPARE(table->rowCount(), 0);
