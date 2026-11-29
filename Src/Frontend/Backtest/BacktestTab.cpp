@@ -95,10 +95,15 @@ void setActionEmphasis(QPushButton &button, const QString &emphasis) {
   button.update();
 }
 
-void setSummaryEmphasis(QLabel &label, const QString &emphasis,
+enum class SummaryEmphasis { primary, secondary };
+
+void setSummaryEmphasis(QLabel &label, const SummaryEmphasis emphasis,
                         const QString &accessibleDescription) {
-  if (label.property("summaryEmphasis").toString() != emphasis) {
-    label.setProperty("summaryEmphasis", emphasis);
+  const auto property = emphasis == SummaryEmphasis::primary
+                            ? QStringLiteral("primary")
+                            : QStringLiteral("secondary");
+  if (label.property("summaryEmphasis").toString() != property) {
+    label.setProperty("summaryEmphasis", property);
     label.style()->unpolish(&label);
     label.style()->polish(&label);
     label.update();
@@ -1918,17 +1923,17 @@ void BacktestTab::handleBacktestFinished(
   setLabelText(pnl, tr("PnL: %1").arg(formatMoney(snapshot.pnl)));
   setLabelText(bars, tr("Bars: %1").arg(snapshot.barsProcessed));
   summary->setVisible(true);
-  setSummaryEmphasis(*equity, QStringLiteral("primary"),
+  setSummaryEmphasis(*equity, SummaryEmphasis::primary,
                      tr("Primary result metric: final equity."));
-  setSummaryEmphasis(*pnl, QStringLiteral("primary"),
+  setSummaryEmphasis(*pnl, SummaryEmphasis::primary,
                      tr("Primary result metric: profit and loss."));
-  setSummaryEmphasis(*cash, QStringLiteral("secondary"),
+  setSummaryEmphasis(*cash, SummaryEmphasis::secondary,
                      tr("Secondary result metric: remaining cash."));
-  setSummaryEmphasis(*position, QStringLiteral("secondary"),
+  setSummaryEmphasis(*position, SummaryEmphasis::secondary,
                      tr("Secondary result metric: held shares."));
-  setSummaryEmphasis(*market, QStringLiteral("secondary"),
+  setSummaryEmphasis(*market, SummaryEmphasis::secondary,
                      tr("Secondary result metric: position market value."));
-  setSummaryEmphasis(*bars, QStringLiteral("secondary"),
+  setSummaryEmphasis(*bars, SummaryEmphasis::secondary,
                      tr("Secondary result metric: processed market bars."));
 
   if (snapshot.fills.empty()) {
