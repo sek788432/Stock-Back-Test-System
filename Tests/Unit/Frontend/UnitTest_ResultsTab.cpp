@@ -313,6 +313,20 @@ void ResultsTabTest::corruptResultCannotOpenReplayAndKeepsReadableReason() {
       details->text().startsWith("Name: " + QString::fromStdString(corruptId)));
   QVERIFY(details->text().contains(
       "This result is in Trash and cannot be restored —"));
+
+  const auto staleRow = table->rowCount();
+  table->insertRow(staleRow);
+  auto *staleItem =
+      std::make_unique<QTableWidgetItem>("Stale catalog row").release();
+  staleItem->setData(Qt::UserRole, QString{32, 'e'});
+  table->setItem(staleRow, 0, staleItem);
+  table->selectRow(staleRow);
+  QCOMPARE(details->text(), QString{"Result details are unavailable."});
+  QVERIFY(!restore->isEnabled());
+  table->removeRow(staleRow);
+  table->selectRow(0);
+  QVERIFY(details->text().contains(
+      "This result is in Trash and cannot be restored —"));
 }
 
 void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
@@ -411,6 +425,18 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   tab.resize(1440, 900);
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  details->setMinimumHeight(1600);
+  QApplication::processEvents();
+  auto *detailsScrollBar = detailsScroll->verticalScrollBar();
+  QVERIFY(detailsScrollBar->maximum() > 200);
+  detailsScrollBar->setValue(200);
+  const auto loadedDetails = details->text();
+  view->click();
+  QCOMPARE(details->text(), loadedDetails);
+  QVERIFY(
+      bte::test::waitUntil([&] { return detailsScrollBar->value() == 200; }));
+  details->setMinimumHeight(0);
+  QApplication::processEvents();
   table->setCurrentCell(0, 0);
   table->setFocus();
   const auto currentRow = table->currentRow();
@@ -465,7 +491,6 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   // refreshed, even though this compact Result has short metadata.
   details->setMinimumHeight(1600);
   QApplication::processEvents();
-  auto *detailsScrollBar = detailsScroll->verticalScrollBar();
   QVERIFY(detailsScrollBar->maximum() > 240);
   details->setText("Same-result refresh sentinel\n" + details->text());
   QApplication::processEvents();
