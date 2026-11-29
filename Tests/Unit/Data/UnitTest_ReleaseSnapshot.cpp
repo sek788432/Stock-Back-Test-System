@@ -720,6 +720,110 @@ TEST(SegmentRetentionTest,
   }
 }
 
+TEST(SegmentRetentionTest,
+     releaseReportsActiveSegmentDirectoryInspectionErrors) {
+  ScopedSnapshotFixture fixture{"release-active-directory-inspection-error"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  auto request = fixture.buildRequest();
+  request.rowsPerSegment = 3;
+  const auto built = bte::data::buildReleaseSnapshot(request);
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  ASSERT_EQ(built.value().segments.size(), 1);
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(fixture.store(),
+                                               built.value().snapshotId)
+                  .ok());
+
+  auto retention = bte::data::SegmentRetentionStore::open(fixture.store());
+  ASSERT_TRUE(retention.ok()) << retention.error().message;
+  const auto pinId = "snapshot-" + std::string(64, 'd');
+  ASSERT_TRUE(retention.value()->acquire(pinId, built.value().segments).ok());
+
+  const auto segments = fixture.store() / "Segments";
+  const auto originalPermissions =
+      std::filesystem::status(segments).permissions();
+  std::filesystem::permissions(segments, std::filesystem::perms::none);
+
+  const auto released = retention.value()->release(pinId);
+  std::filesystem::permissions(segments, originalPermissions);
+
+  ASSERT_FALSE(released.ok());
+  EXPECT_EQ(released.error().code, bte::core::ErrorCode::permissionDenied);
+  const auto retainedPins = retention.value()->references(pinId);
+  ASSERT_TRUE(retainedPins.ok()) << retainedPins.error().message;
+  EXPECT_EQ(retainedPins.value(), built.value().segments);
+}
+
+TEST(SegmentRetentionTest,
+     releaseReportsTrashDirectoryInspectionErrorsAndRetainsReferences) {
+  ScopedSnapshotFixture fixture{"release-trash-directory-inspection-error"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  auto request = fixture.buildRequest();
+  request.rowsPerSegment = 3;
+  const auto built = bte::data::buildReleaseSnapshot(request);
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  ASSERT_EQ(built.value().segments.size(), 1);
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(fixture.store(),
+                                               built.value().snapshotId)
+                  .ok());
+
+  auto retention = bte::data::SegmentRetentionStore::open(fixture.store());
+  ASSERT_TRUE(retention.ok()) << retention.error().message;
+  const auto pinId = "snapshot-" + std::string(64, 'c');
+  ASSERT_TRUE(retention.value()->acquire(pinId, built.value().segments).ok());
+  for (const auto &segmentId : built.value().segments) {
+    ASSERT_TRUE(std::filesystem::remove(fixture.store() / "Segments" /
+                                        (segmentId + ".btedata")));
+  }
+
+  const auto trashSegments = fixture.store() / "Trash" / "Segments";
+  const auto originalPermissions =
+      std::filesystem::status(trashSegments).permissions();
+  std::filesystem::permissions(trashSegments, std::filesystem::perms::none);
+
+  const auto released = retention.value()->release(pinId);
+  std::filesystem::permissions(trashSegments, originalPermissions);
+
+  ASSERT_FALSE(released.ok());
+  EXPECT_EQ(released.error().code, bte::core::ErrorCode::permissionDenied);
+  const auto retainedPins = retention.value()->references(pinId);
+  ASSERT_TRUE(retainedPins.ok()) << retainedPins.error().message;
+  EXPECT_EQ(retainedPins.value(), built.value().segments);
+}
+
+TEST(SegmentRetentionTest,
+     releaseRejectsSegmentsMissingFromBothActiveAndTrashDirectories) {
+  ScopedSnapshotFixture fixture{
+      "release-segment-missing-from-both-directories"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  auto request = fixture.buildRequest();
+  request.rowsPerSegment = 3;
+  const auto built = bte::data::buildReleaseSnapshot(request);
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  ASSERT_EQ(built.value().segments.size(), 1);
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(fixture.store(),
+                                               built.value().snapshotId)
+                  .ok());
+
+  auto retention = bte::data::SegmentRetentionStore::open(fixture.store());
+  ASSERT_TRUE(retention.ok()) << retention.error().message;
+  const auto pinId = "snapshot-" + std::string(64, 'b');
+  ASSERT_TRUE(retention.value()->acquire(pinId, built.value().segments).ok());
+  for (const auto &segmentId : built.value().segments) {
+    ASSERT_TRUE(std::filesystem::remove(fixture.store() / "Segments" /
+                                        (segmentId + ".btedata")));
+  }
+  const auto trashSegments = fixture.store() / "Trash" / "Segments";
+  std::filesystem::create_directories(trashSegments);
+
+  const auto released = retention.value()->release(pinId);
+
+  ASSERT_FALSE(released.ok());
+  EXPECT_EQ(released.error().code, bte::core::ErrorCode::permissionDenied);
+  const auto retainedPins = retention.value()->references(pinId);
+  ASSERT_TRUE(retainedPins.ok()) << retainedPins.error().message;
+  EXPECT_EQ(retainedPins.value(), built.value().segments);
+}
+
 TEST(ReleaseSnapshotTest,
      nextPublicationTrashesUnpinnedSegmentsLeftByAnInterruptedSnapshotBuild) {
   ScopedSnapshotFixture fixture{"interrupted-unpinned-segment-recovery"};
