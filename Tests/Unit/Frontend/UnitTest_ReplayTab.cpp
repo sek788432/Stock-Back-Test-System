@@ -805,6 +805,9 @@ void ReplayTabTest::expandedSetupFitsAndCanBeReachedAtSupportedWindowSizes() {
 
   const std::array<QSize, 3> windowSizes{QSize{1024, 768}, QSize{1200, 800},
                                          QSize{1440, 900}};
+  const std::array<QWidget *, 8> keyboardOrder{
+      controls[1], controls[2], controls[3], controls[4],
+      controls[5], controls[6], controls[7], controls[8]};
   for (const auto &windowSize : windowSizes) {
     tab.resize(windowSize);
     QCoreApplication::processEvents();
@@ -823,28 +826,27 @@ void ReplayTabTest::expandedSetupFitsAndCanBeReachedAtSupportedWindowSizes() {
       QVERIFY(scrollArea->viewport()->rect().intersects(
           QRect{topLeft, control->size()}));
     }
-  }
 
-  const std::array<QWidget *, 8> keyboardOrder{
-      controls[1], controls[2], controls[3], controls[4],
-      controls[5], controls[6], controls[7], controls[8]};
-  controls[0]->setFocus();
-  QCOMPARE(QApplication::focusWidget(), controls[0]);
-  QTest::keyClick(controls[0], Qt::Key_Tab);
-  QCOMPARE(QApplication::focusWidget(), keyboardOrder.front());
-  for (std::size_t index = 1; index < keyboardOrder.size(); ++index) {
-    for (auto attempt = 0;
-         attempt < 4 && QApplication::focusWidget() != keyboardOrder[index];
-         ++attempt) {
-      auto *focusedWidget = QApplication::focusWidget();
-      QVERIFY(focusedWidget != nullptr);
-      QTest::keyClick(focusedWidget, Qt::Key_Tab);
+    scrollArea->verticalScrollBar()->setValue(0);
+    controls[0]->setFocus();
+    QCOMPARE(QApplication::focusWidget(), controls[0]);
+    QTest::keyClick(controls[0], Qt::Key_Tab);
+    QCOMPARE(QApplication::focusWidget(), keyboardOrder.front());
+    for (std::size_t index = 1; index < keyboardOrder.size(); ++index) {
+      for (auto attempt = 0;
+           attempt < 4 && QApplication::focusWidget() != keyboardOrder[index];
+           ++attempt) {
+        auto *focusedWidget = QApplication::focusWidget();
+        QVERIFY(focusedWidget != nullptr);
+        QTest::keyClick(focusedWidget, Qt::Key_Tab);
+      }
+      QCOMPARE(QApplication::focusWidget(), keyboardOrder[index]);
+      QCoreApplication::processEvents();
+      const auto topLeft =
+          keyboardOrder[index]->mapTo(scrollArea->viewport(), QPoint{0, 0});
+      QVERIFY(scrollArea->viewport()->rect().intersects(
+          QRect{topLeft, keyboardOrder[index]->size()}));
     }
-    QCOMPARE(QApplication::focusWidget(), keyboardOrder[index]);
-    const auto topLeft =
-        keyboardOrder[index]->mapTo(scrollArea->viewport(), QPoint{0, 0});
-    QVERIFY(scrollArea->viewport()->rect().intersects(
-        QRect{topLeft, keyboardOrder[index]->size()}));
   }
 }
 

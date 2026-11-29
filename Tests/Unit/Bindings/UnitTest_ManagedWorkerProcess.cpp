@@ -83,6 +83,12 @@ public:
     return true;
   }
 
+  [[nodiscard]] bool allRemainOpen() const noexcept {
+    return std::ranges::all_of(descriptors_, [](const int descriptor) {
+      return ::fcntl(descriptor, F_GETFD) != -1;
+    });
+  }
+
 private:
   std::vector<int> descriptors_;
 };
@@ -524,6 +530,9 @@ TEST(ManagedWorkerProcessTest,
        "Read-only strategy memory has an unexpected size"},
   };
 
+  ScopedReservedDescriptors callerOwned;
+  ASSERT_TRUE(callerOwned.reserve(1));
+
   for (const auto &failure : failures) {
     const auto descriptorsBefore = openDescriptorSnapshot();
     ManagedWorkerSystemCallFailure inject{failure.systemCall, 0, EIO};
@@ -534,6 +543,8 @@ TEST(ManagedWorkerProcessTest,
     EXPECT_NE(memory.error().message.find(failure.message), std::string::npos);
     EXPECT_TRUE(noNewOpenDescriptors(descriptorsBefore))
         << "Shared-memory failure left a descriptor open.";
+    EXPECT_TRUE(callerOwned.allRemainOpen())
+        << "Shared-memory failure closed a caller-owned descriptor.";
   }
 #else
   GTEST_SKIP() << "POSIX shared memory is unavailable on this platform.";
@@ -557,6 +568,9 @@ TEST(ManagedWorkerProcessTest,
        "Could not prepare worker protocol descriptors."},
   };
 
+  ScopedReservedDescriptors callerOwned;
+  ASSERT_TRUE(callerOwned.reserve(1));
+
   const auto startCountBefore =
       bte::bindings::python::testing::managedWorkerProcessStartCount();
   for (const auto &failure : failures) {
@@ -572,6 +586,8 @@ TEST(ManagedWorkerProcessTest,
     EXPECT_EQ(started.error().message, std::string{failure.message});
     EXPECT_TRUE(noNewOpenDescriptors(descriptorsBefore))
         << "Worker startup failure left a descriptor open.";
+    EXPECT_TRUE(callerOwned.allRemainOpen())
+        << "Worker startup failure closed a caller-owned descriptor.";
     EXPECT_EQ(bte::bindings::python::testing::managedWorkerProcessStartCount(),
               startCountBefore);
   }
