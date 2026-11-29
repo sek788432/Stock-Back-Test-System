@@ -38,6 +38,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QString>
+#include <QStyle>
 #include <QTableWidget>
 #include <QToolButton>
 #include <QVariant>
@@ -82,6 +83,41 @@ QLabel *makeLabel(const QString &text, const QString &objectName,
 void setLabelText(QLabel *label, const QString &text) {
   label->setText(text);
   label->setAccessibleName(text);
+}
+
+void setActionEmphasis(QPushButton &button, const QString &emphasis) {
+  if (button.property("actionEmphasis").toString() == emphasis) {
+    return;
+  }
+  button.setProperty("actionEmphasis", emphasis);
+  button.style()->unpolish(&button);
+  button.style()->polish(&button);
+  button.update();
+}
+
+void setSummaryEmphasis(QLabel &label, const QString &emphasis,
+                        const QString &accessibleDescription) {
+  if (label.property("summaryEmphasis").toString() != emphasis) {
+    label.setProperty("summaryEmphasis", emphasis);
+    label.style()->unpolish(&label);
+    label.style()->polish(&label);
+    label.update();
+  }
+  label.setAccessibleDescription(accessibleDescription);
+}
+
+void showDiagnostics(QGroupBox &disclosure, QPlainTextEdit &editor,
+                     const QString &text) {
+  editor.setPlainText(text);
+  editor.setVisible(false);
+  const auto available = !text.trimmed().isEmpty();
+  disclosure.setTitle(available ? QObject::tr("Diagnostics available")
+                                : QObject::tr("Diagnostics"));
+  disclosure.setAccessibleName(
+      available ? QObject::tr("Backtest diagnostics available")
+                : QObject::tr("Backtest diagnostics"));
+  disclosure.setChecked(false);
+  disclosure.setVisible(available);
 }
 
 void addYearSelector(QDateEdit *dateEdit, const QString &objectName) {
@@ -796,17 +832,34 @@ struct DraftActionWidgets final {
   bool *openAfterPublish = nullptr;
 };
 
+bool draftActionsAreIdle(const DraftActionWidgets &controls) {
+  return !controls.runWatcher->isRunning() &&
+         !controls.verificationWatcher->isRunning() &&
+         !controls.publishWatcher->isRunning() &&
+         !controls.discardWatcher->isRunning();
+}
+
+void setDraftActionEmphasis(const DraftActionWidgets &controls,
+                            const bool hasResult) {
+  setActionEmphasis(*controls.run, hasResult ? QStringLiteral("secondary")
+                                             : QStringLiteral("primary"));
+  setActionEmphasis(*controls.saveResult, QStringLiteral("secondary"));
+  setActionEmphasis(*controls.saveAndReplay, hasResult
+                                                 ? QStringLiteral("primary")
+                                                 : QStringLiteral("secondary"));
+}
+
 void updateDraftActionAvailability(const DraftActionWidgets &controls) {
-  const auto idle = !controls.runWatcher->isRunning() &&
-                    !controls.verificationWatcher->isRunning() &&
-                    !controls.publishWatcher->isRunning() &&
-                    !controls.discardWatcher->isRunning();
+  const auto idle = draftActionsAreIdle(controls);
   const auto hasResult =
       !controls.saveResult->property("resultId").toString().isEmpty();
   controls.saveResult->setEnabled(hasResult && idle);
   controls.saveAndReplay->setEnabled(hasResult && idle);
   controls.discardDraft->setEnabled(controls.drafts->currentIndex() >= 0 &&
                                     idle);
+  if (idle) {
+    setDraftActionEmphasis(controls, hasResult);
+  }
 }
 
 QString verificationStatusText(const results::VerificationEvidence &evidence) {
@@ -903,6 +956,11 @@ connectDraftListing(const DraftActionWidgets &controls,
               controls.status,
               QObject::tr("Cannot load unsaved runs — %1")
                   .arg(QString::fromStdString(listed.error().message)));
+          if (draftActionsAreIdle(controls)) {
+            const auto hasResult =
+                !controls.saveResult->property("resultId").toString().isEmpty();
+            setDraftActionEmphasis(controls, hasResult);
+          }
           return;
         }
         controls.recoveryNotices->present(listed.value().notices);
@@ -996,6 +1054,9 @@ void connectDraftDiscard(const DraftActionWidgets &controls,
         }
         controls.discardDraft->setProperty("resultId", QString{});
         setLabelText(controls.status, QObject::tr("Draft discarded"));
+        const auto hasResult =
+            !controls.saveResult->property("resultId").toString().isEmpty();
+        setDraftActionEmphasis(controls, hasResult);
         refresh();
       });
   QObject::connect(
@@ -1195,8 +1256,15 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
     QGroupBox { border: 1px solid #28435e; border-radius: 6px; margin-top: 10px; padding-top: 12px; }
     QGroupBox::title { color: #8ed6df; left: 12px; padding: 0 5px; }
     QComboBox, QDateEdit, QDoubleSpinBox, QSpinBox, QLineEdit, QTableWidget { background: #0d1d2c; border: 1px solid #34536e; color: #e8f1f8; padding: 5px; }
-    QPushButton { background: #1e91a0; border: 0; border-radius: 4px; color: white; font-weight: 600; padding: 8px 18px; }
-    QPushButton:hover { background: #27aaba; }
+    QPushButton { background: #19344a; border: 1px solid #34536e; border-radius: 4px; color: #dce9f5; font-weight: 500; padding: 7px 14px; }
+    QPushButton:hover { background: #22455d; }
+    QPushButton[actionEmphasis="primary"] { background: #087e8b; border: 1px solid #39b8c2; color: white; font-weight: 700; }
+    QPushButton[actionEmphasis="primary"]:hover { background: #0a919f; }
+    QPushButton:disabled { background: #17232f; border: 1px solid #263746; color: #708191; }
+    QPushButton:disabled:hover { background: #17232f; }
+    QLabel[summaryEmphasis="primary"] { color: #f0f7fc; font-size: 16px; font-weight: 700; }
+    QLabel[summaryEmphasis="secondary"] { color: #9eb2c5; font-size: 12px; }
+    #backtestTradeLogEmptyStateLabel { background: #0d1d2c; border: 1px solid #28435e; border-radius: 6px; color: #9eb2c5; padding: 10px; }
   )");
 
   auto *root = std::make_unique<QVBoxLayout>(this).release();
@@ -1264,16 +1332,19 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
                   .release();
   run->setObjectName("backtestRunButton");
   run->setAccessibleName("Run backtest");
+  run->setProperty("actionEmphasis", "primary");
   run->setShortcut(QKeySequence{tr("Alt+R")});
   auto *verify =
       std::make_unique<QPushButton>(tr("Verify Reproducibility"), configuration)
           .release();
   verify->setObjectName("backtestVerifyReproducibilityButton");
   verify->setAccessibleName(tr("Verify Python Strategy reproducibility"));
+  verify->setProperty("actionEmphasis", "secondary");
   auto *cancel =
       std::make_unique<QPushButton>(tr("Cancel"), configuration).release();
   cancel->setObjectName("backtestCancelOperationButton");
   cancel->setAccessibleName(tr("Cancel Backtest or verification"));
+  cancel->setProperty("actionEmphasis", "secondary");
   cancel->setEnabled(false);
   verify->setVisible(false);
 
@@ -1462,12 +1533,28 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
 
   auto *status = makeLabel(tr("Ready to run"), "backtestStatusLabel", this);
   root->addWidget(status);
-  auto *strategyDiagnostics = std::make_unique<QPlainTextEdit>(this).release();
+  auto *diagnosticsBox =
+      std::make_unique<QGroupBox>(tr("Diagnostics"), this).release();
+  diagnosticsBox->setObjectName("backtestDiagnosticsBox");
+  diagnosticsBox->setAccessibleName(tr("Backtest diagnostics"));
+  diagnosticsBox->setCheckable(true);
+  diagnosticsBox->setChecked(false);
+  auto *diagnosticsLayout =
+      std::make_unique<QVBoxLayout>(diagnosticsBox).release();
+  auto *strategyDiagnostics =
+      std::make_unique<QPlainTextEdit>(diagnosticsBox).release();
   strategyDiagnostics->setObjectName("backtestStrategyDiagnostics");
   strategyDiagnostics->setAccessibleName(tr("Backtest run diagnostics"));
   strategyDiagnostics->setReadOnly(true);
   strategyDiagnostics->setMaximumHeight(110);
-  root->addWidget(strategyDiagnostics);
+  strategyDiagnostics->setVisible(false);
+  QObject::connect(diagnosticsBox, &QGroupBox::toggled, strategyDiagnostics,
+                   [strategyDiagnostics](const bool expanded) {
+                     strategyDiagnostics->setVisible(expanded);
+                   });
+  diagnosticsLayout->addWidget(strategyDiagnostics);
+  diagnosticsBox->setVisible(false);
+  root->addWidget(diagnosticsBox);
 
   auto *saveActions = std::make_unique<QWidget>(this).release();
   saveActions->setObjectName("backtestSaveActions");
@@ -1484,12 +1571,14 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
       std::make_unique<QPushButton>(tr("Save Result"), saveActions).release();
   saveResult->setObjectName("backtestSaveResultButton");
   saveResult->setAccessibleName("Save Backtest result");
+  saveResult->setProperty("actionEmphasis", "secondary");
   saveResult->setEnabled(false);
   auto *saveAndReplay =
       std::make_unique<QPushButton>(tr("Save && Replay"), saveActions)
           .release();
   saveAndReplay->setObjectName("backtestSaveAndReplayButton");
   saveAndReplay->setAccessibleName("Save Backtest result and open Replay");
+  saveAndReplay->setProperty("actionEmphasis", "secondary");
   saveAndReplay->setEnabled(false);
   saveLayout->addWidget(resultName);
   saveLayout->addWidget(saveResult);
@@ -1526,6 +1615,7 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
       std::make_unique<QGroupBox>(tr("Result summary"), this).release();
   summary->setObjectName("backtestSummaryBox");
   summary->setAccessibleName("Backtest result summary");
+  summary->setVisible(false);
   auto *summaryLayout = std::make_unique<QGridLayout>(summary).release();
   auto *cash = makeLabel(tr("Cash: --"), "backtestCashLabel", summary);
   auto *position =
@@ -1535,13 +1625,22 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   auto *equity = makeLabel(tr("Equity: --"), "backtestEquityLabel", summary);
   auto *pnl = makeLabel(tr("PnL: --"), "backtestPnlLabel", summary);
   auto *bars = makeLabel(tr("Bars: --"), "backtestBarsLabel", summary);
-  summaryLayout->addWidget(cash, 0, 0);
-  summaryLayout->addWidget(position, 0, 1);
-  summaryLayout->addWidget(market, 0, 2);
-  summaryLayout->addWidget(equity, 1, 0);
-  summaryLayout->addWidget(pnl, 1, 1);
-  summaryLayout->addWidget(bars, 1, 2);
+  summaryLayout->addWidget(equity, 0, 0);
+  summaryLayout->addWidget(pnl, 0, 1);
+  summaryLayout->addWidget(cash, 1, 0);
+  summaryLayout->addWidget(position, 1, 1);
+  summaryLayout->addWidget(market, 1, 2);
+  summaryLayout->addWidget(bars, 2, 0);
   root->addWidget(summary);
+
+  auto *emptyState = makeLabel(tr("Run a Backtest to see fill activity."),
+                               "backtestTradeLogEmptyStateLabel", this);
+  emptyState->setAccessibleName(tr("Backtest fill log empty state"));
+  emptyState->setAlignment(Qt::AlignCenter);
+  emptyState->setWordWrap(true);
+  emptyState->setMinimumHeight(48);
+  emptyState->setMaximumHeight(64);
+  root->addWidget(emptyState);
 
   auto *tradeLog = std::make_unique<QTableWidget>(0, 5, this).release();
   tradeLog->setObjectName("backtestTradeLogTable");
@@ -1552,6 +1651,7 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   tradeLog->verticalHeader()->hide();
   tradeLog->setEditTriggers(QAbstractItemView::NoEditTriggers);
   tradeLog->setSelectionMode(QAbstractItemView::NoSelection);
+  tradeLog->setVisible(false);
   root->addWidget(tradeLog, 1);
 
   auto *watcher = &runState_->watcher;
@@ -1728,6 +1828,8 @@ void BacktestTab::handleBacktestFinished(
   auto *pnl = findChild<QLabel *>("backtestPnlLabel");
   auto *bars = findChild<QLabel *>("backtestBarsLabel");
   auto *tradeLog = findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *summary = findChild<QGroupBox *>("backtestSummaryBox");
+  auto *emptyState = findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
   auto *drafts = findChild<QComboBox *>("backtestUnsavedRunsCombo");
   auto *saveResult = findChild<QPushButton *>("backtestSaveResultButton");
   auto *saveAndReplay = findChild<QPushButton *>("backtestSaveAndReplayButton");
@@ -1737,18 +1839,27 @@ void BacktestTab::handleBacktestFinished(
       findChild<QPushButton *>("backtestVerifyReproducibilityButton");
   auto *strategyDiagnostics =
       findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
+  auto *diagnosticsBox = findChild<QGroupBox *>("backtestDiagnosticsBox");
   auto *strategyCombo = findChild<QComboBox *>("backtestStrategyCombo");
 
   run->setEnabled(true);
   strategyCombo->setEnabled(true);
   cancel->setEnabled(false);
+  setActionEmphasis(*run, QStringLiteral("primary"));
+  setActionEmphasis(*cancel, QStringLiteral("secondary"));
   verify->setEnabled(strategyCombo->currentIndex() == 2 &&
                      static_cast<bool>(runState_->verificationRunner));
   const auto result = runState_->watcher.result();
   if (!result.ok()) {
-    setLabelText(status,
-                 tr("Cannot run — %1")
-                     .arg(QString::fromStdString(result.error().message)));
+    const auto message = QString::fromStdString(result.error().message);
+    setLabelText(status, tr("Cannot run — %1").arg(message));
+    showDiagnostics(*diagnosticsBox, *strategyDiagnostics, message);
+    summary->setVisible(false);
+    tradeLog->setVisible(false);
+    setLabelText(
+        emptyState,
+        tr("No fills were recorded because this Backtest did not complete."));
+    emptyState->setVisible(true);
     beginDraftRefresh();
     return;
   }
@@ -1778,7 +1889,7 @@ void BacktestTab::handleBacktestFinished(
         tr("Reproducibility status unavailable: %1")
             .arg(QString::fromStdString(snapshot.reproducibilityDiagnostic)));
   }
-  strategyDiagnostics->setPlainText(diagnostics);
+  showDiagnostics(*diagnosticsBox, *strategyDiagnostics, diagnostics);
   const auto resultId = QString::fromStdString(snapshot.resultId);
   if (!resultId.isEmpty()) {
     saveResult->setProperty("resultId", resultId);
@@ -1791,6 +1902,8 @@ void BacktestTab::handleBacktestFinished(
     saveResult->setEnabled(true);
     saveAndReplay->setEnabled(true);
     discardDraft->setEnabled(true);
+    setActionEmphasis(*run, QStringLiteral("secondary"));
+    setActionEmphasis(*saveAndReplay, QStringLiteral("primary"));
   }
   setLabelText(status,
                snapshot.status == results::RunStatus::completed
@@ -1804,6 +1917,28 @@ void BacktestTab::handleBacktestFinished(
   setLabelText(equity, tr("Equity: %1").arg(formatMoney(snapshot.equity)));
   setLabelText(pnl, tr("PnL: %1").arg(formatMoney(snapshot.pnl)));
   setLabelText(bars, tr("Bars: %1").arg(snapshot.barsProcessed));
+  summary->setVisible(true);
+  setSummaryEmphasis(*equity, QStringLiteral("primary"),
+                     tr("Primary result metric: final equity."));
+  setSummaryEmphasis(*pnl, QStringLiteral("primary"),
+                     tr("Primary result metric: profit and loss."));
+  setSummaryEmphasis(*cash, QStringLiteral("secondary"),
+                     tr("Secondary result metric: remaining cash."));
+  setSummaryEmphasis(*position, QStringLiteral("secondary"),
+                     tr("Secondary result metric: held shares."));
+  setSummaryEmphasis(*market, QStringLiteral("secondary"),
+                     tr("Secondary result metric: position market value."));
+  setSummaryEmphasis(*bars, QStringLiteral("secondary"),
+                     tr("Secondary result metric: processed market bars."));
+
+  if (snapshot.fills.empty()) {
+    tradeLog->setVisible(false);
+    setLabelText(emptyState, tr("No fills were generated by this Backtest."));
+    emptyState->setVisible(true);
+  } else {
+    emptyState->setVisible(false);
+    tradeLog->setVisible(true);
+  }
 
   for (const auto &fill : snapshot.fills) {
     const auto milliseconds =
@@ -1913,9 +2048,20 @@ void BacktestTab::addSelectableConditions(
 }
 
 void BacktestTab::resetBacktestView() {
-  findChild<QTableWidget *>("backtestTradeLogTable")->setRowCount(0);
+  auto *tradeLog = findChild<QTableWidget *>("backtestTradeLogTable");
+  tradeLog->setRowCount(0);
+  tradeLog->setVisible(false);
+  auto *summary = findChild<QGroupBox *>("backtestSummaryBox");
+  summary->setVisible(false);
+  auto *emptyState = findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
+  setLabelText(
+      emptyState,
+      tr("Running… fill activity will appear when the run completes."));
+  emptyState->setVisible(true);
   setLabelText(findChild<QLabel *>("backtestStatusLabel"), tr("Running…"));
-  findChild<QPlainTextEdit *>("backtestStrategyDiagnostics")->clear();
+  showDiagnostics(*findChild<QGroupBox *>("backtestDiagnosticsBox"),
+                  *findChild<QPlainTextEdit *>("backtestStrategyDiagnostics"),
+                  QString{});
   setLabelText(findChild<QLabel *>("backtestCashLabel"), tr("Cash: --"));
   setLabelText(findChild<QLabel *>("backtestPositionLabel"),
                tr("Position: --"));
@@ -1936,9 +2082,13 @@ void BacktestTab::resetBacktestView() {
   verify->setEnabled(false);
   strategyCombo->setEnabled(false);
   cancel->setEnabled(true);
+  setActionEmphasis(*run, QStringLiteral("secondary"));
+  setActionEmphasis(*cancel, QStringLiteral("primary"));
   saveResult->setEnabled(false);
   saveResult->setProperty("resultId", QString{});
+  setActionEmphasis(*saveResult, QStringLiteral("secondary"));
   saveAndReplay->setEnabled(false);
+  setActionEmphasis(*saveAndReplay, QStringLiteral("secondary"));
   discardDraft->setEnabled(false);
 }
 
@@ -2012,12 +2162,26 @@ void BacktestTab::handleVerificationRequested() {
   }
   auto configuration = backtestConfigurationFromWidgets();
   configuration.pythonStrategy = pythonStrategy;
-  findChild<QPlainTextEdit *>("backtestStrategyDiagnostics")->clear();
-  findChild<QPushButton *>("backtestRunButton")->setEnabled(false);
-  findChild<QPushButton *>("backtestVerifyReproducibilityButton")
-      ->setEnabled(false);
+  showDiagnostics(*findChild<QGroupBox *>("backtestDiagnosticsBox"),
+                  *findChild<QPlainTextEdit *>("backtestStrategyDiagnostics"),
+                  QString{});
+  auto *run = findChild<QPushButton *>("backtestRunButton");
+  auto *verify =
+      findChild<QPushButton *>("backtestVerifyReproducibilityButton");
+  auto *cancel = findChild<QPushButton *>("backtestCancelOperationButton");
+  auto *saveResult = findChild<QPushButton *>("backtestSaveResultButton");
+  auto *saveAndReplay = findChild<QPushButton *>("backtestSaveAndReplayButton");
+  auto *discardDraft = findChild<QPushButton *>("backtestDiscardDraftButton");
+  run->setEnabled(false);
+  verify->setEnabled(false);
   strategyCombo->setEnabled(false);
-  findChild<QPushButton *>("backtestCancelOperationButton")->setEnabled(true);
+  cancel->setEnabled(true);
+  saveResult->setEnabled(false);
+  saveAndReplay->setEnabled(false);
+  discardDraft->setEnabled(false);
+  setActionEmphasis(*run, QStringLiteral("secondary"));
+  setActionEmphasis(*cancel, QStringLiteral("primary"));
+  setActionEmphasis(*saveAndReplay, QStringLiteral("secondary"));
   setLabelText(findChild<QLabel *>("backtestStatusLabel"),
                tr("Starting reproducibility verification…"));
 
@@ -2066,17 +2230,21 @@ void BacktestTab::handleVerificationFinished(
   auto *status = findChild<QLabel *>("backtestStatusLabel");
   auto *strategyDiagnostics =
       findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
+  auto *diagnosticsBox = findChild<QGroupBox *>("backtestDiagnosticsBox");
   auto *strategyCombo = findChild<QComboBox *>("backtestStrategyCombo");
   run->setEnabled(true);
   strategyCombo->setEnabled(true);
   cancel->setEnabled(false);
+  setActionEmphasis(*run, QStringLiteral("primary"));
+  setActionEmphasis(*cancel, QStringLiteral("secondary"));
   verify->setEnabled(strategyCombo->currentIndex() == 2 &&
                      static_cast<bool>(runState_->verificationRunner));
   const auto result = runState_->verificationWatcher.result();
   if (!result.ok()) {
+    const auto message = QString::fromStdString(result.error().message);
     setLabelText(status,
-                 tr("Verification could not complete — %1")
-                     .arg(QString::fromStdString(result.error().message)));
+                 tr("Verification could not complete — %1").arg(message));
+    showDiagnostics(*diagnosticsBox, *strategyDiagnostics, message);
     beginDraftRefresh();
     return;
   }
@@ -2100,7 +2268,7 @@ void BacktestTab::handleVerificationFinished(
           tr(" (%1)").arg(runStatusText(*attempt.terminalStatus)));
     }
   }
-  strategyDiagnostics->setPlainText(diagnostics);
+  showDiagnostics(*diagnosticsBox, *strategyDiagnostics, diagnostics);
   beginDraftRefresh();
 }
 
@@ -2110,7 +2278,9 @@ void BacktestTab::handleCancelRequested() {
     return;
   }
   runState_->cancellation.requestCancellation();
-  findChild<QPushButton *>("backtestCancelOperationButton")->setEnabled(false);
+  auto *cancel = findChild<QPushButton *>("backtestCancelOperationButton");
+  cancel->setEnabled(false);
+  setActionEmphasis(*cancel, QStringLiteral("secondary"));
   setLabelText(findChild<QLabel *>("backtestStatusLabel"),
                tr("Cancellation requested…"));
 }
