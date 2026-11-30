@@ -2,13 +2,13 @@
 
 #include "Bte/Core/CanonicalJson.h"
 #include "Bte/Core/Digest.h"
+#include "PythonSourceEditor.h"
 
 #include <QChar>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
 #include <QFileDialog>
-#include <QFont>
 #include <QFormLayout>
 #include <QFuture> // IWYU pragma: keep
 #include <QFutureWatcher>
@@ -483,14 +483,10 @@ void StrategyTab::buildUi() {
   actionLayout->addWidget(state_->useInBacktest);
   root->addWidget(actions);
 
-  state_->editor = std::make_unique<QPlainTextEdit>(this).release();
+  state_->editor =
+      std::make_unique<internal::PythonSourceEditor>(this).release();
   state_->editor->setObjectName("pythonStrategySourceEditor");
   state_->editor->setAccessibleName(tr("Python Strategy source editor"));
-  state_->editor->setLineWrapMode(QPlainTextEdit::NoWrap);
-  auto editorFont = state_->editor->font();
-  editorFont.setFamily("Menlo");
-  editorFont.setStyleHint(QFont::Monospace);
-  state_->editor->setFont(editorFont);
   state_->editor->setMinimumHeight(360);
   root->addWidget(state_->editor, 1);
 
@@ -719,6 +715,7 @@ void StrategyTab::useDraftInBacktest() {
 }
 
 StrategyTab::~StrategyTab() {
+  QObject::disconnect(state_->editor, nullptr, this, nullptr);
   try {
     if (fingerprint(currentDraft(*state_)) != state_->savedFingerprint) {
       static_cast<void>(autosaveDraft());
