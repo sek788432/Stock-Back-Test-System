@@ -1,8 +1,8 @@
 #include "PythonSourceEditor.h"
 
-#include <QBrush>
 #include <QColor>
 #include <QFont>
+#include <QObject>
 #include <QPainter>
 #include <QRegularExpression>
 #include <QString>
@@ -19,6 +19,7 @@
 #include <QtGui/qtextformat.h>
 #include <QtGui/qtextobject.h>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 #include <vector>

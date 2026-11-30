@@ -37,6 +37,7 @@
 #include <cstdint>
 #include <exception>
 #include <map>
+#include <qevent.h>
 
 #include <cstddef>
 #include <filesystem>
