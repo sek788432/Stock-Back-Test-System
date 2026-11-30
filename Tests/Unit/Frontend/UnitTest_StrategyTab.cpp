@@ -9,6 +9,7 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QByteArray>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileDialog>
@@ -24,6 +25,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 
 #include <array>
 #include <atomic>
@@ -143,6 +145,9 @@ private slots:
   void exportsNormalizedUtf8SourceAtomically();
   void reportsWhenThePythonExportDestinationCannotBeWritten();
   void rejectsUnpairedSurrogatesBeforeValidationOrExport();
+  void strategyWorkspaceReflowsAtResponsiveThreshold();
+  void diagnosticsDisclosureIsHiddenWhenEmptyAndKeyboardOperableWhenPresent();
+  void strategyActionsRemainReachableAtSupportedSizes();
   void builtInSampleHandlesIncompleteHistoryAndEmitsValidOrder();
   void preservesUnrecoverableDraftsWhenTheTabCloses();
 };
@@ -1233,6 +1238,132 @@ void StrategyTabTest::rejectsUnpairedSurrogatesBeforeValidationOrExport() {
   QVERIFY(!tab.exportSourceFile(exportPath));
   QVERIFY(status->text().contains("Source must be valid UTF-8"));
   QVERIFY(!std::filesystem::exists(exportPath));
+}
+
+void StrategyTabTest::strategyWorkspaceReflowsAtResponsiveThreshold() {
+  bte::frontend::StrategyTab tab;
+  auto *parameters = tab.findChild<QWidget *>("pythonStrategyParameters");
+  auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(parameters != nullptr);
+  QVERIFY(editor != nullptr);
+  tab.show();
+
+  tab.resize(959, 768);
+  QApplication::processEvents();
+  const auto narrowParameters = parameters->mapTo(&tab, QPoint{0, 0});
+  const auto narrowEditor = editor->mapTo(&tab, QPoint{0, 0});
+  QVERIFY(narrowParameters.y() < narrowEditor.y());
+
+  tab.resize(960, 768);
+  QApplication::processEvents();
+  const auto wideParameters = parameters->mapTo(&tab, QPoint{0, 0});
+  const auto wideEditor = editor->mapTo(&tab, QPoint{0, 0});
+  QVERIFY(wideParameters.x() < wideEditor.x());
+  QVERIFY(parameters->geometry().right() < editor->geometry().left());
+}
+
+void StrategyTabTest::
+    diagnosticsDisclosureIsHiddenWhenEmptyAndKeyboardOperableWhenPresent() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  bte::frontend::StrategyTab tab{
+      std::filesystem::path{directory.path().toStdString()},
+      [](const bte::bindings::PythonStrategyConfiguration &,
+         const bte::core::CancellationToken &) {
+        return bte::core::Result<void>{
+            bte::core::makeError(bte::core::ErrorCode::invalidArgument,
+                                 "Validation detail remains selectable.")};
+      },
+      [](const std::string &) { return true; }};
+  auto *disclosure =
+      tab.findChild<QToolButton *>("pythonStrategyDiagnosticsDisclosure");
+  auto *diagnostics =
+      tab.findChild<QPlainTextEdit *>("pythonStrategyDiagnostics");
+  auto *validate = tab.findChild<QPushButton *>("pythonStrategyValidateButton");
+  auto *status = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
+  QVERIFY(disclosure != nullptr);
+  QVERIFY(diagnostics != nullptr);
+  QVERIFY(validate != nullptr);
+  QVERIFY(status != nullptr);
+  tab.show();
+  QApplication::processEvents();
+  QVERIFY(!disclosure->isVisible());
+  QVERIFY(!diagnostics->isVisible());
+
+  QTest::mouseClick(validate, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil(
+      [status] { return status->text() == "Validation failed"; },
+      std::chrono::milliseconds{5000}));
+  QVERIFY(disclosure->isVisible());
+  QVERIFY(!diagnostics->isVisible());
+  QVERIFY(disclosure->accessibleName().contains("diagnostics"));
+
+  disclosure->setFocus();
+  QTest::keyClick(disclosure, Qt::Key_Space);
+  QVERIFY(disclosure->isChecked());
+  QVERIFY(diagnostics->isVisible());
+  QVERIFY(diagnostics->isReadOnly());
+  QVERIFY(diagnostics->textInteractionFlags().testFlag(
+      Qt::TextSelectableByKeyboard));
+
+  diagnostics->setFocus();
+  QTest::keyClick(diagnostics, Qt::Key_A, Qt::ControlModifier);
+  QVERIFY(diagnostics->textCursor().hasSelection());
+  QTest::keyClick(diagnostics, Qt::Key_C, Qt::ControlModifier);
+  QCOMPARE(QApplication::clipboard()->text(),
+           QString{"Validation detail remains selectable."});
+}
+
+void StrategyTabTest::strategyActionsRemainReachableAtSupportedSizes() {
+  bte::frontend::StrategyTab tab;
+  auto *load = tab.findChild<QPushButton *>("pythonStrategyLoadButton");
+  auto *exportSource =
+      tab.findChild<QPushButton *>("pythonStrategyExportButton");
+  auto *save = tab.findChild<QPushButton *>("pythonStrategySaveDraftButton");
+  auto *validate = tab.findChild<QPushButton *>("pythonStrategyValidateButton");
+  auto *cancel =
+      tab.findChild<QPushButton *>("pythonStrategyCancelValidationButton");
+  auto *use = tab.findChild<QPushButton *>("pythonStrategyUseInBacktestButton");
+  QVERIFY(load != nullptr);
+  QVERIFY(exportSource != nullptr);
+  QVERIFY(save != nullptr);
+  QVERIFY(validate != nullptr);
+  QVERIFY(cancel != nullptr);
+  QVERIFY(use != nullptr);
+  QCOMPARE(use->property("visualRole").toString(), QString{"primary"});
+
+  const std::array sizes{QSize{1024, 768}, QSize{1200, 800}, QSize{1440, 900}};
+  const std::array actions{load, exportSource, save, validate, cancel, use};
+  for (const auto &size : sizes) {
+    tab.resize(size);
+    tab.show();
+    QApplication::processEvents();
+    for (auto *action : actions) {
+      QVERIFY2(action->isVisible(), "A Strategy action is not visible");
+      QVERIFY(!action->accessibleName().isEmpty());
+      const auto actionBounds =
+          QRect{action->mapTo(&tab, QPoint{0, 0}), action->size()};
+      QVERIFY2(tab.rect().contains(actionBounds),
+               "A Strategy action is clipped by the page bounds");
+    }
+    QVERIFY(load->isEnabled());
+    QVERIFY(exportSource->isEnabled());
+    QVERIFY(save->isEnabled());
+    QVERIFY(validate->isEnabled());
+    QVERIFY(!cancel->isEnabled());
+    QVERIFY(use->isEnabled());
+  }
+
+  QWidget *focus = load;
+  const std::array<QWidget *, 5> focusOrder{exportSource, save, validate,
+                                            cancel, use};
+  for (auto *expected : focusOrder) {
+    focus = focus->nextInFocusChain();
+    while (focus != expected && focus != load) {
+      focus = focus->nextInFocusChain();
+    }
+    QCOMPARE(focus, expected);
+  }
 }
 
 void StrategyTabTest::
