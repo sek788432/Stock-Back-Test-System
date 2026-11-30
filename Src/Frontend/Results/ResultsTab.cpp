@@ -12,6 +12,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -19,9 +20,13 @@
 #include <QList>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSplitter>
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QTimeZone>
+#include <QTimer>
 #include <QVariant>
 #include <QtCore/Qt>
 #include <QtCore/qbytearray.h>
@@ -152,9 +157,11 @@ struct ResultsTab::State final {
   std::unique_ptr<bindings::ResultLibraryRequests> actionRequests;
   QComboBox *location{};
   QTableWidget *table{};
+  QLabel *listTitle{};
   QLabel *message{};
   ResultRecoveryNoticeLabel *recoveryNotices{};
   QLabel *details{};
+  QScrollArea *detailsScrollArea{};
   QPushButton *refreshButton{};
   QPushButton *viewButton{};
   QPushButton *openButton{};
@@ -162,7 +169,11 @@ struct ResultsTab::State final {
   QPushButton *trashButton{};
   QPushButton *restoreButton{};
   std::vector<bindings::ResultCatalogEntry> summaries;
+  QString detailResultId;
+  int catalogLocationIndex = -1;
   bool busy = false;
+  bool catalogLoading = false;
+  bool catalogAvailable = false;
 
   [[nodiscard]] bool showingTrash() const {
     return location->currentIndex() == 1;
@@ -188,7 +199,10 @@ struct ResultsTab::State final {
 
   void updateActions() const {
     const auto *selected = selectedSummary();
-    const auto canUse = !busy && selected != nullptr;
+    const auto canUse =
+        !busy && !catalogLoading && catalogAvailable && selected != nullptr;
+    location->setEnabled(!busy);
+    refreshButton->setEnabled(!busy && !catalogLoading);
     viewButton->setEnabled(canUse && !showingTrash() && selected->available);
     openButton->setEnabled(canUse && !showingTrash() && selected->available);
     renameButton->setEnabled(canUse && !showingTrash() && selected->available);
@@ -219,7 +233,16 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
                            border-radius: 4px; padding: 8px; }
     QPushButton:enabled:hover { background: #123448; }
     QPushButton:disabled { color: #6f879b; }
-    QTableWidget { background: #091d2b; gridline-color: #18384b; }
+    QLabel#resultsListTitle, QLabel#resultsDetailsTitle {
+      color: #9fc3d6; font-weight: 600; padding: 4px 2px;
+    }
+    QTableWidget { background: #091d2b; gridline-color: #18384b;
+                   selection-background-color: #174762; }
+    QHeaderView::section { background: #102638; color: #b8d0df;
+                           border: 0; border-bottom: 1px solid #2b526b;
+                           padding: 6px; }
+    QScrollArea { background: #07111b; border: 1px solid #18384b;
+                  border-radius: 6px; }
   )");
 
   auto *layout = std::make_unique<QVBoxLayout>(this).release();
@@ -264,26 +287,80 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
                                 "resultsRecoveryNoticesLabel", this)
                                 .release();
   layout->addWidget(state_->recoveryNotices);
-  state_->table = std::make_unique<QTableWidget>(0, 5, this).release();
+
+  auto *contentSplitter =
+      std::make_unique<QSplitter>(Qt::Horizontal, this).release();
+  contentSplitter->setObjectName("resultsContentSplitter");
+  contentSplitter->setChildrenCollapsible(false);
+  auto *listPanel = std::make_unique<QWidget>(contentSplitter).release();
+  listPanel->setMinimumWidth(320);
+  auto *listLayout = std::make_unique<QVBoxLayout>(listPanel).release();
+  listLayout->setContentsMargins(0, 0, 8, 0);
+  state_->listTitle =
+      std::make_unique<QLabel>(tr("Saved results"), listPanel).release();
+  state_->listTitle->setObjectName("resultsListTitle");
+  listLayout->addWidget(state_->listTitle);
+
+  state_->table = std::make_unique<QTableWidget>(0, 5, listPanel).release();
   state_->table->setObjectName("resultsTable");
   // Arrow keys navigate rows; Tab must remain available to reach actions.
   state_->table->setTabKeyNavigation(false);
   state_->table->setHorizontalHeaderLabels({tr("Name"), tr("Saved (UTC)"),
                                             tr("Result ID"), tr("Status"),
                                             tr("Availability")});
-  state_->table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+  state_->table->horizontalHeader()->setSectionResizeMode(0,
+                                                          QHeaderView::Stretch);
+  state_->table->horizontalHeader()->setSectionResizeMode(3,
+                                                          QHeaderView::Fixed);
+  state_->table->horizontalHeader()->setSectionResizeMode(4,
+                                                          QHeaderView::Fixed);
+  state_->table->setColumnWidth(3, 90);
+  state_->table->setColumnWidth(4, 126);
+  state_->table->hideColumn(1);
+  state_->table->hideColumn(2);
+  state_->table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   state_->table->setSelectionBehavior(QAbstractItemView::SelectRows);
   state_->table->setSelectionMode(QAbstractItemView::SingleSelection);
   state_->table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  layout->addWidget(state_->table, 3);
+  listLayout->addWidget(state_->table, 1);
+
+  auto *detailsPanel = std::make_unique<QWidget>(contentSplitter).release();
+  auto *detailsLayout = std::make_unique<QVBoxLayout>(detailsPanel).release();
+  detailsLayout->setContentsMargins(8, 0, 0, 0);
+  auto *detailsTitle =
+      std::make_unique<QLabel>(tr("Result details"), detailsPanel).release();
+  detailsTitle->setObjectName("resultsDetailsTitle");
+  detailsLayout->addWidget(detailsTitle);
+  state_->detailsScrollArea =
+      std::make_unique<QScrollArea>(detailsPanel).release();
+  state_->detailsScrollArea->setObjectName("resultsDetailsScrollArea");
+  state_->detailsScrollArea->setAccessibleName(tr("Result details"));
+  state_->detailsScrollArea->setAccessibleDescription(
+      tr("Use Page Up and Page Down to scroll result details."));
+  state_->detailsScrollArea->setFocusPolicy(Qt::StrongFocus);
+  state_->detailsScrollArea->setFrameShape(QFrame::NoFrame);
+  state_->detailsScrollArea->setWidgetResizable(true);
+  state_->detailsScrollArea->setHorizontalScrollBarPolicy(
+      Qt::ScrollBarAlwaysOff);
+  state_->detailsScrollArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
   state_->details =
-      std::make_unique<QLabel>(tr("Select a result to view its details."), this)
+      std::make_unique<QLabel>(tr("Select a result to view its details."))
           .release();
   state_->details->setObjectName("resultsDetailsLabel");
   state_->details->setWordWrap(true);
   state_->details->setTextFormat(Qt::PlainText);
-  state_->details->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  layout->addWidget(state_->details, 1);
+  state_->details->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+  state_->details->setTextInteractionFlags(Qt::TextSelectableByMouse |
+                                           Qt::TextSelectableByKeyboard);
+  state_->details->setMargin(12);
+  state_->detailsScrollArea->setWidget(state_->details);
+  detailsLayout->addWidget(state_->detailsScrollArea, 1);
+  contentSplitter->addWidget(listPanel);
+  contentSplitter->addWidget(detailsPanel);
+  contentSplitter->setStretchFactor(0, 0);
+  contentSplitter->setStretchFactor(1, 1);
+  contentSplitter->setSizes({400, 720});
+  layout->addWidget(contentSplitter, 1);
 
   QObject::connect(state_->location, &QComboBox::currentIndexChanged, this,
                    [this]() { refresh(); });
@@ -291,55 +368,11 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
                    &ResultsTab::refresh);
   QObject::connect(state_->table, &QTableWidget::itemSelectionChanged, this,
                    [this]() {
-                     state_->detailsRequests->cancel();
-                     state_->details->setText(
-                         tr("Select View Details to inspect this result."));
                      state_->updateActions();
+                     loadSelectedDetails(DetailScrollBehavior::resetToTop);
                    });
   QObject::connect(state_->viewButton, &QPushButton::clicked, this, [this]() {
-    const auto resultId = state_->selectedId();
-    if (resultId.isEmpty()) {
-      return;
-    }
-    state_->details->setText(tr("Loading result details…"));
-    state_->detailsRequests->requestDetails(
-        resultId.toStdString(), [this, resultId](auto result) {
-          if (!result.ok()) {
-            state_->details->setText(
-                tr("Cannot view result — %1")
-                    .arg(QString::fromStdString(result.error().message)));
-            return;
-          }
-          const auto &opened = result.value();
-          // ResultStore validates that a readable Result has a nonempty
-          // universe.
-          const auto symbols =
-              QString::fromStdString(opened.descriptor.universe.front());
-          auto detailLines = QStringList{
-              tr("Name: %1")
-                  .arg(opened.displayName.empty()
-                           ? resultId
-                           : QString::fromStdString(opened.displayName)),
-              tr("Result ID: %1").arg(resultId),
-              tr("Symbol: %1").arg(symbols),
-              tr("Range (UTC): %1 to %2 (end exclusive)")
-                  .arg(QString::fromStdString(core::time::toIso8601(
-                           opened.descriptor.range.start)),
-                       QString::fromStdString(
-                           core::time::toIso8601(opened.descriptor.range.end))),
-              tr("Status: %1")
-                  .arg(statusText(bindings::toResultRunStatus(opened.status))),
-              tr("Final equity: %1")
-                  .arg(moneyText(opened.summary.finalEquityMicrodollars)),
-              tr("PnL: %1").arg(moneyText(opened.summary.pnlMicrodollars)),
-              tr("Canonical hash: %1")
-                  .arg(QString::fromStdString(opened.canonicalResultHash)),
-              tr("Data: Available"),
-          };
-          appendCapabilityLines(detailLines, opened.capabilities);
-          appendPersistedWarningLines(detailLines, opened);
-          state_->details->setText(detailLines.join('\n'));
-        });
+    loadSelectedDetails(DetailScrollBehavior::preservePosition);
   });
   QObject::connect(state_->openButton, &QPushButton::clicked, this, [this]() {
     if (state_->openButton->isEnabled()) {
@@ -438,28 +471,152 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
 
 ResultsTab::~ResultsTab() = default;
 
+void ResultsTab::loadSelectedDetails(
+    const DetailScrollBehavior scrollBehavior) {
+  const auto resultId = state_->selectedId();
+  const auto preserveScroll =
+      scrollBehavior == DetailScrollBehavior::preservePosition;
+  const auto sameResult = !resultId.isEmpty() &&
+                          resultId == state_->detailResultId && preserveScroll;
+  const auto previousScroll =
+      sameResult ? state_->detailsScrollArea->verticalScrollBar()->value() : 0;
+  if (!sameResult) {
+    state_->detailsScrollArea->verticalScrollBar()->setValue(0);
+  }
+  state_->detailResultId = resultId;
+  state_->detailsRequests->cancel();
+  if (resultId.isEmpty()) {
+    state_->details->setText(tr("Select a result to view its details."));
+    return;
+  }
+
+  if (state_->showingTrash()) {
+    const auto *summary = state_->selectedSummary();
+    if (summary == nullptr) {
+      state_->details->setText(tr("Result details are unavailable."));
+      return;
+    }
+    const auto displayName = summary->displayName.empty()
+                                 ? resultId
+                                 : QString::fromStdString(summary->displayName);
+    auto detailLines = QStringList{
+        tr("Name: %1").arg(displayName),
+        tr("Result ID: %1").arg(resultId),
+        tr("Status: %1").arg(statusText(summary->status)),
+    };
+    detailLines.append(
+        summary->available
+            ? tr("This result is in Trash. Restore it to view details.")
+            : tr("This result is in Trash and cannot be restored — %1")
+                  .arg(QString::fromStdString(summary->unavailableReason)));
+    state_->details->setText(detailLines.join('\n'));
+    return;
+  }
+
+  if (!sameResult ||
+      state_->details->text() == tr("Select a result to view its details.")) {
+    state_->details->setText(tr("Loading result details…"));
+  }
+  state_->detailsRequests->requestDetails(
+      resultId.toStdString(), [this, resultId, previousScroll](auto result) {
+        if (state_->selectedId() != resultId ||
+            state_->detailResultId != resultId) {
+          return;
+        }
+        if (!result.ok()) {
+          state_->details->setText(
+              tr("Cannot view result — %1")
+                  .arg(QString::fromStdString(result.error().message)));
+          return;
+        }
+        const auto &opened = result.value();
+        // ResultStore validates that a readable Result has a nonempty
+        // universe.
+        const auto symbols =
+            QString::fromStdString(opened.descriptor.universe.front());
+        auto detailLines = QStringList{
+            tr("Name: %1")
+                .arg(opened.displayName.empty()
+                         ? resultId
+                         : QString::fromStdString(opened.displayName)),
+            tr("Result ID: %1").arg(resultId),
+            tr("Symbol: %1").arg(symbols),
+            tr("Range (UTC): %1 to %2 (end exclusive)")
+                .arg(QString::fromStdString(
+                         core::time::toIso8601(opened.descriptor.range.start)),
+                     QString::fromStdString(
+                         core::time::toIso8601(opened.descriptor.range.end))),
+            tr("Status: %1")
+                .arg(statusText(bindings::toResultRunStatus(opened.status))),
+            tr("Final equity: %1")
+                .arg(moneyText(opened.summary.finalEquityMicrodollars)),
+            tr("PnL: %1").arg(moneyText(opened.summary.pnlMicrodollars)),
+            tr("Canonical hash: %1")
+                .arg(QString::fromStdString(opened.canonicalResultHash)),
+            tr("Data: Available"),
+        };
+        appendCapabilityLines(detailLines, opened.capabilities);
+        appendPersistedWarningLines(detailLines, opened);
+        state_->details->setText(detailLines.join('\n'));
+        QTimer::singleShot(
+            0, state_->detailsScrollArea, [this, resultId, previousScroll]() {
+              if (state_->selectedId() == resultId) {
+                auto *scrollBar =
+                    state_->detailsScrollArea->verticalScrollBar();
+                scrollBar->setValue(std::clamp(previousScroll,
+                                               scrollBar->minimum(),
+                                               scrollBar->maximum()));
+              }
+            });
+      });
+}
+
 void ResultsTab::refresh() {
   if (state_->busy) {
     return;
   }
-  state_->detailsRequests->cancel();
-  state_->summaries.clear();
-  state_->table->setRowCount(0);
-  state_->details->setText(tr("Select a result to view its details."));
+  const auto locationIndex = state_->location->currentIndex();
+  const auto locationChanged = state_->catalogLocationIndex != locationIndex;
+  state_->catalogLocationIndex = locationIndex;
+  state_->listTitle->setText(state_->showingTrash() ? tr("Trash")
+                                                    : tr("Saved results"));
+  if (locationChanged) {
+    state_->detailsRequests->cancel();
+    state_->summaries.clear();
+    {
+      const QSignalBlocker blocker{state_->table};
+      state_->table->clearSelection();
+      state_->table->setCurrentCell(-1, -1);
+      state_->table->setRowCount(0);
+    }
+    state_->detailResultId.clear();
+    state_->details->setText(tr("Select a result to view its details."));
+    state_->detailsScrollArea->verticalScrollBar()->setValue(0);
+    state_->catalogAvailable = false;
+  }
+  state_->catalogLoading = true;
   state_->message->setText(tr("Loading results…"));
   state_->updateActions();
   state_->catalogRequests->requestCatalog(
       state_->showingTrash(), [this](auto result) {
+        state_->catalogLoading = false;
         if (!result.ok()) {
           state_->message->setText(
               tr("Cannot load results — %1")
                   .arg(QString::fromStdString(result.error().message)));
+          state_->catalogAvailable = false;
+          state_->updateActions();
           return;
         }
         auto snapshot = std::move(result).value();
         state_->recoveryNotices->present(snapshot.notices);
+        const auto selectedId = state_->selectedId();
         state_->summaries = std::move(snapshot.entries);
+        const QSignalBlocker blocker{state_->table};
+        state_->table->clearSelection();
+        state_->table->setCurrentCell(-1, -1);
         state_->table->setRowCount(static_cast<int>(state_->summaries.size()));
+        auto selectedRow = -1;
         for (auto row = 0; row < state_->table->rowCount(); ++row) {
           const auto &entry =
               state_->summaries.at(static_cast<std::size_t>(row));
@@ -484,19 +641,33 @@ void ResultsTab::refresh() {
               row, 3,
               std::make_unique<QTableWidgetItem>(statusText(entry.status))
                   .release());
-          state_->table->setItem(row, 4,
-                                 std::make_unique<QTableWidgetItem>(
-                                     entry.available
-                                         ? tr("Available")
-                                         : tr("Unavailable — %1")
-                                               .arg(QString::fromStdString(
-                                                   entry.unavailableReason)))
-                                     .release());
+          auto *availability =
+              std::make_unique<QTableWidgetItem>(
+                  entry.available ? tr("Available")
+                                  : tr("Unavailable — %1")
+                                        .arg(QString::fromStdString(
+                                            entry.unavailableReason)))
+                  .release();
+          availability->setToolTip(availability->text());
+          state_->table->setItem(row, 4, availability);
+          if (QString::fromStdString(entry.resultId) == selectedId) {
+            selectedRow = row;
+          }
         }
+        if (selectedRow >= 0) {
+          state_->table->setCurrentCell(selectedRow, 0);
+          state_->table->selectRow(selectedRow);
+        }
+        state_->catalogAvailable = true;
         state_->message->setText(
             state_->summaries.empty()
                 ? tr("No results in this location.")
                 : tr("%1 results").arg(state_->summaries.size()));
+        if (selectedRow >= 0) {
+          loadSelectedDetails(DetailScrollBehavior::preservePosition);
+        } else {
+          loadSelectedDetails(DetailScrollBehavior::resetToTop);
+        }
         state_->updateActions();
       });
 }

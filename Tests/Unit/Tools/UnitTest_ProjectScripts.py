@@ -650,7 +650,10 @@ fi
         self.assertFalse(any(command.startswith("scan-build ") for command in commands))
 
     def run_darwin_coverage_only(
-        self, architecture: str, runtime_verification_status: int = 0
+        self,
+        architecture: str,
+        runtime_verification_status: int = 0,
+        failure_match: str | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         script = self.copy_script("RunQuality.sh")
         self.install_quality_commands()
@@ -667,6 +670,8 @@ fi
         environment["BTE_FAKE_RUNTIME_VERIFY_STATUS"] = str(
             runtime_verification_status
         )
+        if failure_match is not None:
+            environment["BTE_FAIL_MATCH"] = failure_match
 
         result = subprocess.run(
             [
@@ -696,6 +701,21 @@ fi
                 for command in commands
             )
         )
+        runtime_profile_build_command = (
+            "cmake --build --preset coverage --target bte_python_runtime_profile"
+        )
+        self.assertIn(runtime_profile_build_command, commands)
+        coverage_configure = next(
+            index
+            for index, command in enumerate(commands)
+            if command.startswith("cmake --preset coverage ")
+        )
+        runtime_profile_build = commands.index(runtime_profile_build_command)
+        coverage_build = commands.index(
+            "cmake --build --preset coverage --parallel"
+        )
+        self.assertLess(coverage_configure, runtime_profile_build)
+        self.assertLess(runtime_profile_build, coverage_build)
         self.assertTrue(
             any(
                 command.startswith("cmake --preset coverage ")
@@ -705,6 +725,21 @@ fi
             )
         )
         self.assertIn("coverage-env CC=locked-clang CXX=locked-clang++", commands)
+
+    def test_run_quality_stops_when_managed_runtime_profile_build_fails(self) -> None:
+        runtime_profile_build = (
+            "cmake --build --preset coverage --target bte_python_runtime_profile"
+        )
+        result, commands = self.run_darwin_coverage_only(
+            "arm64", failure_match=runtime_profile_build
+        )
+
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertIn(runtime_profile_build, commands)
+        self.assertNotIn("cmake --build --preset coverage --parallel", commands)
+        self.assertFalse(
+            any(command.startswith("ctest --preset coverage") for command in commands)
+        )
 
     def test_run_quality_darwin_coverage_only_skips_runtime_when_artifacts_are_invalid(self) -> None:
         result, commands = self.run_darwin_coverage_only("arm64", 17)
@@ -725,6 +760,9 @@ fi
         self.assertFalse(
             any("-DBTE_BUNDLE_MANAGED_PYTHON_RUNTIME=ON" in command for command in commands)
         )
+        self.assertFalse(
+            any("--target bte_python_runtime_profile" in command for command in commands)
+        )
         self.assertTrue(any(command.startswith("ctest --preset coverage") for command in commands))
 
     def test_run_quality_darwin_non_arm64_coverage_omits_managed_runtime(self) -> None:
@@ -736,6 +774,9 @@ fi
         )
         self.assertFalse(
             any("-DBTE_BUNDLE_MANAGED_PYTHON_RUNTIME=ON" in command for command in commands)
+        )
+        self.assertFalse(
+            any("--target bte_python_runtime_profile" in command for command in commands)
         )
         self.assertTrue(any(command.startswith("ctest --preset coverage") for command in commands))
 
@@ -860,6 +901,42 @@ fi
         )
         self.assertIn("/tmp/coverage-binary", export)
         self.assertIn("--object /tmp/coverage-binary-2", export)
+
+    def test_run_quality_gcovr_reads_the_merged_llvm_profile_once(self) -> None:
+        script = self.copy_script("RunQuality.sh")
+        self.install_quality_commands()
+        environment = self.environment()
+        environment["BTE_FAKE_COVERAGE_FORMAT"] = "llvm-source-based"
+        environment["BTE_QUALITY_OS"] = "Linux"
+        environment["BTE_QUALITY_PYTHON"] = "python3"
+        environment["BTE_QUALITY_DIFF_COVER"] = "diff-cover"
+
+        result = subprocess.run(
+            ["bash", str(script), "--fast"],
+            cwd=Path(self.temporary_directory.name),
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = self.logged_commands()
+        profile_link = (
+            "cmake -E create_symlink coverage.profdata "
+            "Output/coverage/coverage-merged.profraw"
+        )
+        self.assertIn(profile_link, commands)
+        gcovr = next(command for command in commands if "-m gcovr" in command)
+        self.assertIn("Output/coverage/coverage-merged.profraw", gcovr)
+        self.assertNotIn("Output/coverage/profiles", gcovr)
+        merged_profile = next(
+            index
+            for index, command in enumerate(commands)
+            if command.startswith(("llvm-profdata merge ", "llvm-profdata-18 merge "))
+        )
+        self.assertLess(merged_profile, commands.index(profile_link))
+        self.assertLess(commands.index(profile_link), commands.index(gcovr))
 
     def test_run_quality_default_includes_whole_tree_scan_build(self) -> None:
         script = self.copy_script("RunQuality.sh")

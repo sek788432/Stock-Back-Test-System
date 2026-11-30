@@ -191,10 +191,18 @@ keyboard-focusable **Show replay setup** toggle. The chart has
 a 500-pixel minimum height, occupies at least 55% of the Replay viewport at the
 tested 1024×768, 1200×800, and 1440×900 sizes, and shares a vertical splitter
 with the portfolio/trade details so users can adjust their relative height.
-The 1024×768 collapsed state does not require horizontal scrolling. It does not
-invoke Strategy, Python, indicator scheduling, order evaluation, or Engine
-execution. Complete warning/log/metric presentation and marker detail
-interaction remain planned. A limited Results-management page is implemented.
+At 1024×768, 1200×800, and 1440×900, expanded setup groups its saved-result
+and bar-only preview controls without horizontal overflow; every control is
+reachable by vertical scrolling and keyboard navigation. The collapsed setup
+keeps a context panel above playback that identifies the active mode and
+source. Result Replay shows its current status there, as do actionable catalog
+errors during bar-only preview. A catalog error stays visible until a later
+catalog refresh succeeds, including while users reload or adjust preview
+data. The neutral prompt to select a saved result is hidden while preview is
+active. It does not invoke Strategy,
+Python, indicator scheduling, order evaluation, or Engine execution. Complete
+warning/log/metric presentation and marker detail interaction remain planned. A
+limited Results-management page is implemented.
 
 Opening, failing to open, or clearing a Result keeps playback isolated from the
 bar-only preview: step, back, play, and preview-capital changes cannot display
@@ -277,10 +285,21 @@ Interactions:
 
 The current Results tab has a limited asynchronous saved/Trash catalog,
 read-only details, same-ID Open Replay, Rename, confirmed Move to Trash and
-Restore. A saved Result's optional display name is shown first in the catalog
-and Replay selector; the immutable ID remains visible and is still used for
-all navigation and storage operations. The Backtest save actions offer an
-optional name field, and legacy unnamed artifacts display their ID.
+Restore. The catalog and detail content stay side by side: the compact catalog
+is on the left, and the detail pane scrolls vertically independently of the
+catalog's row scrolling. A new selection loads its details and starts at the
+top. Refreshing the same location keeps the selected immutable Result ID and
+detail scroll position if that Result remains available; a missing Result or a
+Saved Results/Trash switch clears the old selection and detail context. The
+detail pane is keyboard focusable and supports Page Up/Page Down, and the
+catalog has no horizontal scrolling. The layout supports 1024×768, 1200×800,
+and 1440×900 windows.
+
+A saved Result's optional display name is shown first in the catalog and Replay
+selector; the immutable ID remains visible in the read-only detail content and
+is still used for all navigation and storage operations. The Backtest save
+actions offer an optional name field, and legacy unnamed artifacts display
+their ID.
 It does not yet implement the accepted complete page. That page is separate
 from Strategies. Its proxy-model table shows the
 stored result's Strategy, universe, timeframe, range, status, completion time,

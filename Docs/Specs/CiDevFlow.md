@@ -323,7 +323,9 @@ The CI merge-blocking coverage job runs on the supported macOS arm64 target,
 downloads and verifies the locked managed Python runtime artifacts, then uses
 LLVM 18 and the hash-locked Python coverage tools. `RunQuality.sh` configures
 the coverage build with those artifacts when verification succeeds and applies
-the same local gates.
+the same local gates. When the managed profile is enabled, it builds
+`bte_python_runtime_profile` by itself before starting parallel C++ compilation,
+so the profile's import verification does not compete with the coverage build.
 
 On macOS arm64, prepare the verified runtime artifacts first when the
 managed Python runtime tests should be included. `RunQuality.sh` skips that
@@ -349,12 +351,14 @@ The CI coverage job uses Clang source-based instrumentation
 `-fcoverage-mapping`) so gcovr receives source-mapped decision counts. The
 local `RunQuality.sh` workflow gathers one profile per process, lists the
 instrumented test binaries for gcovr, and applies the same changed-line and
-changed-decision thresholds. For line coverage, it also exports LLVM LCOV
-counts and overlays hits only onto existing, non-excluded gcovr source-line
-records, then regenerates every report from those line counts and gcovr's
-original branch and decision data. This avoids interpreting Apple Clang's gcov
-compatibility output with the GCC-oriented decision heuristic while retaining
-the same coverage thresholds.
+changed-decision thresholds. It merges the process profiles into one indexed
+aggregate and gives gcovr a single `.profraw` alias for branch and decision
+export, avoiding a repeated export for every test process. For line coverage,
+it also exports LLVM LCOV counts and overlays hits only onto existing,
+non-excluded gcovr source-line records, then regenerates every report from those
+line counts and gcovr's original branch and decision data. This avoids
+interpreting Apple Clang's gcov compatibility output with the GCC-oriented
+decision heuristic while retaining the same coverage thresholds.
 
 The merge removes a non-excluded gcovr line record only when LLVM supplies DA
 records for its readable source file but none for that line, the source line
