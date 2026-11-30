@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -56,6 +57,13 @@ using bte::bindings::python::testing::ManagedWorkerSystemCall;
   return descriptors;
 }
 
+[[nodiscard]] bool noNewOpenDescriptors(const std::vector<int> &before) {
+  const auto after = openDescriptorSnapshot();
+  // Inherited descriptors are outside this operation's ownership; only
+  // descriptors left newly open indicate a leak.
+  return std::ranges::includes(before, after);
+}
+
 class ScopedReservedDescriptors final {
 public:
   ~ScopedReservedDescriptors() {
@@ -73,6 +81,12 @@ public:
       descriptors_.push_back(descriptor);
     }
     return true;
+  }
+
+  [[nodiscard]] bool allRemainOpen() const noexcept {
+    return std::ranges::all_of(descriptors_, [](const int descriptor) {
+      return ::fcntl(descriptor, F_GETFD) != -1;
+    });
   }
 
 private:
@@ -516,6 +530,9 @@ TEST(ManagedWorkerProcessTest,
        "Read-only strategy memory has an unexpected size"},
   };
 
+  ScopedReservedDescriptors callerOwned;
+  ASSERT_TRUE(callerOwned.reserve(1));
+
   for (const auto &failure : failures) {
     const auto descriptorsBefore = openDescriptorSnapshot();
     ManagedWorkerSystemCallFailure inject{failure.systemCall, 0, EIO};
@@ -524,7 +541,10 @@ TEST(ManagedWorkerProcessTest,
     ASSERT_FALSE(memory.ok());
     EXPECT_EQ(memory.error().code, bte::core::ErrorCode::workerStartFailed);
     EXPECT_NE(memory.error().message.find(failure.message), std::string::npos);
-    EXPECT_EQ(openDescriptorSnapshot(), descriptorsBefore);
+    EXPECT_TRUE(noNewOpenDescriptors(descriptorsBefore))
+        << "Shared-memory failure left a descriptor open.";
+    EXPECT_TRUE(callerOwned.allRemainOpen())
+        << "Shared-memory failure closed a caller-owned descriptor.";
   }
 #else
   GTEST_SKIP() << "POSIX shared memory is unavailable on this platform.";
@@ -548,6 +568,9 @@ TEST(ManagedWorkerProcessTest,
        "Could not prepare worker protocol descriptors."},
   };
 
+  ScopedReservedDescriptors callerOwned;
+  ASSERT_TRUE(callerOwned.reserve(1));
+
   const auto startCountBefore =
       bte::bindings::python::testing::managedWorkerProcessStartCount();
   for (const auto &failure : failures) {
@@ -561,7 +584,10 @@ TEST(ManagedWorkerProcessTest,
     ASSERT_FALSE(started.ok());
     EXPECT_EQ(started.error().code, bte::core::ErrorCode::workerStartFailed);
     EXPECT_EQ(started.error().message, std::string{failure.message});
-    EXPECT_EQ(openDescriptorSnapshot(), descriptorsBefore);
+    EXPECT_TRUE(noNewOpenDescriptors(descriptorsBefore))
+        << "Worker startup failure left a descriptor open.";
+    EXPECT_TRUE(callerOwned.allRemainOpen())
+        << "Worker startup failure closed a caller-owned descriptor.";
     EXPECT_EQ(bte::bindings::python::testing::managedWorkerProcessStartCount(),
               startCountBefore);
   }
@@ -718,7 +744,18 @@ TEST(ManagedWorkerProcessTest,
     ASSERT_FALSE(started.ok());
     EXPECT_EQ(started.error().code, bte::core::ErrorCode::workerStartFailed);
     EXPECT_EQ(started.error().message, failure.message);
-    EXPECT_EQ(openDescriptorSnapshot(), descriptorsBefore);
+    EXPECT_TRUE(noNewOpenDescriptors(descriptorsBefore))
+        << "Worker startup failure left a descriptor open.";
+    constexpr auto reservedChildDescriptors = std::array{0, 1, 2, 3, 4, 5};
+    EXPECT_TRUE(std::ranges::all_of(reservedChildDescriptors,
+                                    [](const int descriptor) {
+                                      return ::fcntl(descriptor, F_GETFD) != -1;
+                                    }))
+        << "Worker startup failure closed a reserved child descriptor.";
+    EXPECT_NE(::fcntl(source.descriptor(), F_GETFD), -1)
+        << "Worker startup failure closed the caller-owned source descriptor.";
+    EXPECT_NE(::fcntl(history.descriptor(), F_GETFD), -1)
+        << "Worker startup failure closed the caller-owned history descriptor.";
     EXPECT_EQ(bte::bindings::python::testing::managedWorkerProcessStartCount(),
               startCountBefore + static_cast<std::uint64_t>(failure.spawned));
   }
