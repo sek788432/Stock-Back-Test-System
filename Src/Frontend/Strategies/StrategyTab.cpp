@@ -742,10 +742,13 @@ void StrategyTab::restoreSavedDraft() {
   }
   state_->loadingDraft = false;
   state_->draftGeneration = 0;
-  state_->draftStatus->setText(
-      warning.isEmpty()
-          ? (draft.has_value() ? tr("Draft saved") : tr("Draft not saved"))
-          : warning);
+  if (!warning.isEmpty()) {
+    state_->draftStatus->setText(warning);
+  } else if (draft.has_value()) {
+    state_->draftStatus->setText(tr("Draft saved"));
+  } else {
+    state_->draftStatus->setText(tr("Draft not saved"));
+  }
 }
 
 void StrategyTab::markDraftChanged() {
