@@ -1290,6 +1290,10 @@ void StrategyTabTest::
   QVERIFY(!disclosure->isVisible());
   QVERIFY(!diagnostics->isVisible());
 
+  disclosure->setChecked(true);
+  QVERIFY(!disclosure->isChecked());
+  QVERIFY(!diagnostics->isVisible());
+
   QTest::mouseClick(validate, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil(
       [status] { return status->text() == "Validation failed"; },
@@ -1312,6 +1316,11 @@ void StrategyTabTest::
   QTest::keyClick(diagnostics, Qt::Key_C, Qt::ControlModifier);
   QCOMPARE(QApplication::clipboard()->text(),
            QString{"Validation detail remains selectable."});
+
+  diagnostics->clear();
+  disclosure->setChecked(false);
+  QVERIFY(!disclosure->isVisible());
+  QVERIFY(!diagnostics->isVisible());
 }
 
 void StrategyTabTest::strategyActionsRemainReachableAtSupportedSizes() {

@@ -4,6 +4,8 @@
 #include <QColor>
 #include <QFont>
 #include <QImage>
+#include <QRect>
+#include <QScrollBar>
 #include <QTest>
 #include <QTextBlock>
 #include <QTextCharFormat>
@@ -42,6 +44,7 @@ void PythonSourceEditorTest::lineNumberGutterTracksDocument() {
 
   auto *gutter = editor.findChild<QWidget *>("pythonSourceLineNumberArea");
   QVERIFY(gutter != nullptr);
+  QVERIFY(gutter->sizeHint().width() > 0);
   QCOMPARE(editor.document()->blockCount(), 1);
   const auto oneDigitWidth = gutter->width();
   QVERIFY(oneDigitWidth > 0);
@@ -50,6 +53,29 @@ void PythonSourceEditorTest::lineNumberGutterTracksDocument() {
   QApplication::processEvents();
   QCOMPARE(editor.document()->blockCount(), 13);
   QVERIFY(gutter->width() > oneDigitWidth);
+
+  auto hiddenBlock = editor.document()->findBlockByNumber(2);
+  QVERIFY(hiddenBlock.isValid());
+  hiddenBlock.setVisible(false);
+  hiddenBlock.setLineCount(0);
+  editor.document()->markContentsDirty(hiddenBlock.position(),
+                                       hiddenBlock.length());
+  QApplication::processEvents();
+  QVERIFY(!hiddenBlock.isVisible());
+  QImage hiddenGutterImage{gutter->size(), QImage::Format_ARGB32_Premultiplied};
+  gutter->render(&hiddenGutterImage);
+
+  editor.resize(640, 80);
+  QApplication::processEvents();
+  QVERIFY(editor.verticalScrollBar()->maximum() > 0);
+  editor.verticalScrollBar()->setValue(editor.verticalScrollBar()->maximum());
+  QApplication::processEvents();
+  QImage scrolledGutterImage{gutter->size(),
+                             QImage::Format_ARGB32_Premultiplied};
+  const auto partialPaintRegion =
+      QRect{0, gutter->height() - 1, gutter->width(), 1};
+  gutter->repaint(partialPaintRegion);
+  gutter->render(&scrolledGutterImage);
 
   editor.setPlainText("single line\n");
   QApplication::processEvents();

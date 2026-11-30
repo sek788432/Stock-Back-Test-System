@@ -667,9 +667,6 @@ void StrategyTab::resizeEvent(QResizeEvent *event) {
 }
 
 void StrategyTab::updateWorkspaceLayout() {
-  if (state_->workspaceLayout == nullptr || state_->parameters == nullptr) {
-    return;
-  }
   const auto wide = width() >= 960;
   state_->workspaceLayout->setDirection(wide ? QBoxLayout::LeftToRight
                                              : QBoxLayout::TopToBottom);
