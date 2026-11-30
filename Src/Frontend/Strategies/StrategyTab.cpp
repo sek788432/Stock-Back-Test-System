@@ -263,6 +263,7 @@ struct StrategyTab::State final {
   QPushButton *validate = nullptr;
   QPushButton *cancelValidation = nullptr;
   QPushButton *useInBacktest = nullptr;
+  QLabel *draftStatus = nullptr;
   QLabel *status = nullptr;
   QPlainTextEdit *diagnostics = nullptr;
   QTimer *draftTimer = nullptr;
@@ -493,6 +494,12 @@ void StrategyTab::buildUi() {
   state_->editor->setMinimumHeight(360);
   root->addWidget(state_->editor, 1);
 
+  state_->draftStatus =
+      std::make_unique<QLabel>(tr("Draft not saved"), this).release();
+  state_->draftStatus->setObjectName("pythonStrategyDraftStatusLabel");
+  state_->draftStatus->setAccessibleName(tr("Python Strategy draft status"));
+  root->addWidget(state_->draftStatus);
+
   state_->status = std::make_unique<QLabel>(tr("Ready"), this).release();
   state_->status->setObjectName("pythonStrategyStatusLabel");
   state_->status->setAccessibleName(tr("Python Strategy status"));
@@ -573,7 +580,10 @@ void StrategyTab::restoreSavedDraft() {
   }
   state_->loadingDraft = false;
   state_->draftGeneration = 0;
-  state_->status->setText(warning.isEmpty() ? tr("Ready") : warning);
+  state_->draftStatus->setText(
+      warning.isEmpty()
+          ? (draft.has_value() ? tr("Draft saved") : tr("Draft not saved"))
+          : warning);
 }
 
 void StrategyTab::markDraftChanged() {
@@ -582,21 +592,17 @@ void StrategyTab::markDraftChanged() {
   }
   ++state_->draftGeneration;
   state_->diagnostics->clear();
-  state_->status->setText(tr("Draft has unsaved changes"));
+  state_->draftStatus->setText(tr("Draft has unsaved changes"));
+  state_->status->setText(
+      tr("Draft changed; validate again to check this version."));
   state_->draftTimer->start();
 }
 
 void StrategyTab::handleDraftTimerTimeout() {
-  if (!autosaveDraft()) {
-    state_->status->setText(tr("Cannot save draft to the local data folder"));
-  }
+  static_cast<void>(autosaveDraft());
 }
 
-void StrategyTab::handleSaveDraft() {
-  if (!saveDraft()) {
-    state_->status->setText(tr("Cannot save the Python Strategy draft"));
-  }
-}
+void StrategyTab::handleSaveDraft() { static_cast<void>(saveDraft()); }
 
 void StrategyTab::chooseSourceFile() {
   const auto path = QFileDialog::getOpenFileName(this, tr("Load Python source"),
@@ -686,7 +692,9 @@ void StrategyTab::finishValidation() {
   const auto result = state_->validationWatcher.result();
   if (!result.ok()) {
     state_->diagnostics->setPlainText(validationErrorText(result.error()));
-    state_->status->setText(tr("Validation failed"));
+    state_->status->setText(result.error().code == core::ErrorCode::cancelled
+                                ? tr("Validation canceled")
+                                : tr("Validation failed"));
     return;
   }
   state_->status->setText(tr("Strategy is valid for API 1 and template 1.0.0"));
@@ -737,6 +745,7 @@ bool StrategyTab::saveDraft() {
   std::string encoded;
   auto source = draft.source;
   if (!validSource(source, encoded) || draft.fastPeriod >= draft.slowPeriod) {
+    state_->draftStatus->setText(tr("Draft was not saved"));
     state_->status->setText(tr("Draft was not saved because its source or "
                                "parameters are invalid"));
     return false;
@@ -746,17 +755,19 @@ bool StrategyTab::saveDraft() {
       state_->draftDirectory / "python-draft.previous.json";
   if (const auto previous = readDraft(currentPath); previous.has_value()) {
     if (!writeAtomically(previousPath, draftBytes(*previous))) {
-      state_->status->setText(tr("Cannot preserve the previous valid draft"));
+      state_->draftStatus->setText(
+          tr("Cannot preserve the previous valid draft"));
       return false;
     }
   }
   if (!writeAtomically(currentPath, draftBytes(draft))) {
-    state_->status->setText(tr("Cannot atomically write the Strategy draft"));
+    state_->draftStatus->setText(
+        tr("Cannot atomically write the Strategy draft"));
     return false;
   }
   state_->savedFingerprint = fingerprint(draft);
   state_->preserveUnrecoverableDrafts = false;
-  state_->status->setText(tr("Draft saved"));
+  state_->draftStatus->setText(tr("Draft saved"));
   return true;
 }
 
@@ -793,6 +804,7 @@ bool StrategyTab::loadSourceFile(const std::filesystem::path &path) {
   }
   state_->editor->setPlainText(source);
   state_->diagnostics->clear();
+  state_->draftStatus->setText(tr("Draft has unsaved changes"));
   state_->status->setText(tr("Loaded Python source; draft will be saved"));
   state_->draftTimer->start();
   return true;
