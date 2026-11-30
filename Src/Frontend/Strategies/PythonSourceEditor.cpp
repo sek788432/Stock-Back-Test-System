@@ -1,18 +1,23 @@
 #include "PythonSourceEditor.h"
 
+#include <QBrush>
 #include <QColor>
 #include <QFont>
-#include <QPaintEvent>
 #include <QPainter>
-#include <QPalette>
 #include <QRegularExpression>
-#include <QResizeEvent>
+#include <QString>
 #include <QSyntaxHighlighter>
-#include <QTextBlock>
-#include <QTextCharFormat>
-#include <QTextDocument>
-#include <QTextLayout>
 #include <QWidget>
+#include <QtCore/Qt>
+#include <QtCore/qchar.h>
+#include <QtCore/qflags.h>
+#include <QtCore/qnumeric.h>
+#include <QtCore/qsize.h>
+#include <QtGui/qfontmetrics.h>
+#include <QtGui/qpalette.h>
+#include <QtGui/qtextdocument.h>
+#include <QtGui/qtextformat.h>
+#include <QtGui/qtextobject.h>
 
 #include <memory>
 #include <utility>

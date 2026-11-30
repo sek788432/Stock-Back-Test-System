@@ -6,20 +6,18 @@
 
 #include <QBoxLayout>
 #include <QChar>
-#include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
 #include <QFileDialog>
+#include <QFont>
 #include <QFormLayout>
 #include <QFrame>
 #include <QFuture> // IWYU pragma: keep
 #include <QFutureWatcher>
-#include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
-#include <QResizeEvent>
 #include <QSaveFile>
 #include <QSettings>
 #include <QSizePolicy>
@@ -28,11 +26,12 @@
 #include <QStringDecoder>
 #include <QTimer>
 #include <QToolButton>
-#include <QVBoxLayout>
 #include <QVariant>
 #include <QWidget>
 #include <QtConcurrent/QtConcurrentRun>
+#include <QtCore/Qt>
 #include <QtCore/qbytearray.h>
+#include <QtCore/qcoreapplication.h>
 #include <QtCore/qiodevice.h>
 #include <QtGlobal>
 #include <cstdint>

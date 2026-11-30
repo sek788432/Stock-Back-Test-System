@@ -13,8 +13,6 @@
 #include <memory>
 #include <string>
 
-class QResizeEvent;
-
 namespace bte::frontend {
 
 class StrategyTab final : public QWidget {

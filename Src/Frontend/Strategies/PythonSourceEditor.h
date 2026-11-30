@@ -1,12 +1,11 @@
 #pragma once
 
+#include <QMouseEvent>
 #include <QPlainTextEdit>
+#include <QRectF>
+#include <QWidget>
 
 #include <memory>
-
-class QPaintEvent;
-class QRect;
-class QResizeEvent;
 
 namespace bte::frontend::internal {
 
