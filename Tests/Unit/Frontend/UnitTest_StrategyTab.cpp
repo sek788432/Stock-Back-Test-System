@@ -126,6 +126,7 @@ private slots:
   void autosavesAfterFiveHundredMillisecondsOfIdle();
   void autosaveDoesNotOverwritePendingValidationStatus();
   void autosaveDoesNotOverwriteValidationFailure();
+  void invalidDraftAutosaveDoesNotOverwriteOperationStatus();
   void draftWriteFailureDoesNotReplaceValidationStatus();
   void savesDirtyDraftBeforeLoadingReplacementWhenRequested();
   void discardsDirtyDraftBeforeLoadingReplacementWhenRequested();
@@ -290,8 +291,11 @@ void StrategyTabTest::saveDraftButtonReportsInvalidSource() {
   editor->clear();
   QTest::mouseClick(save, Qt::LeftButton);
 
-  QVERIFY(status->text().contains("source or parameters are invalid"));
-  QCOMPARE(draftStatus->text(), QString{"Draft was not saved"});
+  QCOMPARE(status->text(),
+           QString{"Draft changed; validate again to check this version."});
+  QCOMPARE(draftStatus->text(),
+           QString{"Draft was not saved because its source or parameters are "
+                   "invalid"});
   QFile preserved{
       QString::fromStdString((drafts / "python-draft.json").string())};
   QVERIFY(preserved.open(QIODevice::ReadOnly));
@@ -528,6 +532,36 @@ void StrategyTabTest::autosaveDoesNotOverwriteValidationFailure() {
 
   QCOMPARE(operationStatus->text(), QString{"Validation failed"});
   QCOMPARE(draftStatus->text(), QString{"Draft saved"});
+}
+
+void StrategyTabTest::invalidDraftAutosaveDoesNotOverwriteOperationStatus() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  bte::frontend::StrategyTab tab{
+      std::filesystem::path{directory.path().toStdString()}, {}};
+  auto *fastPeriod =
+      tab.findChild<QSpinBox *>("pythonStrategyFastPeriodSpinBox");
+  auto *slowPeriod =
+      tab.findChild<QSpinBox *>("pythonStrategySlowPeriodSpinBox");
+  auto *operationStatus = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
+  auto *draftStatus = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
+  QVERIFY(fastPeriod != nullptr);
+  QVERIFY(slowPeriod != nullptr);
+  QVERIFY(operationStatus != nullptr);
+  QVERIFY(draftStatus != nullptr);
+  QVERIFY(fastPeriod->value() < slowPeriod->value());
+
+  fastPeriod->setValue(slowPeriod->value());
+  const auto expectedOperationStatus =
+      QString{"Draft changed; validate again to check this version."};
+  QCOMPARE(operationStatus->text(), expectedOperationStatus);
+  QVERIFY(bte::test::waitUntil(
+      [draftStatus] {
+        return draftStatus->text().contains("not saved", Qt::CaseInsensitive);
+      },
+      std::chrono::milliseconds{2000}));
+
+  QCOMPARE(operationStatus->text(), expectedOperationStatus);
 }
 
 void StrategyTabTest::draftWriteFailureDoesNotReplaceValidationStatus() {

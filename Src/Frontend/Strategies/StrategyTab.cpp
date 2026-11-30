@@ -907,9 +907,8 @@ bool StrategyTab::saveDraft() {
   std::string encoded;
   auto source = draft.source;
   if (!validSource(source, encoded) || draft.fastPeriod >= draft.slowPeriod) {
-    state_->draftStatus->setText(tr("Draft was not saved"));
-    state_->status->setText(tr("Draft was not saved because its source or "
-                               "parameters are invalid"));
+    state_->draftStatus->setText(
+        tr("Draft was not saved because its source or parameters are invalid"));
     return false;
   }
   const auto currentPath = state_->draftDirectory / "python-draft.json";
