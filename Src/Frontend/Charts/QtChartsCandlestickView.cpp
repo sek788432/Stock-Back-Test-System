@@ -24,7 +24,6 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
-#include <QPoint>
 #include <QPointF>
 #include <QRectF>
 #include <QScatterSeries>
@@ -34,6 +33,7 @@
 #include <QValueAxis>
 #include <QVariant>
 #include <QtCharts/qabstractaxis.h>
+#include <QtCharts/qabstractseries.h>
 #include <QtCore/Qt>
 #include <QtGlobal>
 #include <QtGui/qimage.h>
