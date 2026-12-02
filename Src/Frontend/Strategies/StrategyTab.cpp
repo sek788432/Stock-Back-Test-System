@@ -33,6 +33,7 @@
 #include <QtCore/qbytearray.h>
 #include <QtCore/qcoreapplication.h>
 #include <QtCore/qiodevice.h>
+#include <QtCore/qsize.h>
 #include <QtGlobal>
 #include <cstdint>
 #include <exception>

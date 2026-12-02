@@ -1,5 +1,6 @@
 #include "PythonSourceEditor.h"
 
+#include <QBrush>
 #include <QColor>
 #include <QFont>
 #include <QObject>
