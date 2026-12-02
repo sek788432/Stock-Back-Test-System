@@ -31,6 +31,7 @@ public:
   virtual void appendBar(const core::Bar &bar) = 0;
   virtual void appendBars(std::span<const core::Bar> bars) = 0;
   virtual void setMarkers(std::span<const ChartMarker> markers) = 0;
+  virtual void appendMarkers(std::span<const ChartMarker> markers) = 0;
   virtual void clearMarkers() = 0;
 };
 

@@ -48,7 +48,7 @@ public:
   void appendBar(const core::Bar &bar) override;
   void appendBars(std::span<const core::Bar> bars) override;
   void setMarkers(std::span<const ChartMarker> markers) override;
-  void appendMarkers(std::span<const ChartMarker> markers);
+  void appendMarkers(std::span<const ChartMarker> markers) override;
   void clearMarkers() override;
 
   [[nodiscard]] std::size_t candleCount() const noexcept;
