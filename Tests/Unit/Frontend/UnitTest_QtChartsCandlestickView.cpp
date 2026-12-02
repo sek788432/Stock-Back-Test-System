@@ -682,8 +682,7 @@ void QtChartsCandlestickViewTest::longRangeDoesNotTruncateCandles() {
       qobject_cast<QCandlestickSeries *>(price->chart()->series().front());
   QVERIFY(series != nullptr);
   const auto sets = series->sets();
-  QCOMPARE(sets.size(),
-           static_cast<qsizetype>(visible.end - visible.first));
+  QCOMPARE(sets.size(), static_cast<qsizetype>(visible.end - visible.first));
   const auto *penultimate = sets.at(sets.size() - 2);
   const auto *last = sets.back();
   const auto penultimateX =
@@ -1212,8 +1211,7 @@ void QtChartsCandlestickViewTest::
   QVERIFY(volume != nullptr);
   auto *candles =
       qobject_cast<QCandlestickSeries *>(price->chart()->series().front());
-  auto *shares =
-      qobject_cast<QLineSeries *>(volume->chart()->series().front());
+  auto *shares = qobject_cast<QLineSeries *>(volume->chart()->series().front());
   QVERIFY(candles != nullptr);
   QVERIFY(shares != nullptr);
 

@@ -604,8 +604,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
     } else if (movingBackward) {
       auto removedTradeRows = 0;
       for (auto index = presentedFrameCount;
-           index < previousPresentedFrameCount;
-           ++index) {
+           index < previousPresentedFrameCount; ++index) {
         removedTradeRows += static_cast<int>(frames[index].fills.size());
       }
       tradeLog.table->setRowCount(

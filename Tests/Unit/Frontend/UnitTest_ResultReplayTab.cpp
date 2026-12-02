@@ -1785,9 +1785,8 @@ void ResultReplayTabTest::p03ReleaseInteractionSamples() {
 
   auto forwardPlaybackSamples = std::vector<std::int64_t>{};
   forwardPlaybackSamples.reserve(measuredSampleCount);
-  const auto playbackStartIndex = clusterBarCount > 0
-                                      ? clusterStart
-                                      : barCount / 2;
+  const auto playbackStartIndex =
+      clusterBarCount > 0 ? clusterStart : barCount / 2;
   speed->setCurrentText("max");
   for (std::size_t sample = 0; sample < p03WarmupCount + measuredSampleCount;
        ++sample) {
@@ -1985,11 +1984,10 @@ void ResultReplayTabTest::
   QVERIFY(volumeMask != nullptr);
   const auto *priceMaskRect = static_cast<const QGraphicsRectItem *>(priceMask);
   const auto plot = priceView->chart()->plotArea();
-  const auto firstUnreached = priceView->chart()
-                                  ->mapToPosition(
-                                      {6.0 * 60.0 * 60.0 * 1000.0, 0.0},
-                                      candles)
-                                  .x();
+  const auto firstUnreached =
+      priceView->chart()
+          ->mapToPosition({6.0 * 60.0 * 60.0 * 1000.0, 0.0}, candles)
+          .x();
   QVERIFY(std::abs(priceMaskRect->rect().left() - firstUnreached) < 1.0);
   QVERIFY(std::abs(priceMaskRect->rect().right() - plot.right()) < 1.0);
 
