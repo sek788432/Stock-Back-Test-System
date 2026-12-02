@@ -48,6 +48,7 @@ void PythonSourceEditorTest::lineNumberGutterTracksDocument() {
   QCOMPARE(editor.document()->blockCount(), 1);
   const auto oneDigitWidth = gutter->width();
   QVERIFY(oneDigitWidth > 0);
+  QVERIFY(oneDigitWidth >= 24);
 
   editor.setPlainText("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n");
   QApplication::processEvents();

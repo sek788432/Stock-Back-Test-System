@@ -613,7 +613,7 @@ void StrategyTab::buildUi() {
   root->addWidget(state_->diagnostics);
   setDiagnosticsText({});
 
-  updateWorkspaceLayout();
+  updateWorkspaceLayout(width());
 
   state_->draftTimer = std::make_unique<QTimer>(this).release();
   state_->draftTimer->setSingleShot(true);
@@ -664,11 +664,11 @@ void StrategyTab::connectUi() {
 
 void StrategyTab::resizeEvent(QResizeEvent *event) {
   QWidget::resizeEvent(event);
-  updateWorkspaceLayout();
+  updateWorkspaceLayout(event->size().width());
 }
 
-void StrategyTab::updateWorkspaceLayout() {
-  const auto wide = width() >= 960;
+void StrategyTab::updateWorkspaceLayout(const int availableWidth) {
+  const auto wide = availableWidth >= 960;
   state_->workspaceLayout->setDirection(wide ? QBoxLayout::LeftToRight
                                              : QBoxLayout::TopToBottom);
   state_->workspaceLayout->setSpacing(wide ? 16 : 10);

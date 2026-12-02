@@ -114,29 +114,33 @@ PythonSourceEditor::PythonSourceEditor(QWidget *parent)
   editorFont.setStyleHint(QFont::Monospace);
   setFont(editorFont);
 
-  connect(
+  QObject::connect(
       this, &QPlainTextEdit::blockCountChanged, this,
       [this](const int blockCount) { updateLineNumberAreaWidth(blockCount); });
-  connect(this, &QPlainTextEdit::updateRequest, this,
-          [this](const QRect &rect, const int verticalDelta) {
-            updateLineNumberArea(rect, verticalDelta);
-          });
+  QObject::connect(this, &QPlainTextEdit::updateRequest, this,
+                   [this](const QRect &rect, const int verticalDelta) {
+                     updateLineNumberArea(rect, verticalDelta);
+                   });
   updateLineNumberAreaWidth(blockCount());
 }
 
 PythonSourceEditor::~PythonSourceEditor() = default;
 
 int PythonSourceEditor::lineNumberAreaWidth() const {
-  auto digits = 1;
+  auto digits = 0;
   for (auto maximumLine = blockCount(); maximumLine >= 10; maximumLine /= 10) {
     ++digits;
   }
-  return (fontMetrics().horizontalAdvance(QLatin1Char{'9'}) * digits) + 12;
+  ++digits;
+  constexpr auto minimumWidth = 24;
+  return std::max((fontMetrics().horizontalAdvance(QLatin1Char{'9'}) * digits) +
+                      12,
+                  minimumWidth);
 }
 
 void PythonSourceEditor::lineNumberAreaPaintEvent(QPaintEvent *event) {
   QPainter painter{lineNumberArea_.get()};
-  painter.fillRect(event->rect(), palette().alternateBase());
+  painter.fillRect(event->rect(), palette().color(QPalette::AlternateBase));
   painter.setPen(palette().color(QPalette::PlaceholderText));
 
   auto block = firstVisibleBlock();

@@ -51,7 +51,7 @@ private:
   void resizeEvent(QResizeEvent *event) override;
   void buildUi();
   void connectUi();
-  void updateWorkspaceLayout();
+  void updateWorkspaceLayout(int availableWidth);
   void setDiagnosticsText(const QString &text);
   void updateDiagnosticsVisibility();
   void restoreSavedDraft();
