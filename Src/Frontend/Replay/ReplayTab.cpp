@@ -33,7 +33,6 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QShortcut>
-#include <QSignalBlocker>
 #include <QSplitter>
 #include <QStandardItemModel>
 #include <QStandardPaths>
