@@ -4746,6 +4746,212 @@ TEST_F(ResultStoreFixture,
 }
 
 TEST_F(ResultStoreFixture,
+       purgingOneResultKeepsDisjointResultSpansInSameSnapshotOpenable) {
+  auto reader = bte::data::ReleaseSnapshotReader::open(root_ / "Data",
+                                                       selection_.snapshotId);
+  ASSERT_TRUE(reader.ok()) << reader.error().message;
+  const auto firstRange = bte::core::DateRange{
+      .start = timestamp("2024-01-01 00:00:00+00:00"),
+      .end = timestamp("2024-01-02 00:00:00+00:00"),
+  };
+  const auto secondRange = bte::core::DateRange{
+      .start = timestamp("2024-01-02 00:00:00+00:00"),
+      .end = timestamp("2024-01-03 00:00:00+00:00"),
+  };
+  auto firstSelection = reader.value()->select({
+      .symbols = {"SYN"},
+      .range = firstRange,
+      .timeframe = "ohlcv-1h",
+  });
+  auto secondSelection = reader.value()->select({
+      .symbols = {"SYN"},
+      .range = secondRange,
+      .timeframe = "ohlcv-1h",
+  });
+  ASSERT_TRUE(firstSelection.ok()) << firstSelection.error().message;
+  ASSERT_TRUE(secondSelection.ok()) << secondSelection.error().message;
+  ASSERT_EQ(firstSelection.value().bars.size(), 1U);
+  ASSERT_EQ(secondSelection.value().bars.size(), 1U);
+  ASSERT_EQ(firstSelection.value().identity.spans.size(), 1U);
+  ASSERT_EQ(secondSelection.value().identity.spans.size(), 1U);
+  EXPECT_EQ(firstSelection.value().identity.snapshotId,
+            secondSelection.value().identity.snapshotId);
+  EXPECT_NE(firstSelection.value().identity.spans.front().segmentId,
+            secondSelection.value().identity.spans.front().segmentId);
+
+  auto firstDescriptor = descriptor();
+  firstDescriptor.range = firstRange;
+  firstDescriptor.dataSelection = firstSelection.value().identity;
+  auto secondDescriptor = descriptor();
+  secondDescriptor.range = secondRange;
+  secondDescriptor.dataSelection = secondSelection.value().identity;
+
+  const auto sourceRecords = records();
+  const std::vector firstRecords{sourceRecords.front()};
+  auto secondRecords = std::vector{sourceRecords.at(1), sourceRecords.at(2)};
+  secondRecords.at(0).sequence = 0;
+  secondRecords.at(1).sequence = 1;
+
+  auto store = bte::results::ResultStore::open(
+      root_ / "DisjointSnapshotResults", root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  auto firstWriter = store.value()->begin(firstDescriptor);
+  ASSERT_TRUE(firstWriter.ok()) << firstWriter.error().message;
+  ASSERT_TRUE(firstWriter.value()->append(firstRecords).ok());
+  const auto firstResult = firstWriter.value()->finalizeAndPromote(
+      bte::results::RunStatus::completed,
+      {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0});
+  ASSERT_TRUE(firstResult.ok()) << firstResult.error().message;
+
+  auto secondWriter = store.value()->begin(secondDescriptor);
+  ASSERT_TRUE(secondWriter.ok()) << secondWriter.error().message;
+  ASSERT_TRUE(secondWriter.value()->append(secondRecords).ok());
+  const auto secondResult = secondWriter.value()->finalizeAndPromote(
+      bte::results::RunStatus::completed,
+      {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0});
+  ASSERT_TRUE(secondResult.ok()) << secondResult.error().message;
+
+  const auto beforePurge =
+      store.value()->openResultWithData(secondResult.value().resultId);
+  ASSERT_TRUE(beforePurge.ok()) << beforePurge.error().message;
+  EXPECT_EQ(beforePurge.value().result.canonicalResultHash,
+            secondResult.value().canonicalResultHash);
+  EXPECT_EQ(beforePurge.value().result.records, secondRecords);
+  EXPECT_EQ(beforePurge.value().selection.bars, secondSelection.value().bars);
+  EXPECT_EQ(beforePurge.value().selection.identity.spans,
+            secondSelection.value().identity.spans);
+
+  auto liveWriterResult = store.value()->begin(secondDescriptor);
+  ASSERT_TRUE(liveWriterResult.ok()) << liveWriterResult.error().message;
+  auto liveWriter = std::move(liveWriterResult).value();
+  ASSERT_TRUE(liveWriter->append(secondRecords).ok());
+  const auto liveWriterId = liveWriter->resultId();
+  const auto liveWriterStaging = root_ / "DisjointSnapshotResults" / "Staging" /
+                                 (liveWriterId + ".bteresult");
+
+  const auto activeSnapshotBeforePurge = bte::data::ReleaseSnapshotReader::open(
+      root_ / "Data", selection_.snapshotId);
+  ASSERT_TRUE(activeSnapshotBeforePurge.ok())
+      << activeSnapshotBeforePurge.error().message;
+  const auto activeFirstBeforePurge =
+      activeSnapshotBeforePurge.value()->select({
+          .symbols = {"SYN"},
+          .range = firstRange,
+          .timeframe = "ohlcv-1h",
+      });
+  const auto activeSecondBeforePurge =
+      activeSnapshotBeforePurge.value()->select({
+          .symbols = {"SYN"},
+          .range = secondRange,
+          .timeframe = "ohlcv-1h",
+      });
+  ASSERT_TRUE(activeFirstBeforePurge.ok())
+      << activeFirstBeforePurge.error().message;
+  ASSERT_TRUE(activeSecondBeforePurge.ok())
+      << activeSecondBeforePurge.error().message;
+
+  ASSERT_TRUE(store.value()->moveToTrash(firstResult.value().resultId).ok());
+  ASSERT_TRUE(store.value()->purge(firstResult.value().resultId).ok());
+
+  const auto activeSnapshotAfterPurge = bte::data::ReleaseSnapshotReader::open(
+      root_ / "Data", selection_.snapshotId);
+  ASSERT_TRUE(activeSnapshotAfterPurge.ok())
+      << activeSnapshotAfterPurge.error().message;
+  const auto activeFirstAfterPurge = activeSnapshotAfterPurge.value()->select({
+      .symbols = {"SYN"},
+      .range = firstRange,
+      .timeframe = "ohlcv-1h",
+  });
+  const auto activeSecondAfterPurge = activeSnapshotAfterPurge.value()->select({
+      .symbols = {"SYN"},
+      .range = secondRange,
+      .timeframe = "ohlcv-1h",
+  });
+  ASSERT_TRUE(activeFirstAfterPurge.ok())
+      << activeFirstAfterPurge.error().message;
+  ASSERT_TRUE(activeSecondAfterPurge.ok())
+      << activeSecondAfterPurge.error().message;
+  EXPECT_EQ(activeFirstAfterPurge.value().bars,
+            activeFirstBeforePurge.value().bars);
+  EXPECT_EQ(activeSecondAfterPurge.value().bars,
+            activeSecondBeforePurge.value().bars);
+
+  auto observer = bte::results::ResultStore::open(
+      root_ / "DisjointSnapshotResults", root_ / "Data");
+  ASSERT_TRUE(observer.ok()) << observer.error().message;
+  EXPECT_TRUE(observer.value()->recoveryNotices().empty());
+  const auto recoveredDrafts = observer.value()->listDrafts();
+  ASSERT_TRUE(recoveredDrafts.ok()) << recoveredDrafts.error().message;
+  EXPECT_TRUE(recoveredDrafts.value().empty());
+  EXPECT_TRUE(std::filesystem::is_regular_file(liveWriterStaging));
+
+  const auto liveResult = liveWriter->finalizeAndPromote(
+      bte::results::RunStatus::completed,
+      {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0});
+  ASSERT_TRUE(liveResult.ok()) << liveResult.error().message;
+  liveWriter.reset();
+  const auto openedLiveResult =
+      store.value()->openResultWithData(liveResult.value().resultId);
+  ASSERT_TRUE(openedLiveResult.ok()) << openedLiveResult.error().message;
+  EXPECT_EQ(openedLiveResult.value().selection.bars,
+            secondSelection.value().bars);
+  ASSERT_TRUE(store.value()->moveToTrash(liveResult.value().resultId).ok());
+  ASSERT_TRUE(store.value()->purge(liveResult.value().resultId).ok());
+  EXPECT_EQ(queryInteger(
+                root_ / "Data" / "References.sqlite3",
+                "SELECT COUNT(*) FROM segment_references WHERE result_id = '" +
+                    secondResult.value().resultId + "' AND segment_id = '" +
+                    secondSelection.value().identity.spans.front().segmentId +
+                    "'"),
+            1);
+
+  ASSERT_TRUE(
+      bte::data::removeReleaseSnapshot(root_ / "Data", selection_.snapshotId)
+          .ok());
+  const auto firstSegmentPath =
+      root_ / "Data" / "Segments" /
+      (firstSelection.value().identity.spans.front().segmentId + ".btedata");
+  const auto secondSegmentPath =
+      root_ / "Data" / "Segments" /
+      (secondSelection.value().identity.spans.front().segmentId + ".btedata");
+  EXPECT_FALSE(std::filesystem::exists(firstSegmentPath));
+  EXPECT_TRUE(std::filesystem::is_regular_file(secondSegmentPath));
+
+  const auto afterPurge =
+      store.value()->openResultWithData(secondResult.value().resultId);
+  ASSERT_TRUE(afterPurge.ok()) << afterPurge.error().message;
+  EXPECT_EQ(afterPurge.value().result.canonicalResultHash,
+            beforePurge.value().result.canonicalResultHash);
+  EXPECT_EQ(afterPurge.value().result.records,
+            beforePurge.value().result.records);
+  EXPECT_EQ(afterPurge.value().selection.bars,
+            beforePurge.value().selection.bars);
+  EXPECT_EQ(afterPurge.value().selection.identity.spans,
+            beforePurge.value().selection.identity.spans);
+
+  auto missingSegmentPath = secondSegmentPath;
+  missingSegmentPath += ".missing";
+  std::filesystem::rename(secondSegmentPath, missingSegmentPath);
+  const auto missingResult =
+      store.value()->openResultWithData(secondResult.value().resultId);
+  ASSERT_FALSE(missingResult.ok());
+  EXPECT_EQ(missingResult.error().code,
+            bte::core::ErrorCode::dataSnapshotUnavailable);
+  std::filesystem::rename(missingSegmentPath, secondSegmentPath);
+
+  std::ofstream corruptSegment{secondSegmentPath,
+                               std::ios::binary | std::ios::trunc};
+  ASSERT_TRUE(corruptSegment.is_open());
+  corruptSegment << "corrupt segment";
+  corruptSegment.close();
+  const auto corruptResult =
+      store.value()->openResultWithData(secondResult.value().resultId);
+  ASSERT_FALSE(corruptResult.ok());
+  EXPECT_EQ(corruptResult.error().code,
+            bte::core::ErrorCode::dataSnapshotUnavailable);
+}
+
+TEST_F(ResultStoreFixture,
        restoringMissingTrashArtifactDoesNotCreateAnEmptyDatabase) {
   auto store =
       bte::results::ResultStore::open(root_ / "ResultsStore", root_ / "Data");
