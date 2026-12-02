@@ -127,6 +127,7 @@ private slots:
   void dragReviewsReachedHistoryUntilFollowLatest();
   void fitReachedBarsShowsSmallPrefixAndKeepsFullCounts();
   void qtSeriesContainOnlyVisibleWindowWhileLogicalCountsKeepFullHistory();
+  void reachingZeroBarsHidesMarkersAndRestoresCachedHistory();
   void appendBarAddsOneCandle();
   void appendBarsAddsAPlaybackBatch();
   void batchVolumeUpdateAvoidsPerPointGeometryRebuilds();
@@ -1241,6 +1242,79 @@ void QtChartsCandlestickViewTest::
   QCOMPARE(view.candleCount(), 500U);
   QCOMPARE(view.volumePointCount(), 500U);
   assertSeriesWindowMatchesViewport();
+}
+
+void QtChartsCandlestickViewTest::
+    reachingZeroBarsHidesMarkersAndRestoresCachedHistory() {
+  std::vector<bte::core::Bar> bars;
+  bars.reserve(200);
+  for (auto index = 0; index < 200; ++index) {
+    auto bar = makeBar(2, 100.0, 104.0);
+    bar.ts += std::chrono::hours{index};
+    bars.push_back(bar);
+  }
+
+  bte::frontend::QtChartsCandlestickView view;
+  view.resize(900, 600);
+  view.setBarWindow(bars);
+  view.setMarkers(std::array{
+      bte::frontend::ChartMarker{.timestamp = bars.back().ts,
+                                 .price = bars.back().close,
+                                 .isBuy = true,
+                                 .candleTimestamp = bars.back().ts}});
+  view.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+  auto *price = chartViewport(view);
+  auto *volume = view.findChild<QChartView *>("replayVolumeChartView");
+  QVERIFY(volume != nullptr);
+  auto *candles =
+      qobject_cast<QCandlestickSeries *>(price->chart()->series().front());
+  auto *shares = qobject_cast<QLineSeries *>(volume->chart()->series().front());
+  QVERIFY(candles != nullptr);
+  QVERIFY(shares != nullptr);
+
+  const auto initialItems = price->scene()->items();
+  const auto marker =
+      std::ranges::find_if(initialItems, [](const QGraphicsItem *item) {
+        return item->data(0).toString() == "replayTradeGlyph";
+      });
+  QVERIFY(marker != initialItems.end());
+  const auto mask =
+      std::ranges::find_if(initialItems, [](const QGraphicsItem *item) {
+        return item->data(0).toString() == "replayFutureDataMask";
+      });
+  QVERIFY(mask != initialItems.end());
+  auto *futureDataMask = *mask;
+  QVERIFY(futureDataMask != nullptr);
+  QVERIFY(bte::test::waitUntil([&] { return (*marker)->isVisible(); }));
+  QVERIFY(candles->count() > 0);
+  QVERIFY(shares->count() > 0);
+  QVERIFY(!futureDataMask->isVisible());
+
+  view.setReachedBarCount(0);
+  QCoreApplication::processEvents();
+  QCOMPARE(view.candleCount(), 0U);
+  QCOMPARE(view.volumePointCount(), 0U);
+  QCOMPARE(view.markerCount(), 0U);
+  QCOMPARE(candles->count(), 0);
+  QCOMPARE(shares->count(), 0);
+  QVERIFY(!(*marker)->isVisible());
+  QVERIFY(futureDataMask->isVisible());
+
+  view.setReachedBarCount(0);
+  QCOMPARE(view.candleCount(), 0U);
+  QVERIFY(futureDataMask->isVisible());
+
+  view.setReachedBarCount(bars.size());
+  QCoreApplication::processEvents();
+  QCOMPARE(view.candleCount(), bars.size());
+  QCOMPARE(view.volumePointCount(), bars.size());
+  QCOMPARE(view.markerCount(), 1U);
+  QVERIFY(candles->count() > 0);
+  QVERIFY(shares->count() > 0);
+  QVERIFY(bte::test::waitUntil([&] { return (*marker)->isVisible(); }));
+  QVERIFY(!futureDataMask->isVisible());
 }
 
 void QtChartsCandlestickViewTest::appendBarAddsOneCandle() {
