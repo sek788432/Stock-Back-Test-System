@@ -59,7 +59,7 @@ public:
     };
 
     QTextCharFormat keyword;
-    keyword.setForeground(color("#7B2CBF", "#C792EA"));
+    keyword.setForeground(QBrush{color("#7B2CBF", "#C792EA")});
     keyword.setFontWeight(QFont::Bold);
     rules_.push_back(
         {QRegularExpression{
@@ -67,18 +67,18 @@ public:
          std::move(keyword)});
 
     QTextCharFormat string;
-    string.setForeground(color("#A34D1A", "#E6A15C"));
+    string.setForeground(QBrush{color("#A34D1A", "#E6A15C")});
     rules_.push_back(
         {QRegularExpression{R"re((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))re"},
          std::move(string)});
 
     QTextCharFormat number;
-    number.setForeground(color("#2563A6", "#80B6FF"));
+    number.setForeground(QBrush{color("#2563A6", "#80B6FF")});
     rules_.push_back(
         {QRegularExpression{R"(\b\d+(?:\.\d+)?\b)"}, std::move(number)});
 
     QTextCharFormat comment;
-    comment.setForeground(color("#4F7555", "#8FBF91"));
+    comment.setForeground(QBrush{color("#4F7555", "#8FBF91")});
     comment.setFontItalic(true);
     rules_.push_back({QRegularExpression{R"(#.*$)"}, std::move(comment)});
   }
