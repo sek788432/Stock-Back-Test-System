@@ -234,6 +234,12 @@ std::optional<std::size_t> detail::replayCursorPosition(
 }
 
 struct ReplayTab::State final {
+  struct ChartUpdate final {
+    bool resultChanged = false;
+    bool movingBackward = false;
+    std::size_t previousPresentedFrameCount = 0;
+  };
+
   State() = default;
   State(const State &) = delete;
   State &operator=(const State &) = delete;
@@ -241,11 +247,143 @@ struct ReplayTab::State final {
   State &operator=(State &&) = delete;
   ~State() = default;
 
+  ChartUpdate synchronizeChart(IChartView &chartView,
+                               const bindings::ResultReplay &replay,
+                               const bool dailyTimeframe) {
+    const auto frames = replay.timeline();
+    const auto nextPresentedFrameCount =
+        std::min(frames.size(), replay.currentIndex() + 1);
+    const auto resultChanged = chartedResultReplay != &replay ||
+                               (chartedDailyTimeframe.has_value() &&
+                                *chartedDailyTimeframe != dailyTimeframe);
+    const auto previousCachedFrameCount = cachedFrameCount;
+    const auto previousPresentedFrameCount = presentedFrameCount;
+    const auto movingBackward =
+        !resultChanged && nextPresentedFrameCount < previousPresentedFrameCount;
+
+    if (resultChanged) {
+      auto bars = std::vector<core::Bar>{};
+      auto markers = std::vector<ChartMarker>{};
+      bars.reserve(nextPresentedFrameCount);
+      for (auto index = std::size_t{0}; index < nextPresentedFrameCount;
+           ++index) {
+        const auto &frame = frames[index];
+        bars.push_back(frame.candle);
+        for (const auto &fill : frame.fills) {
+          markers.push_back({.timestamp = fill.timestamp,
+                             .price = fill.price,
+                             .isBuy = fill.isBuy,
+                             .candleTimestamp = frame.candle.ts});
+        }
+      }
+      chartView.setBarWindow(bars);
+      chartView.setMarkers(markers);
+      cachedFrameCount = nextPresentedFrameCount;
+    } else if (nextPresentedFrameCount > previousCachedFrameCount) {
+      auto bars = std::vector<core::Bar>{};
+      auto markers = std::vector<ChartMarker>{};
+      bars.reserve(nextPresentedFrameCount - previousCachedFrameCount);
+      for (auto index = previousCachedFrameCount;
+           index < nextPresentedFrameCount; ++index) {
+        const auto &frame = frames[index];
+        bars.push_back(frame.candle);
+        for (const auto &fill : frame.fills) {
+          markers.push_back({.timestamp = fill.timestamp,
+                             .price = fill.price,
+                             .isBuy = fill.isBuy,
+                             .candleTimestamp = frame.candle.ts});
+        }
+      }
+      chartView.appendBars(bars);
+      chartView.appendMarkers(markers);
+      cachedFrameCount = nextPresentedFrameCount;
+    } else if (nextPresentedFrameCount != previousPresentedFrameCount) {
+      chartView.setReachedBarCount(nextPresentedFrameCount);
+    }
+
+    chartedResultReplay = &replay;
+    chartedDailyTimeframe = dailyTimeframe;
+    presentedFrameCount = nextPresentedFrameCount;
+    return {.resultChanged = resultChanged,
+            .movingBackward = movingBackward,
+            .previousPresentedFrameCount = previousPresentedFrameCount};
+  }
+
+  static void
+  updateTradeLog(QTableWidget &table,
+                 const std::span<const bindings::ResultReplayFrame> frames,
+                 const std::size_t nextPresentedFrameCount,
+                 const ChartUpdate &chartUpdate) {
+    if (chartUpdate.resultChanged) {
+      table.setRowCount(0);
+    } else if (chartUpdate.movingBackward) {
+      auto removedTradeRows = 0;
+      for (auto index = nextPresentedFrameCount;
+           index < chartUpdate.previousPresentedFrameCount; ++index) {
+        removedTradeRows += static_cast<int>(frames[index].fills.size());
+      }
+      table.setRowCount(std::max(0, table.rowCount() - removedTradeRows));
+    }
+
+    auto nextTradeRow = table.rowCount();
+    auto addedTradeRows = 0;
+    auto firstTradeFrame = std::size_t{0};
+    if (!chartUpdate.resultChanged) {
+      firstTradeFrame = chartUpdate.movingBackward
+                            ? nextPresentedFrameCount
+                            : chartUpdate.previousPresentedFrameCount;
+    }
+    for (auto index = firstTradeFrame; index < nextPresentedFrameCount;
+         ++index) {
+      addedTradeRows += static_cast<int>(frames[index].fills.size());
+    }
+    if (addedTradeRows != 0) {
+      table.setRowCount(nextTradeRow + addedTradeRows);
+    }
+
+    QSignalBlocker cellUpdates{table.model()};
+    for (auto index = firstTradeFrame; index < nextPresentedFrameCount;
+         ++index) {
+      for (const auto &fill : frames[index].fills) {
+        const auto milliseconds =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                fill.timestamp.time_since_epoch())
+                .count();
+        const auto row = nextTradeRow++;
+        const auto timeText =
+            QDateTime::fromMSecsSinceEpoch(milliseconds, QTimeZone::UTC)
+                .toString(Qt::ISODate);
+        const auto sideText =
+            fill.isBuy ? ReplayTab::tr("Buy") : ReplayTab::tr("Sell");
+        const auto priceText = formatPrice(fill.price);
+        const auto quantityText = QString::number(fill.quantityShares);
+        const auto amountText = formatMoney(fill.amount);
+        const auto fillDescription =
+            ReplayTab::tr("%1 fill: %2 shares at %3, amount %4, %5")
+                .arg(sideText, quantityText, priceText, amountText, timeText);
+        table.setItem(row, 0, makeItem(timeText, fillDescription));
+        table.setItem(row, 1, makeItem(sideText, fillDescription));
+        table.setItem(row, 2, makeItem(priceText, fillDescription));
+        table.setItem(row, 3, makeItem(quantityText, fillDescription));
+        table.setItem(row, 4, makeItem(amountText, fillDescription));
+        table.setItem(row, 5, makeItem(QString{}, fillDescription));
+      }
+    }
+    cellUpdates.unblock();
+    if (addedTradeRows != 0) {
+      auto *model = table.model();
+      emit model->dataChanged(model->index(nextTradeRow - addedTradeRows, 0),
+                              model->index(nextTradeRow - 1, 5));
+    }
+  }
+
   std::unique_ptr<bindings::ResultReplayRequests> catalogRequests;
   std::unique_ptr<bindings::ResultReplayRequests> openRequests;
   std::shared_ptr<bindings::ResultReplay> resultReplay;
   const bindings::ResultReplay *chartedResultReplay = nullptr;
-  std::size_t chartedFrameCount = 0;
+  std::optional<bool> chartedDailyTimeframe;
+  std::size_t cachedFrameCount = 0;
+  std::size_t presentedFrameCount = 0;
   std::function<void(const QString &, std::optional<core::Timestamp>, bool)>
       requestOpen;
   std::function<void()> reloadCatalog;
@@ -482,11 +620,13 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
 
   const auto renderResult = [this, chart, playback, tradeLog, setup,
                              portfolio]() {
-    chart.chartView->setDailyTimeframe(
-        setup.resultTimeframeCombo->currentIndex() != 0);
+    const auto dailyTimeframe = setup.resultTimeframeCombo->currentIndex() != 0;
+    chart.chartView->setDailyTimeframe(dailyTimeframe);
     if (state_->resultReplay == nullptr) {
       state_->chartedResultReplay = nullptr;
-      state_->chartedFrameCount = 0;
+      state_->chartedDailyTimeframe.reset();
+      state_->cachedFrameCount = 0;
+      state_->presentedFrameCount = 0;
       chart.chartView->setBarWindow({});
       chart.chartView->clearMarkers();
       playback.progress->setValue(0);
@@ -504,48 +644,23 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
       setup.partialLabel->setVisible(false);
       return;
     }
-    const auto frames = state_->resultReplay->timeline();
+    const auto &replay = *state_->resultReplay;
+    const auto frames = replay.timeline();
     const auto presentedFrameCount =
-        std::min(frames.size(), state_->resultReplay->currentIndex() + 1);
-    const auto mustReplaceChartTimeline =
-        state_->chartedResultReplay != state_->resultReplay.get() ||
-        presentedFrameCount < state_->chartedFrameCount;
-    const auto firstChangedFrame =
-        mustReplaceChartTimeline ? std::size_t{0} : state_->chartedFrameCount;
-    std::vector<ChartMarker> markers;
-    std::vector<core::Bar> bars;
-    bars.reserve(presentedFrameCount - firstChangedFrame);
-    for (auto index = firstChangedFrame; index < presentedFrameCount; ++index) {
-      const auto &frame = frames[index];
-      bars.push_back(frame.candle);
-      for (const auto &fill : frame.fills) {
-        markers.push_back({.timestamp = fill.timestamp,
-                           .price = fill.price,
-                           .isBuy = fill.isBuy,
-                           .candleTimestamp = frame.candle.ts});
-      }
-    }
-    if (mustReplaceChartTimeline) {
-      chart.chartView->setBarWindow(bars);
-      chart.chartView->setMarkers(markers);
-    } else if (!bars.empty()) {
-      chart.chartView->appendBars(bars);
-      chart.chartView->appendMarkers(markers);
-    }
-    state_->chartedResultReplay = state_->resultReplay.get();
-    state_->chartedFrameCount = presentedFrameCount;
-    playback.progress->setValue(state_->resultReplay->progressPercent());
-    const auto *frame = state_->resultReplay->current();
+        std::min(frames.size(), replay.currentIndex() + 1);
+    const auto chartUpdate =
+        state_->synchronizeChart(*chart.chartView, replay, dailyTimeframe);
+    playback.progress->setValue(replay.progressPercent());
+    const auto *frame = replay.current();
     if (frame == nullptr) {
       playback.seekSlider->setRange(0, 0);
       setLabelText(setup.resultStatusLabel, tr("Result is valid but empty"));
       tradeLog.table->setRowCount(0);
       return;
     }
-    playback.seekSlider->setRange(
-        0, static_cast<int>(state_->resultReplay->totalFrames() - 1));
-    playback.seekSlider->setValue(
-        static_cast<int>(state_->resultReplay->currentIndex()));
+    playback.seekSlider->setRange(0,
+                                  static_cast<int>(replay.totalFrames() - 1));
+    playback.seekSlider->setValue(static_cast<int>(replay.currentIndex()));
     setLabelText(portfolio.cashLabel,
                  tr("Cash: %1").arg(formatMoney(frame->portfolio.cash)));
     setLabelText(portfolio.positionLabel,
@@ -565,56 +680,12 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
                      .arg(formatMoney(frame->portfolio.unrealizedPnl)));
     setLabelText(portfolio.lastPriceLabel,
                  tr("Last: %1").arg(formatPrice(frame->candle.close)));
-    setLabelText(portfolio.barIndexLabel,
-                 tr("Bar: %1/%2")
-                     .arg(state_->resultReplay->currentIndex() + 1)
-                     .arg(state_->resultReplay->totalFrames()));
+    setLabelText(portfolio.barIndexLabel, tr("Bar: %1/%2")
+                                              .arg(replay.currentIndex() + 1)
+                                              .arg(replay.totalFrames()));
     setup.partialLabel->setVisible(frame->partialUtcDay);
-
-    if (mustReplaceChartTimeline) {
-      tradeLog.table->setRowCount(0);
-    }
-    auto nextTradeRow = tradeLog.table->rowCount();
-    auto addedTradeRows = 0;
-    for (auto index = firstChangedFrame; index < presentedFrameCount; ++index) {
-      addedTradeRows += static_cast<int>(frames[index].fills.size());
-    }
-    if (addedTradeRows != 0) {
-      tradeLog.table->setRowCount(nextTradeRow + addedTradeRows);
-    }
-    QSignalBlocker cellUpdates{tradeLog.table->model()};
-    for (auto index = firstChangedFrame; index < presentedFrameCount; ++index) {
-      for (const auto &fill : frames[index].fills) {
-        const auto milliseconds =
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                fill.timestamp.time_since_epoch())
-                .count();
-        const auto row = nextTradeRow++;
-        const auto timeText =
-            QDateTime::fromMSecsSinceEpoch(milliseconds, QTimeZone::UTC)
-                .toString(Qt::ISODate);
-        const auto sideText = fill.isBuy ? tr("Buy") : tr("Sell");
-        const auto priceText = formatPrice(fill.price);
-        const auto quantityText = QString::number(fill.quantityShares);
-        const auto amountText = formatMoney(fill.amount);
-        const auto fillDescription =
-            tr("%1 fill: %2 shares at %3, amount %4, %5")
-                .arg(sideText, quantityText, priceText, amountText, timeText);
-        tradeLog.table->setItem(row, 0, makeItem(timeText, fillDescription));
-        tradeLog.table->setItem(row, 1, makeItem(sideText, fillDescription));
-        tradeLog.table->setItem(row, 2, makeItem(priceText, fillDescription));
-        tradeLog.table->setItem(row, 3,
-                                makeItem(quantityText, fillDescription));
-        tradeLog.table->setItem(row, 4, makeItem(amountText, fillDescription));
-        tradeLog.table->setItem(row, 5, makeItem(QString{}, fillDescription));
-      }
-    }
-    cellUpdates.unblock();
-    if (addedTradeRows != 0) {
-      auto *model = tradeLog.table->model();
-      emit model->dataChanged(model->index(nextTradeRow - addedTradeRows, 0),
-                              model->index(nextTradeRow - 1, 5));
-    }
+    state_->updateTradeLog(*tradeLog.table, frames, presentedFrameCount,
+                           chartUpdate);
   };
 
   const auto advanceOneBar = [this, stopPlayback, renderResult, replaySession,

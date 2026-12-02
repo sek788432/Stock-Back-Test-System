@@ -299,6 +299,7 @@ ReplayPlaybackControls makeReplayPlaybackControls(QWidget *owner) {
   controls.seekSlider->setObjectName("replaySeekSlider");
   controls.seekSlider->setAccessibleName("Replay position");
   controls.seekSlider->setRange(0, 0);
+  controls.seekSlider->setTracking(false);
   controls.seekSlider->setMinimumWidth(120);
 
   controls.bar = std::make_unique<QFrame>(owner).release();

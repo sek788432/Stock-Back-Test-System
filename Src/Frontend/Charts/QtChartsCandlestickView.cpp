@@ -24,7 +24,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
-#include <QPoint>
+#include <QPointF>
 #include <QRectF>
 #include <QScatterSeries>
 #include <QString>
@@ -33,6 +33,7 @@
 #include <QValueAxis>
 #include <QVariant>
 #include <QtCharts/qabstractaxis.h>
+#include <QtCharts/qabstractseries.h>
 #include <QtCore/Qt>
 #include <QtGlobal>
 #include <QtGui/qimage.h>
@@ -237,6 +238,14 @@ public:
   void clear() {
     buyEntryBySlot_.clear();
     entries_.clear();
+    reachedBarCount_ = 0;
+    visibleFirst_ = 0;
+    visibleEnd_ = 0;
+  }
+
+  void setReachedBarCount(const std::size_t barCount) {
+    reachedBarCount_ = barCount;
+    arrange();
   }
 
   void append(const ChartMarker &marker, const qreal slot,
@@ -258,7 +267,9 @@ public:
     auto glyph = std::make_unique<QGraphicsPixmapItem>(&chart_);
     glyph->setPixmap(QPixmap::fromImage(series.lightMarker()));
     glyph->setData(0, "replayTradeGlyph");
+    glyph->setData(1, slot);
     glyph->setZValue(10);
+    glyph->hide();
     glyph->setToolTip(
         tr("%1 fill — %2 — Price: %3")
             .arg(marker.isBuy ? tr("Buy ▲") : tr("Sell ▼"),
@@ -271,6 +282,7 @@ public:
     leader->setPen(QPen{series.color(), 1.0});
     leader->setData(0, "replayTradeLeader");
     leader->setZValue(9);
+    leader->hide();
     const auto firstFillTooltip = glyph->toolTip();
     if (marker.isBuy) {
       buyEntryBySlot_.emplace(slotKey, entries_.size());
@@ -285,16 +297,51 @@ public:
 
   void arrange() {
     const auto plot = chart_.plotArea();
-    if (plot.width() < 16.0 || plot.height() < 16.0) {
-      for (const auto &entry : entries_) {
+    if (plot.width() < 16.0 || plot.height() < 16.0 || reachedBarCount_ == 0 ||
+        entries_.empty()) {
+      for (auto index = visibleFirst_; index < visibleEnd_; ++index) {
+        const auto &entry = entries_.at(index);
         entry.glyph->hide();
         entry.leader->hide();
       }
+      visibleFirst_ = 0;
+      visibleEnd_ = 0;
       return;
     }
+
+    const auto *axis = qobject_cast<const QDateTimeAxis *>(
+        chart_.axes(Qt::Horizontal).front());
+    const auto minTime = static_cast<qreal>(axis->min().toMSecsSinceEpoch());
+    const auto maxTime = static_cast<qreal>(axis->max().toMSecsSinceEpoch());
+    const auto first =
+        std::lower_bound(entries_.begin(), entries_.end(), minTime,
+                         [](const Entry &entry, const qreal time) {
+                           return entry.point.x() < time;
+                         });
+    const auto lastByAxis =
+        std::upper_bound(first, entries_.end(), maxTime,
+                         [](const qreal time, const Entry &entry) {
+                           return time < entry.point.x();
+                         });
+    const auto firstUnreached = toSlotCoordinate(reachedBarCount_);
+    const auto last =
+        std::lower_bound(first, lastByAxis, firstUnreached,
+                         [](const Entry &entry, const qreal time) {
+                           return entry.point.x() < time;
+                         });
+    const auto firstIndex = static_cast<std::size_t>(first - entries_.begin());
+    const auto endIndex = static_cast<std::size_t>(last - entries_.begin());
+    for (auto index = visibleFirst_; index < visibleEnd_; ++index) {
+      if (index < firstIndex || index >= endIndex) {
+        entries_.at(index).glyph->hide();
+        entries_.at(index).leader->hide();
+      }
+    }
+
     std::unordered_map<qint64, std::size_t> buyTotals;
     std::unordered_map<qint64, std::size_t> sellTotals;
-    for (const auto &entry : entries_) {
+    for (auto it = first; it != last; ++it) {
+      const auto &entry = *it;
       auto &totals = entry.isBuy ? buyTotals : sellTotals;
       ++totals[static_cast<qint64>(entry.point.x())];
     }
@@ -302,7 +349,8 @@ public:
     std::unordered_map<qint64, std::size_t> sellOrdinals;
     const auto capacity = static_cast<std::size_t>(
         std::max(1.0, std::floor((plot.width() - 16.0) / 18.0) + 1.0));
-    for (const auto &entry : entries_) {
+    for (auto it = first; it != last; ++it) {
+      const auto &entry = *it;
       const auto key = static_cast<qint64>(entry.point.x());
       auto &totals = entry.isBuy ? buyTotals : sellTotals;
       auto &ordinals = entry.isBuy ? buyOrdinals : sellOrdinals;
@@ -337,6 +385,8 @@ public:
       entry.leader->setLine(QLineF{anchor, center});
       entry.leader->setVisible(totals[key] > 1);
     }
+    visibleFirst_ = firstIndex;
+    visibleEnd_ = endIndex;
   }
 
 private:
@@ -352,6 +402,9 @@ private:
   QChart &chart_;
   std::vector<Entry> entries_;
   std::unordered_map<qint64, std::size_t> buyEntryBySlot_;
+  std::size_t reachedBarCount_ = 0;
+  std::size_t visibleFirst_ = 0;
+  std::size_t visibleEnd_ = 0;
 };
 
 class VolumeBarLayer final : public QObject {
@@ -370,8 +423,14 @@ public:
 
   void clear() {
     entries_.clear();
+    reachedBarCount_ = 0;
     visibleFirst_ = 0;
     visibleEnd_ = 0;
+  }
+
+  void setReachedBarCount(const std::size_t barCount) {
+    reachedBarCount_ = std::min(barCount, entries_.size());
+    arrange();
   }
 
   void append(const core::Bar &bar, const qreal slot) {
@@ -381,6 +440,7 @@ public:
     rectangle->setBrush(rising ? QColor{42, 178, 121, 190}
                                : QColor{232, 82, 86, 190});
     rectangle->setData(0, "replayVolumeBar");
+    rectangle->setData(1, slot);
     rectangle->setToolTip(
         tr("Volume: %1 shares").arg(QString::number(bar.volume, 'f', 0)));
     rectangle->hide();
@@ -401,11 +461,13 @@ public:
     const auto *axis = qobject_cast<const QDateTimeAxis *>(range);
     const auto minTime = static_cast<qreal>(axis->min().toMSecsSinceEpoch());
     const auto maxTime = static_cast<qreal>(axis->max().toMSecsSinceEpoch());
+    const auto reachedEnd =
+        entries_.begin() + static_cast<std::ptrdiff_t>(reachedBarCount_);
     const auto first = std::lower_bound(
-        entries_.begin(), entries_.end(), minTime,
+        entries_.begin(), reachedEnd, minTime,
         [](const Entry &entry, const qreal time) { return entry.time < time; });
     const auto last = std::upper_bound(
-        first, entries_.end(), maxTime,
+        first, reachedEnd, maxTime,
         [](const qreal time, const Entry &entry) { return time < entry.time; });
     const auto firstIndex = static_cast<std::size_t>(first - entries_.begin());
     const auto endIndex = static_cast<std::size_t>(last - entries_.begin());
@@ -437,6 +499,7 @@ private:
   QChart &chart_;
   QLineSeries &series_;
   std::vector<Entry> entries_;
+  std::size_t reachedBarCount_ = 0;
   std::size_t visibleFirst_ = 0;
   std::size_t visibleEnd_ = 0;
 };
@@ -598,6 +661,19 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
       marker->setVisible(true);
     }
   }
+  const auto makeFutureDataMask = [](QChart &chart) {
+    auto mask = std::make_unique<QGraphicsRectItem>(&chart);
+    mask->setData(0, "replayFutureDataMask");
+    mask->setZValue(15.0);
+    mask->setPen(Qt::NoPen);
+    mask->setBrush(QColor{7, 21, 33});
+    mask->setAcceptedMouseButtons(Qt::NoButton);
+    mask->setAcceptHoverEvents(false);
+    mask->hide();
+    return mask;
+  };
+  futureDataMask_ = makeFutureDataMask(*chart_);
+  futureVolumeMask_ = makeFutureDataMask(*volumeChart_);
   resetAxes();
 }
 
@@ -611,6 +687,11 @@ void QtChartsCandlestickView::setBarWindow(
   volume_->clear();
   volumeBarLayer_->clear();
   bars_.clear();
+  presentedBarCount_ = 0;
+  renderedFirstBar_ = 0;
+  renderedEndBar_ = 0;
+  cachedBuyMarkerPoints_.clear();
+  cachedSellMarkerPoints_.clear();
   slotByTimestamp_.clear();
   viewport_.reset();
   viewport_.setReachedCount(0);
@@ -622,55 +703,51 @@ void QtChartsCandlestickView::setBarWindow(
   volumeChart_->layout()->activate();
 }
 
+void QtChartsCandlestickView::setReachedBarCount(const std::size_t barCount) {
+  const auto reachedBarCount = std::min(barCount, bars_.size());
+  if (reachedBarCount == presentedBarCount_) {
+    return;
+  }
+
+  if (reachedBarCount < presentedBarCount_) {
+    chartView_->resetWheelGesture();
+    viewport_.reset();
+  }
+  presentedBarCount_ = reachedBarCount;
+  viewport_.setReachedCount(presentedBarCount_);
+  markerLayer_->setReachedBarCount(presentedBarCount_);
+  volumeBarLayer_->setReachedBarCount(presentedBarCount_);
+  resetAxes();
+  arrangeUtcTimeLabels();
+  emit viewportModeChanged(viewport_.isFollowingLatest());
+}
+
 void QtChartsCandlestickView::appendBar(const core::Bar &bar) {
   appendBars(std::span<const core::Bar>{&bar, 1});
 }
 
 void QtChartsCandlestickView::appendBars(
     const std::span<const core::Bar> bars) {
-  QList<QCandlestickSet *> candleSets;
-  QList<QPointF> volumePoints;
   std::vector<core::Bar> validBars;
-  std::vector<std::unique_ptr<QCandlestickSet>> candleOwners;
-  candleSets.reserve(static_cast<qsizetype>(bars.size()));
-  volumePoints.reserve(static_cast<qsizetype>(bars.size()));
-  candleOwners.reserve(bars.size());
   validBars.reserve(bars.size());
   for (const auto &bar : bars) {
     if (bar.isValid()) {
-      const auto slot = toSlotCoordinate(bars_.size() + validBars.size());
-      candleOwners.emplace_back(makeCandleSet(bar, slot));
-      candleSets.push_back(candleOwners.back().get());
-      volumePoints.emplace_back(slot, bar.volume);
       validBars.push_back(bar);
     }
   }
-  if (!candleSets.empty() && candles_->append(candleSets)) {
-    for (auto &owner : candleOwners) {
-      [[maybe_unused]] auto *qtOwnedCandle = owner.release();
-    }
-    if (volumePoints.size() == 1) {
-      volume_->append(volumePoints.front());
-    } else {
-      // QXYSeries::append(list) emits one signal per point and rebuilds the
-      // hidden line geometry repeatedly while the chart is displayed.
-      auto reachedVolume = volume_->points();
-      reachedVolume.reserve(reachedVolume.size() + volumePoints.size());
-      reachedVolume.append(volumePoints);
-      volume_->replace(reachedVolume);
-    }
-    for (const auto &bar : validBars) {
-      const auto slot = toSlotCoordinate(bars_.size());
-      slotByTimestamp_.emplace(
-          static_cast<std::int64_t>(toEpochMilliseconds(bar.ts)), slot);
-      bars_.push_back(bar);
-      volumeBarLayer_->append(bar, slot);
-    }
+  for (const auto &bar : validBars) {
+    const auto slot = toSlotCoordinate(bars_.size());
+    slotByTimestamp_.emplace(
+        static_cast<std::int64_t>(toEpochMilliseconds(bar.ts)), slot);
+    bars_.push_back(bar);
+    volumeBarLayer_->append(bar, slot);
   }
+  presentedBarCount_ = bars_.size();
   viewport_.setPlotWidth(chart_->plotArea().width());
-  viewport_.setReachedCount(static_cast<std::size_t>(candles_->count()));
+  viewport_.setReachedCount(presentedBarCount_);
+  markerLayer_->setReachedBarCount(presentedBarCount_);
+  volumeBarLayer_->setReachedBarCount(presentedBarCount_);
   resetAxes();
-  volumeBarLayer_->arrange();
   arrangeUtcTimeLabels();
   emit viewportModeChanged(viewport_.isFollowingLatest());
 }
@@ -746,30 +823,45 @@ void QtChartsCandlestickView::appendMarkers(
         static_cast<std::size_t>(slot->second / slotIntervalMilliseconds);
     const auto &bar = bars_.at(barIndex);
     auto *series = marker.isBuy ? buyMarkers_ : sellMarkers_;
-    series->append(slot->second, marker.price);
+    auto &cachedPoints =
+        marker.isBuy ? cachedBuyMarkerPoints_ : cachedSellMarkerPoints_;
+    cachedPoints.emplace_back(slot->second, marker.price);
     markerLayer_->append(marker, slot->second,
                          marker.isBuy ? bar.low : bar.high, *series);
   }
+  updatePresentedMarkerSeries();
   markerLayer_->arrange();
 }
 
 void QtChartsCandlestickView::clearMarkers() {
   markerLayer_->clear();
+  markerLayer_->setReachedBarCount(presentedBarCount_);
+  cachedBuyMarkerPoints_.clear();
+  cachedSellMarkerPoints_.clear();
   buyMarkers_->clear();
   sellMarkers_->clear();
 }
 
 std::size_t QtChartsCandlestickView::candleCount() const noexcept {
-  return static_cast<std::size_t>(candles_->count());
+  return presentedBarCount_;
 }
 
 std::size_t QtChartsCandlestickView::volumePointCount() const noexcept {
-  return static_cast<std::size_t>(volume_->count());
+  return presentedBarCount_;
 }
 
 std::size_t QtChartsCandlestickView::markerCount() const noexcept {
-  return static_cast<std::size_t>(buyMarkers_->count()) +
-         static_cast<std::size_t>(sellMarkers_->count());
+  const auto reachedEnd = toSlotCoordinate(presentedBarCount_);
+  const auto reachedCount = [reachedEnd](const std::vector<QPointF> &points) {
+    return static_cast<std::size_t>(
+        std::lower_bound(points.begin(), points.end(), reachedEnd,
+                         [](const QPointF &point, const qreal slot) {
+                           return point.x() < slot;
+                         }) -
+        points.begin());
+  };
+  return reachedCount(cachedBuyMarkerPoints_) +
+         reachedCount(cachedSellMarkerPoints_);
 }
 
 ReplayVisibleSlots QtChartsCandlestickView::visibleSlots() const {
@@ -843,8 +935,9 @@ void QtChartsCandlestickView::setDailyTimeframe(const bool daily) {
 }
 
 void QtChartsCandlestickView::resetAxes() {
+  updateVisibleSeries();
   candles_->setMaximumColumnWidth(viewport_.slotWidth() * 0.75);
-  if (candles_->count() == 0) {
+  if (presentedBarCount_ == 0) {
     const auto now = QDateTime::currentDateTimeUtc();
     axisX_->setRange(now.addDays(-1), now);
     axisY_->setRange(0.0, 1.0);
@@ -886,9 +979,112 @@ void QtChartsCandlestickView::resetAxes() {
     axisY_->setRange(minPrice - padding, maxPrice + padding);
     volumeAxis_->setRange(0.0, std::max(1.0, maxVolume * 1.08));
   }
-  axisX_->setTickCount(candles_->count() < 3 ? 3 : 5);
+  axisX_->setTickCount(presentedBarCount_ < 3 ? 3 : 5);
   volumeAxisX_->setTickCount(axisX_->tickCount());
   volumeBarLayer_->arrange();
+  markerLayer_->arrange();
+  updateFutureDataMasks();
+}
+
+void QtChartsCandlestickView::updatePresentedMarkerSeries() {
+  const auto visible = viewport_.visibleSlots();
+  const auto firstVisibleSlot = toSlotCoordinate(visible.first);
+  const auto endVisibleSlot = toSlotCoordinate(visible.end);
+  const auto replaceVisiblePoints =
+      [firstVisibleSlot, endVisibleSlot](
+          const std::vector<QPointF> &cachedPoints, QScatterSeries &series) {
+        const auto first = std::lower_bound(
+            cachedPoints.begin(), cachedPoints.end(), firstVisibleSlot,
+            [](const QPointF &point, const qreal slot) {
+              return point.x() < slot;
+            });
+        const auto end =
+            std::lower_bound(first, cachedPoints.end(), endVisibleSlot,
+                             [](const QPointF &point, const qreal slot) {
+                               return point.x() < slot;
+                             });
+        auto points = QList<QPointF>{};
+        points.reserve(static_cast<qsizetype>(end - first));
+        for (auto it = first; it != end; ++it) {
+          points.append(*it);
+        }
+        if (series.points() != points) {
+          series.replace(points);
+        }
+      };
+  replaceVisiblePoints(cachedBuyMarkerPoints_, *buyMarkers_);
+  replaceVisiblePoints(cachedSellMarkerPoints_, *sellMarkers_);
+}
+
+void QtChartsCandlestickView::updateVisibleSeries() {
+  const auto visible = viewport_.visibleSlots();
+  const auto first = visible.first;
+  const auto end = std::min(visible.end, presentedBarCount_);
+  if (first == renderedFirstBar_ && end == renderedEndBar_ &&
+      candles_->count() == static_cast<qsizetype>(end - first) &&
+      volume_->count() == static_cast<qsizetype>(end - first)) {
+    updatePresentedMarkerSeries();
+    return;
+  }
+
+  auto candleSets = QList<QCandlestickSet *>{};
+  auto candleOwners = std::vector<std::unique_ptr<QCandlestickSet>>{};
+  candleSets.reserve(static_cast<qsizetype>(end - first));
+  candleOwners.reserve(end - first);
+  auto volumePoints = QList<QPointF>{};
+  volumePoints.reserve(static_cast<qsizetype>(end - first));
+  for (auto index = first; index < end; ++index) {
+    const auto slot = toSlotCoordinate(index);
+    candleOwners.emplace_back(makeCandleSet(bars_.at(index), slot));
+    candleSets.append(candleOwners.back().get());
+    volumePoints.append({slot, bars_.at(index).volume});
+  }
+
+  candles_->clear();
+  if (!candleSets.isEmpty() && !candles_->append(candleSets)) {
+    return;
+  }
+  for (auto &owner : candleOwners) {
+    [[maybe_unused]] auto *qtOwnedCandle = owner.release();
+  }
+  volume_->replace(volumePoints);
+  renderedFirstBar_ = first;
+  renderedEndBar_ = end;
+  updatePresentedMarkerSeries();
+}
+
+void QtChartsCandlestickView::updateFutureDataMasks() {
+  const auto hasUnreachedBars = presentedBarCount_ < bars_.size();
+  const auto updateMask = [this, hasUnreachedBars](
+                              QChart &chart, QAbstractSeries &series,
+                              QValueAxis &axisY, QGraphicsRectItem &mask) {
+    const auto plot = chart.plotArea();
+    if (!hasUnreachedBars || plot.width() < 1.0 || plot.height() < 1.0) {
+      mask.hide();
+      return;
+    }
+    if (presentedBarCount_ == 0) {
+      mask.setRect(plot);
+      mask.show();
+      return;
+    }
+    const auto firstUnreachedSlot = toSlotCoordinate(presentedBarCount_);
+    const auto position =
+        chart.mapToPosition({firstUnreachedSlot, axisY.min()}, &series);
+    if (!std::isfinite(position.x())) {
+      mask.hide();
+      return;
+    }
+    const auto left = std::clamp(position.x(), plot.left(), plot.right());
+    if (plot.right() - left < 1.0) {
+      mask.hide();
+      return;
+    }
+    mask.setRect(QRectF{left, plot.top(), plot.right() - left, plot.height()});
+    mask.show();
+  };
+  updateMask(*chart_, *candles_, *axisY_, *futureDataMask_);
+  updateMask(*volumeChart_, *volume_, *volumeAxis_, *futureVolumeMask_);
 }
 
 void QtChartsCandlestickView::alignVolumePlot() {
