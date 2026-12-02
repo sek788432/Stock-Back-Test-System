@@ -2,6 +2,7 @@
 
 #include "Bte/Core/Bar.h"
 
+#include <cstddef>
 #include <optional>
 #include <span>
 
@@ -26,6 +27,7 @@ public:
   IChartView &operator=(IChartView &&) = delete;
 
   virtual void setBarWindow(std::span<const core::Bar> visible) = 0;
+  virtual void setReachedBarCount(std::size_t barCount) = 0;
   virtual void appendBar(const core::Bar &bar) = 0;
   virtual void appendBars(std::span<const core::Bar> bars) = 0;
   virtual void setMarkers(std::span<const ChartMarker> markers) = 0;

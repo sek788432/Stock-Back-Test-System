@@ -245,7 +245,9 @@ struct ReplayTab::State final {
   std::unique_ptr<bindings::ResultReplayRequests> openRequests;
   std::shared_ptr<bindings::ResultReplay> resultReplay;
   const bindings::ResultReplay *chartedResultReplay = nullptr;
-  std::size_t chartedFrameCount = 0;
+  std::optional<bool> chartedDailyTimeframe;
+  std::size_t cachedFrameCount = 0;
+  std::size_t presentedFrameCount = 0;
   std::function<void(const QString &, std::optional<core::Timestamp>, bool)>
       requestOpen;
   std::function<void()> reloadCatalog;
@@ -486,7 +488,9 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
         setup.resultTimeframeCombo->currentIndex() != 0);
     if (state_->resultReplay == nullptr) {
       state_->chartedResultReplay = nullptr;
-      state_->chartedFrameCount = 0;
+      state_->chartedDailyTimeframe.reset();
+      state_->cachedFrameCount = 0;
+      state_->presentedFrameCount = 0;
       chart.chartView->setBarWindow({});
       chart.chartView->clearMarkers();
       playback.progress->setValue(0);
@@ -507,33 +511,57 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
     const auto frames = state_->resultReplay->timeline();
     const auto presentedFrameCount =
         std::min(frames.size(), state_->resultReplay->currentIndex() + 1);
-    const auto mustReplaceChartTimeline =
+    const auto resultChanged =
         state_->chartedResultReplay != state_->resultReplay.get() ||
-        presentedFrameCount < state_->chartedFrameCount;
-    const auto firstChangedFrame =
-        mustReplaceChartTimeline ? std::size_t{0} : state_->chartedFrameCount;
-    std::vector<ChartMarker> markers;
-    std::vector<core::Bar> bars;
-    bars.reserve(presentedFrameCount - firstChangedFrame);
-    for (auto index = firstChangedFrame; index < presentedFrameCount; ++index) {
-      const auto &frame = frames[index];
-      bars.push_back(frame.candle);
-      for (const auto &fill : frame.fills) {
-        markers.push_back({.timestamp = fill.timestamp,
-                           .price = fill.price,
-                           .isBuy = fill.isBuy,
-                           .candleTimestamp = frame.candle.ts});
+        (state_->chartedDailyTimeframe.has_value() &&
+         *state_->chartedDailyTimeframe !=
+             (setup.resultTimeframeCombo->currentIndex() != 0));
+    const auto previousCachedFrameCount = state_->cachedFrameCount;
+    const auto previousPresentedFrameCount = state_->presentedFrameCount;
+    const auto movingBackward =
+        !resultChanged && presentedFrameCount < previousPresentedFrameCount;
+    if (resultChanged) {
+      auto bars = std::vector<core::Bar>{};
+      auto markers = std::vector<ChartMarker>{};
+      bars.reserve(presentedFrameCount);
+      for (auto index = std::size_t{0}; index < presentedFrameCount; ++index) {
+        const auto &frame = frames[index];
+        bars.push_back(frame.candle);
+        for (const auto &fill : frame.fills) {
+          markers.push_back({.timestamp = fill.timestamp,
+                             .price = fill.price,
+                             .isBuy = fill.isBuy,
+                             .candleTimestamp = frame.candle.ts});
+        }
       }
-    }
-    if (mustReplaceChartTimeline) {
       chart.chartView->setBarWindow(bars);
       chart.chartView->setMarkers(markers);
-    } else if (!bars.empty()) {
+      state_->cachedFrameCount = presentedFrameCount;
+    } else if (presentedFrameCount > previousCachedFrameCount) {
+      auto bars = std::vector<core::Bar>{};
+      auto markers = std::vector<ChartMarker>{};
+      bars.reserve(presentedFrameCount - previousCachedFrameCount);
+      for (auto index = previousCachedFrameCount; index < presentedFrameCount;
+           ++index) {
+        const auto &frame = frames[index];
+        bars.push_back(frame.candle);
+        for (const auto &fill : frame.fills) {
+          markers.push_back({.timestamp = fill.timestamp,
+                             .price = fill.price,
+                             .isBuy = fill.isBuy,
+                             .candleTimestamp = frame.candle.ts});
+        }
+      }
       chart.chartView->appendBars(bars);
       chart.chartView->appendMarkers(markers);
+      state_->cachedFrameCount = presentedFrameCount;
+    } else if (presentedFrameCount != previousPresentedFrameCount) {
+      chart.chartView->setReachedBarCount(presentedFrameCount);
     }
     state_->chartedResultReplay = state_->resultReplay.get();
-    state_->chartedFrameCount = presentedFrameCount;
+    state_->chartedDailyTimeframe =
+        setup.resultTimeframeCombo->currentIndex() != 0;
+    state_->presentedFrameCount = presentedFrameCount;
     playback.progress->setValue(state_->resultReplay->progressPercent());
     const auto *frame = state_->resultReplay->current();
     if (frame == nullptr) {
@@ -571,19 +599,31 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
                      .arg(state_->resultReplay->totalFrames()));
     setup.partialLabel->setVisible(frame->partialUtcDay);
 
-    if (mustReplaceChartTimeline) {
+    if (resultChanged) {
       tradeLog.table->setRowCount(0);
+    } else if (movingBackward) {
+      auto removedTradeRows = 0;
+      for (auto index = presentedFrameCount;
+           index < previousPresentedFrameCount;
+           ++index) {
+        removedTradeRows += static_cast<int>(frames[index].fills.size());
+      }
+      tradeLog.table->setRowCount(
+          std::max(0, tradeLog.table->rowCount() - removedTradeRows));
     }
     auto nextTradeRow = tradeLog.table->rowCount();
     auto addedTradeRows = 0;
-    for (auto index = firstChangedFrame; index < presentedFrameCount; ++index) {
+    const auto firstTradeFrame = resultChanged    ? std::size_t{0}
+                                 : movingBackward ? presentedFrameCount
+                                                  : previousPresentedFrameCount;
+    for (auto index = firstTradeFrame; index < presentedFrameCount; ++index) {
       addedTradeRows += static_cast<int>(frames[index].fills.size());
     }
     if (addedTradeRows != 0) {
       tradeLog.table->setRowCount(nextTradeRow + addedTradeRows);
     }
     QSignalBlocker cellUpdates{tradeLog.table->model()};
-    for (auto index = firstChangedFrame; index < presentedFrameCount; ++index) {
+    for (auto index = firstTradeFrame; index < presentedFrameCount; ++index) {
       for (const auto &fill : frames[index].fills) {
         const auto milliseconds =
             std::chrono::duration_cast<std::chrono::milliseconds>(

@@ -126,6 +126,7 @@ private slots:
   void progressivePlaybackDoesNotAccumulateLeftMargins();
   void dragReviewsReachedHistoryUntilFollowLatest();
   void fitReachedBarsShowsSmallPrefixAndKeepsFullCounts();
+  void qtSeriesContainOnlyVisibleWindowWhileLogicalCountsKeepFullHistory();
   void appendBarAddsOneCandle();
   void appendBarsAddsAPlaybackBatch();
   void batchVolumeUpdateAvoidsPerPointGeometryRebuilds();
@@ -202,7 +203,7 @@ void QtChartsCandlestickViewTest::
       auto *series =
           qobject_cast<QCandlestickSeries *>(price->chart()->series().front());
       QVERIFY(series != nullptr);
-      const auto *last = series->sets().at(static_cast<qsizetype>(reached - 1));
+      const auto *last = series->sets().back();
       const auto bodyPixels = renderedCandleBodyPixels(*price, *series, *last);
       QVERIFY2(bodyPixels >= 16 && bodyPixels <= 20,
                qPrintable(QString{"Width %1, reached %2: candle body occupies "
@@ -213,7 +214,9 @@ void QtChartsCandlestickViewTest::
       if (reached == 1) {
         view.zoomIn();
         QCoreApplication::processEvents();
-        QVERIFY(renderedCandleBodyPixels(*price, *series, *last) > bodyPixels);
+        const auto *zoomedLast = series->sets().back();
+        QVERIFY(renderedCandleBodyPixels(*price, *series, *zoomedLast) >
+                bodyPixels);
       }
     }
   }
@@ -679,8 +682,10 @@ void QtChartsCandlestickViewTest::longRangeDoesNotTruncateCandles() {
       qobject_cast<QCandlestickSeries *>(price->chart()->series().front());
   QVERIFY(series != nullptr);
   const auto sets = series->sets();
-  const auto *penultimate = sets.at(candleCount - 2);
-  const auto *last = sets.at(candleCount - 1);
+  QCOMPARE(sets.size(),
+           static_cast<qsizetype>(visible.end - visible.first));
+  const auto *penultimate = sets.at(sets.size() - 2);
+  const auto *last = sets.back();
   const auto penultimateX =
       price->chart()
           ->mapToPosition({penultimate->timestamp(), penultimate->close()},
@@ -1184,6 +1189,60 @@ void QtChartsCandlestickViewTest::
   QCOMPARE(view.visibleSlots().end, bars.size());
   QCOMPARE(view.candleCount(), bars.size());
   QCOMPARE(view.volumePointCount(), bars.size());
+}
+
+void QtChartsCandlestickViewTest::
+    qtSeriesContainOnlyVisibleWindowWhileLogicalCountsKeepFullHistory() {
+  bte::frontend::QtChartsCandlestickView view;
+  view.resize(900, 600);
+  std::vector<bte::core::Bar> bars;
+  bars.reserve(2'000);
+  for (auto index = 0; index < 2'000; ++index) {
+    auto bar = makeBar(1, 100.0, 104.0);
+    bar.ts += std::chrono::hours{index};
+    bars.push_back(bar);
+  }
+  view.setBarWindow(bars);
+  view.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&view));
+  QCoreApplication::processEvents();
+
+  auto *price = chartViewport(view);
+  auto *volume = view.findChild<QChartView *>("replayVolumeChartView");
+  QVERIFY(volume != nullptr);
+  auto *candles =
+      qobject_cast<QCandlestickSeries *>(price->chart()->series().front());
+  auto *shares =
+      qobject_cast<QLineSeries *>(volume->chart()->series().front());
+  QVERIFY(candles != nullptr);
+  QVERIFY(shares != nullptr);
+
+  const auto assertSeriesWindowMatchesViewport = [&] {
+    const auto visible = view.visibleSlots();
+    const auto expectedCount =
+        static_cast<qsizetype>(visible.end - visible.first);
+    QCOMPARE(candles->count(), expectedCount);
+    QCOMPARE(shares->count(), expectedCount);
+    QCOMPARE(candles->sets().front()->timestamp(),
+             static_cast<qreal>(visible.first) * 3'600'000.0);
+    QCOMPARE(shares->points().front().x(),
+             static_cast<qreal>(visible.first) * 3'600'000.0);
+    QVERIFY(expectedCount < static_cast<qsizetype>(bars.size()));
+  };
+
+  QCOMPARE(view.candleCount(), bars.size());
+  QCOMPARE(view.volumePointCount(), bars.size());
+  assertSeriesWindowMatchesViewport();
+
+  view.zoomIn();
+  QCoreApplication::processEvents();
+  assertSeriesWindowMatchesViewport();
+
+  view.setReachedBarCount(500);
+  QCoreApplication::processEvents();
+  QCOMPARE(view.candleCount(), 500U);
+  QCOMPARE(view.volumePointCount(), 500U);
+  assertSeriesWindowMatchesViewport();
 }
 
 void QtChartsCandlestickViewTest::appendBarAddsOneCandle() {

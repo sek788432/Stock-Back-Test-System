@@ -5,6 +5,7 @@
 #include "Bte/Frontend/ReplayBarViewport.h"
 
 #include <QObject>
+#include <QPointF>
 #include <QWidget>
 
 #include <array>
@@ -19,6 +20,7 @@ class QChart;
 class QChartView;
 class QCandlestickSeries;
 class QDateTimeAxis;
+class QGraphicsRectItem;
 class QGraphicsSimpleTextItem;
 class QLineSeries;
 class QScatterSeries;
@@ -42,6 +44,7 @@ public:
   QtChartsCandlestickView &operator=(QtChartsCandlestickView &&) = delete;
 
   void setBarWindow(std::span<const core::Bar> visible) override;
+  void setReachedBarCount(std::size_t barCount) override;
   void appendBar(const core::Bar &bar) override;
   void appendBars(std::span<const core::Bar> bars) override;
   void setMarkers(std::span<const ChartMarker> markers) override;
@@ -70,6 +73,9 @@ private:
   void zoomAt(double factor, double anchorFraction);
   void panByPixels(double pixelDelta);
   void resetAxes();
+  void updateVisibleSeries();
+  void updateFutureDataMasks();
+  void updatePresentedMarkerSeries();
   void alignVolumePlot();
   void arrangeUtcTimeLabels();
 
@@ -87,6 +93,8 @@ private:
   QValueAxis *volumeAxis_ = nullptr;
   std::unique_ptr<TradeMarkerLayer> markerLayer_;
   std::unique_ptr<VolumeBarLayer> volumeBarLayer_;
+  std::unique_ptr<QGraphicsRectItem> futureDataMask_;
+  std::unique_ptr<QGraphicsRectItem> futureVolumeMask_;
   std::array<QGraphicsSimpleTextItem *, 5> utcTimeLabels_{};
   bool dailyTimeframe_ = false;
   ReplayBarViewport viewport_;
@@ -94,7 +102,12 @@ private:
   double lastPlotHeight_ = 0.0;
   double reservedLabelWidth_ = 0.0;
   std::vector<core::Bar> bars_;
+  std::vector<QPointF> cachedBuyMarkerPoints_;
+  std::vector<QPointF> cachedSellMarkerPoints_;
   std::unordered_map<std::int64_t, double> slotByTimestamp_;
+  std::size_t presentedBarCount_ = 0;
+  std::size_t renderedFirstBar_ = 0;
+  std::size_t renderedEndBar_ = 0;
 };
 
 } // namespace bte::frontend
