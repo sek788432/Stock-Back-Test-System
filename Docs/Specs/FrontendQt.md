@@ -88,6 +88,19 @@ the buffer. A dirty-buffer replacement presents **Save Draft**, **Discard**,
 and **Cancel**. Validation displays stable error codes and source line/column
 as selectable plain text.
 
+The source workspace is editor-first: its compact Parameters rail sits beside
+the line-numbered, monospaced Python editor at page widths of 960 logical
+pixels and above, and stacks above the editor below that threshold. The editor
+does not wrap long source lines or rewrite the UTF-8 source for highlighting;
+it supports the existing 1 MiB draft limit. Load/Export/Save Draft are grouped
+as file actions, Validate/Cancel are secondary validation actions, and **Use
+in Backtest** is the primary handoff. Draft persistence feedback and current
+validation/operation feedback use separate accessible status labels, so
+autosave success or failure cannot replace validation progress, cancellation,
+or source errors. Empty diagnostics remain hidden; non-empty diagnostics open
+in a collapsed, keyboard-operable disclosure with selectable and copyable
+text.
+
 **Use in Backtest** copies the current draft and parameters into Backtest setup
 and switches pages; it never asks for consent or starts execution. At Run or
 Verify time, the app freezes source, API/template versions, parameters, and the
@@ -482,8 +495,11 @@ their exact paths are not a current contract.
 Current registered frontend tests cover the application shell, current Backtest
 page, bar-only and result-backed Replay states, asynchronous switching and
 destruction, the Qt Charts candle/volume/marker adapter, and Bindings result
-frames. The first Python Strategy milestone also covers draft editing,
-import/export, validation and consent flows, plus a managed-runtime GUI
+frames. The Python Strategy milestone also covers status ownership during
+autosave/cancellation, the standalone line-numbered syntax editor, responsive
+workspace geometry at the 960 px threshold, diagnostics keyboard/copy behavior,
+and action reachability at supported desktop sizes. It also covers draft
+editing, import/export, validation and consent flows, plus a managed-runtime GUI
 backtest that saves and opens the ordinary result in Replay when the runtime is
 available. These tests do not prove saved Strategy/complete Result library
 pages, the full five-row editor, or the project-owned release chart.

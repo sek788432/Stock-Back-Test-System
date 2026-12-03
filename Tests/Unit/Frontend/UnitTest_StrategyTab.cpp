@@ -9,6 +9,7 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QByteArray>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileDialog>
@@ -24,6 +25,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 
 #include <array>
 #include <atomic>
@@ -122,6 +124,10 @@ private slots:
   void acceptsSourceAtTheOneMiBLimit();
   void restoresOneMiBSourceAfterJsonEscaping();
   void autosavesAfterFiveHundredMillisecondsOfIdle();
+  void autosaveDoesNotOverwritePendingValidationStatus();
+  void autosaveDoesNotOverwriteValidationFailure();
+  void invalidDraftAutosaveDoesNotOverwriteOperationStatus();
+  void draftWriteFailureDoesNotReplaceValidationStatus();
   void savesDirtyDraftBeforeLoadingReplacementWhenRequested();
   void discardsDirtyDraftBeforeLoadingReplacementWhenRequested();
   void keepsDirtyDraftWhenReplacementIsCanceled();
@@ -140,6 +146,9 @@ private slots:
   void exportsNormalizedUtf8SourceAtomically();
   void reportsWhenThePythonExportDestinationCannotBeWritten();
   void rejectsUnpairedSurrogatesBeforeValidationOrExport();
+  void strategyWorkspaceReflowsAtResponsiveThreshold();
+  void diagnosticsDisclosureIsHiddenWhenEmptyAndKeyboardOperableWhenPresent();
+  void strategyActionsRemainReachableAtSupportedSizes();
   void builtInSampleHandlesIncompleteHistoryAndEmitsValidOrder();
   void preservesUnrecoverableDraftsWhenTheTabCloses();
 };
@@ -182,7 +191,7 @@ void StrategyTabTest::exposesSampleAndPersistsRecoverableDrafts() {
       recovered.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
   QVERIFY(editor != nullptr);
   QCOMPARE(editor->toPlainText(), QString{"first generation = True\n"});
-  QVERIFY(recovered.findChild<QLabel *>("pythonStrategyStatusLabel")
+  QVERIFY(recovered.findChild<QLabel *>("pythonStrategyDraftStatusLabel")
               ->text()
               .contains("recovered the previous valid generation"));
   QFile oversizedNumber{
@@ -234,7 +243,7 @@ void StrategyTabTest::invalidDraftsRemainUntouchedAndFallBackToEmptyEditor() {
     bte::frontend::StrategyTab recovered{caseDirectory, {}};
 
     QCOMPARE(recovered.sourceUtf8(), std::string{});
-    QVERIFY(recovered.findChild<QLabel *>("pythonStrategyStatusLabel")
+    QVERIFY(recovered.findChild<QLabel *>("pythonStrategyDraftStatusLabel")
                 ->text()
                 .contains("preserved for diagnosis"));
     QFile preserved{QString::fromStdString(currentPath.string())};
@@ -266,9 +275,11 @@ void StrategyTabTest::saveDraftButtonReportsInvalidSource() {
   auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
   auto *save = tab.findChild<QPushButton *>("pythonStrategySaveDraftButton");
   auto *status = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
+  auto *draftStatus = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
   QVERIFY(editor != nullptr);
   QVERIFY(save != nullptr);
   QVERIFY(status != nullptr);
+  QVERIFY(draftStatus != nullptr);
   QVERIFY(tab.saveDraft());
 
   QFile original{
@@ -280,7 +291,11 @@ void StrategyTabTest::saveDraftButtonReportsInvalidSource() {
   editor->clear();
   QTest::mouseClick(save, Qt::LeftButton);
 
-  QVERIFY(status->text().contains("Cannot save the Python Strategy draft"));
+  QCOMPARE(status->text(),
+           QString{"Draft changed; validate again to check this version."});
+  QCOMPARE(draftStatus->text(),
+           QString{"Draft was not saved because its source or parameters are "
+                   "invalid"});
   QFile preserved{
       QString::fromStdString((drafts / "python-draft.json").string())};
   QVERIFY(preserved.open(QIODevice::ReadOnly));
@@ -431,6 +446,160 @@ void StrategyTabTest::autosavesAfterFiveHundredMillisecondsOfIdle() {
   const auto saved = QString::fromUtf8(draft.readAll());
   QVERIFY(saved.contains("second idle generation = True"));
   QVERIFY(!saved.contains("first idle generation = True"));
+}
+
+void StrategyTabTest::autosaveDoesNotOverwritePendingValidationStatus() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  std::atomic_bool started = false;
+  std::atomic_bool observedCancellation = false;
+  bte::frontend::StrategyTab tab{
+      std::filesystem::path{directory.path().toStdString()},
+      [&started, &observedCancellation](
+          const bte::bindings::PythonStrategyConfiguration &,
+          const bte::core::CancellationToken &cancellation) {
+        started.store(true);
+        while (!cancellation.isCancellationRequested()) {
+          std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        observedCancellation.store(true);
+        return bte::core::Result<void>{bte::core::makeError(
+            bte::core::ErrorCode::cancelled, "validation canceled")};
+      },
+      [](const std::string &) { return true; }};
+  auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  auto *validate = tab.findChild<QPushButton *>("pythonStrategyValidateButton");
+  auto *cancel =
+      tab.findChild<QPushButton *>("pythonStrategyCancelValidationButton");
+  auto *operationStatus = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
+  auto *draftStatus = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
+  QVERIFY(editor != nullptr);
+  QVERIFY(validate != nullptr);
+  QVERIFY(cancel != nullptr);
+  QVERIFY(operationStatus != nullptr);
+  QVERIFY(draftStatus != nullptr);
+
+  editor->setPlainText("def create_strategy(params):\n    return None\n");
+  QTest::mouseClick(validate, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil([&started] { return started.load(); },
+                               std::chrono::milliseconds{5000}));
+  QVERIFY(operationStatus->text().contains("Validating"));
+  QVERIFY(bte::test::waitUntil(
+      [draftStatus] { return draftStatus->text() == "Draft saved"; },
+      std::chrono::milliseconds{2000}));
+  const auto pendingStatusSurvivedAutosave =
+      operationStatus->text().contains("Validating");
+
+  QTest::mouseClick(cancel, Qt::LeftButton);
+  QCOMPARE(operationStatus->text(), QString{"Cancel requested…"});
+  QVERIFY(bte::test::waitUntil(
+      [&observedCancellation, validate] {
+        return observedCancellation.load() && validate->isEnabled();
+      },
+      std::chrono::milliseconds{5000}));
+  QVERIFY(pendingStatusSurvivedAutosave);
+  QCOMPARE(draftStatus->text(), QString{"Draft saved"});
+}
+
+void StrategyTabTest::autosaveDoesNotOverwriteValidationFailure() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  bte::frontend::StrategyTab tab{
+      std::filesystem::path{directory.path().toStdString()},
+      [](const bte::bindings::PythonStrategyConfiguration &,
+         const bte::core::CancellationToken &) {
+        return bte::core::Result<void>{bte::core::makeError(
+            bte::core::ErrorCode::invalidArgument, "strategy rejected")};
+      },
+      [](const std::string &) { return true; }};
+  auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  auto *validate = tab.findChild<QPushButton *>("pythonStrategyValidateButton");
+  auto *operationStatus = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
+  auto *draftStatus = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
+  QVERIFY(editor != nullptr);
+  QVERIFY(validate != nullptr);
+  QVERIFY(operationStatus != nullptr);
+  QVERIFY(draftStatus != nullptr);
+
+  editor->setPlainText("def create_strategy(params):\n    return None\n");
+  QTest::mouseClick(validate, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil(
+      [operationStatus] {
+        return operationStatus->text() == "Validation failed";
+      },
+      std::chrono::milliseconds{5000}));
+  QVERIFY(tab.autosaveDraft());
+
+  QCOMPARE(operationStatus->text(), QString{"Validation failed"});
+  QCOMPARE(draftStatus->text(), QString{"Draft saved"});
+}
+
+void StrategyTabTest::invalidDraftAutosaveDoesNotOverwriteOperationStatus() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  bte::frontend::StrategyTab tab{
+      std::filesystem::path{directory.path().toStdString()}, {}};
+  auto *fastPeriod =
+      tab.findChild<QSpinBox *>("pythonStrategyFastPeriodSpinBox");
+  auto *slowPeriod =
+      tab.findChild<QSpinBox *>("pythonStrategySlowPeriodSpinBox");
+  auto *operationStatus = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
+  auto *draftStatus = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
+  QVERIFY(fastPeriod != nullptr);
+  QVERIFY(slowPeriod != nullptr);
+  QVERIFY(operationStatus != nullptr);
+  QVERIFY(draftStatus != nullptr);
+  QVERIFY(fastPeriod->value() < slowPeriod->value());
+
+  fastPeriod->setValue(slowPeriod->value());
+  const auto expectedOperationStatus =
+      QString{"Draft changed; validate again to check this version."};
+  QCOMPARE(operationStatus->text(), expectedOperationStatus);
+  QVERIFY(bte::test::waitUntil(
+      [draftStatus] {
+        return draftStatus->text().contains("not saved", Qt::CaseInsensitive);
+      },
+      std::chrono::milliseconds{2000}));
+
+  QCOMPARE(operationStatus->text(), expectedOperationStatus);
+}
+
+void StrategyTabTest::draftWriteFailureDoesNotReplaceValidationStatus() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  const auto draftDirectory = root / "drafts";
+  QVERIFY(std::filesystem::create_directories(draftDirectory));
+  QVERIFY(
+      std::filesystem::create_directory(draftDirectory / "python-draft.json"));
+  bte::frontend::StrategyTab tab{
+      draftDirectory,
+      [](const bte::bindings::PythonStrategyConfiguration &,
+         const bte::core::CancellationToken &) {
+        return bte::core::Result<void>{bte::core::makeError(
+            bte::core::ErrorCode::invalidArgument, "strategy rejected")};
+      },
+      [](const std::string &) { return true; }};
+  auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  auto *validate = tab.findChild<QPushButton *>("pythonStrategyValidateButton");
+  auto *operationStatus = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
+  auto *draftStatus = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
+  QVERIFY(editor != nullptr);
+  QVERIFY(validate != nullptr);
+  QVERIFY(operationStatus != nullptr);
+  QVERIFY(draftStatus != nullptr);
+
+  editor->setPlainText("def create_strategy(params):\n    return None\n");
+  QTest::mouseClick(validate, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil(
+      [operationStatus] {
+        return operationStatus->text() == "Validation failed";
+      },
+      std::chrono::milliseconds{5000}));
+
+  QVERIFY(!tab.saveDraft());
+  QCOMPARE(operationStatus->text(), QString{"Validation failed"});
+  QVERIFY(draftStatus->text().contains("Cannot atomically write"));
 }
 
 void StrategyTabTest::savesDirtyDraftBeforeLoadingReplacementWhenRequested() {
@@ -894,7 +1063,7 @@ void StrategyTabTest::cancellationReachesTheValidationWorker() {
         return observedCancellation.load() && validate->isEnabled();
       },
       std::chrono::milliseconds{5000}));
-  QCOMPARE(status->text(), QString{"Validation failed"});
+  QCOMPARE(status->text(), QString{"Validation canceled"});
   QCOMPARE(diagnostics->toPlainText(), QString{"validation canceled"});
   QVERIFY(!cancel->isEnabled());
 }
@@ -911,7 +1080,7 @@ void StrategyTabTest::cannotSaveDraftWhenItsDestinationIsUnavailable() {
   tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor")
       ->setPlainText("def create_strategy(params):\n    return None\n");
   QVERIFY(!tab.saveDraft());
-  QVERIFY(tab.findChild<QLabel *>("pythonStrategyStatusLabel")
+  QVERIFY(tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel")
               ->text()
               .contains("Cannot atomically write the Strategy draft"));
 }
@@ -924,7 +1093,7 @@ void StrategyTabTest::autosaveReportsWhenItsDraftDirectoryIsUnavailable() {
   QVERIFY(writeSourceFile(blockedDirectory, QByteArray{"not a directory"}));
   bte::frontend::StrategyTab tab{blockedDirectory, {}};
   auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
-  auto *status = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
+  auto *status = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
   QVERIFY(editor != nullptr);
   QVERIFY(status != nullptr);
 
@@ -933,7 +1102,7 @@ void StrategyTabTest::autosaveReportsWhenItsDraftDirectoryIsUnavailable() {
   QVERIFY(bte::test::waitUntil(
       [status] {
         return status->text().contains(
-            "Cannot save draft to the local data folder");
+            "Cannot atomically write the Strategy draft");
       },
       std::chrono::milliseconds{2000}));
   QVERIFY(std::filesystem::is_regular_file(blockedDirectory));
@@ -947,7 +1116,7 @@ void StrategyTabTest::
   const auto draftDirectory = root / "drafts";
   bte::frontend::StrategyTab tab{draftDirectory, {}};
   auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
-  auto *status = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
+  auto *status = tab.findChild<QLabel *>("pythonStrategyDraftStatusLabel");
   QVERIFY(editor != nullptr);
   QVERIFY(status != nullptr);
   editor->setPlainText("first valid generation\n");
@@ -1103,6 +1272,141 @@ void StrategyTabTest::rejectsUnpairedSurrogatesBeforeValidationOrExport() {
   QVERIFY(!tab.exportSourceFile(exportPath));
   QVERIFY(status->text().contains("Source must be valid UTF-8"));
   QVERIFY(!std::filesystem::exists(exportPath));
+}
+
+void StrategyTabTest::strategyWorkspaceReflowsAtResponsiveThreshold() {
+  bte::frontend::StrategyTab tab;
+  auto *parameters = tab.findChild<QWidget *>("pythonStrategyParameters");
+  auto *editor = tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(parameters != nullptr);
+  QVERIFY(editor != nullptr);
+  tab.show();
+
+  tab.resize(959, 768);
+  QApplication::processEvents();
+  const auto narrowParameters = parameters->mapTo(&tab, QPoint{0, 0});
+  const auto narrowEditor = editor->mapTo(&tab, QPoint{0, 0});
+  QVERIFY(narrowParameters.y() < narrowEditor.y());
+
+  tab.resize(960, 768);
+  QApplication::processEvents();
+  const auto wideParameters = parameters->mapTo(&tab, QPoint{0, 0});
+  const auto wideEditor = editor->mapTo(&tab, QPoint{0, 0});
+  QVERIFY(wideParameters.x() < wideEditor.x());
+  QVERIFY(parameters->geometry().right() < editor->geometry().left());
+}
+
+void StrategyTabTest::
+    diagnosticsDisclosureIsHiddenWhenEmptyAndKeyboardOperableWhenPresent() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  bte::frontend::StrategyTab tab{
+      std::filesystem::path{directory.path().toStdString()},
+      [](const bte::bindings::PythonStrategyConfiguration &,
+         const bte::core::CancellationToken &) {
+        return bte::core::Result<void>{
+            bte::core::makeError(bte::core::ErrorCode::invalidArgument,
+                                 "Validation detail remains selectable.")};
+      },
+      [](const std::string &) { return true; }};
+  auto *disclosure =
+      tab.findChild<QToolButton *>("pythonStrategyDiagnosticsDisclosure");
+  auto *diagnostics =
+      tab.findChild<QPlainTextEdit *>("pythonStrategyDiagnostics");
+  auto *validate = tab.findChild<QPushButton *>("pythonStrategyValidateButton");
+  auto *status = tab.findChild<QLabel *>("pythonStrategyStatusLabel");
+  QVERIFY(disclosure != nullptr);
+  QVERIFY(diagnostics != nullptr);
+  QVERIFY(validate != nullptr);
+  QVERIFY(status != nullptr);
+  tab.show();
+  QApplication::processEvents();
+  QVERIFY(!disclosure->isVisible());
+  QVERIFY(!diagnostics->isVisible());
+
+  disclosure->setChecked(true);
+  QVERIFY(!disclosure->isChecked());
+  QVERIFY(!diagnostics->isVisible());
+
+  QTest::mouseClick(validate, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil(
+      [status] { return status->text() == "Validation failed"; },
+      std::chrono::milliseconds{5000}));
+  QVERIFY(disclosure->isVisible());
+  QVERIFY(!diagnostics->isVisible());
+  QVERIFY(disclosure->accessibleName().contains("diagnostics"));
+
+  disclosure->setFocus();
+  QTest::keyClick(disclosure, Qt::Key_Space);
+  QVERIFY(disclosure->isChecked());
+  QVERIFY(diagnostics->isVisible());
+  QVERIFY(diagnostics->isReadOnly());
+  QVERIFY(diagnostics->textInteractionFlags().testFlag(
+      Qt::TextSelectableByKeyboard));
+
+  diagnostics->setFocus();
+  QTest::keyClick(diagnostics, Qt::Key_A, Qt::ControlModifier);
+  QVERIFY(diagnostics->textCursor().hasSelection());
+  QTest::keyClick(diagnostics, Qt::Key_C, Qt::ControlModifier);
+  QCOMPARE(QApplication::clipboard()->text(),
+           QString{"Validation detail remains selectable."});
+
+  diagnostics->clear();
+  disclosure->setChecked(false);
+  QVERIFY(!disclosure->isVisible());
+  QVERIFY(!diagnostics->isVisible());
+}
+
+void StrategyTabTest::strategyActionsRemainReachableAtSupportedSizes() {
+  bte::frontend::StrategyTab tab;
+  auto *load = tab.findChild<QPushButton *>("pythonStrategyLoadButton");
+  auto *exportSource =
+      tab.findChild<QPushButton *>("pythonStrategyExportButton");
+  auto *save = tab.findChild<QPushButton *>("pythonStrategySaveDraftButton");
+  auto *validate = tab.findChild<QPushButton *>("pythonStrategyValidateButton");
+  auto *cancel =
+      tab.findChild<QPushButton *>("pythonStrategyCancelValidationButton");
+  auto *use = tab.findChild<QPushButton *>("pythonStrategyUseInBacktestButton");
+  QVERIFY(load != nullptr);
+  QVERIFY(exportSource != nullptr);
+  QVERIFY(save != nullptr);
+  QVERIFY(validate != nullptr);
+  QVERIFY(cancel != nullptr);
+  QVERIFY(use != nullptr);
+  QCOMPARE(use->property("visualRole").toString(), QString{"primary"});
+
+  const std::array sizes{QSize{1024, 768}, QSize{1200, 800}, QSize{1440, 900}};
+  const std::array actions{load, exportSource, save, validate, cancel, use};
+  for (const auto &size : sizes) {
+    tab.resize(size);
+    tab.show();
+    QApplication::processEvents();
+    for (auto *action : actions) {
+      QVERIFY2(action->isVisible(), "A Strategy action is not visible");
+      QVERIFY(!action->accessibleName().isEmpty());
+      const auto actionBounds =
+          QRect{action->mapTo(&tab, QPoint{0, 0}), action->size()};
+      QVERIFY2(tab.rect().contains(actionBounds),
+               "A Strategy action is clipped by the page bounds");
+    }
+    QVERIFY(load->isEnabled());
+    QVERIFY(exportSource->isEnabled());
+    QVERIFY(save->isEnabled());
+    QVERIFY(validate->isEnabled());
+    QVERIFY(!cancel->isEnabled());
+    QVERIFY(use->isEnabled());
+  }
+
+  QWidget *focus = load;
+  const std::array<QWidget *, 5> focusOrder{exportSource, save, validate,
+                                            cancel, use};
+  for (auto *expected : focusOrder) {
+    focus = focus->nextInFocusChain();
+    while (focus != expected && focus != load) {
+      focus = focus->nextInFocusChain();
+    }
+    QCOMPARE(focus, expected);
+  }
 }
 
 void StrategyTabTest::
