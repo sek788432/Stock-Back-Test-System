@@ -445,18 +445,23 @@ readable after an explicit copy migration.
 **Current decision.** Every submitted revision must pass the full-tree project
 standards audit, all registered tests, complete-project clang-tidy/cppcheck/
 IWYU/scan-build analysis, separate ASan/UBSan/LSan and TSan jobs, and 98 percent
-changed-line plus 90 percent changed-branch coverage. `RunQuality.sh` is the
-matching local entry point. The CI coverage job uses its Clang source-based
-profile and report pipeline on the supported macOS arm64 target, with verified
-locked managed Python runtime artifacts so successful Python Strategy paths
-are measured. Changed-line and branch thresholds remain the same as the local
-quality workflow. Both changed-code gates use the resolved merge base of the
-requested base and submitted head, then compare that merge-base tree with the
-head tree (`base...head`). The workflow passes the resolved commit to both
-diff-cover and the changed-branch checker. External actions use immutable commit SHAs,
-checkout credentials are not persisted, and coverage dependencies use an exact
-hash-locked closure. Generated reports stay untracked and CI publishes
-per-commit evidence.
+changed-line plus 90 percent changed-branch coverage. On macOS, the merge gate
+also repeats `ManagedWorkerProcessTest.reportsSpawnSetupFailuresAndReleasesEveryDescriptor`
+three times after the full CTest suite to catch intermittent process setup
+failures. `RunQuality.sh` is the matching local entry point. The CI coverage job
+uses its Clang source-based profile and report pipeline on the supported macOS
+arm64 target, with verified locked managed Python runtime artifacts so
+successful Python Strategy paths are measured. Changed-line and branch
+thresholds remain the same as the local quality workflow. Both changed-code
+gates use the resolved merge base of the requested base and submitted head,
+then compare that merge-base tree with the head tree (`base...head`). The
+workflow passes the resolved commit to both diff-cover and the changed-branch
+checker. The aggregate check is named `Merge gate (all required checks)` for
+pull requests and `Post-merge verification` for pushes, so post-merge results
+remain visible without being mistaken for a pre-merge decision. External
+actions use immutable commit SHAs, checkout credentials are not persisted, and
+coverage dependencies use an exact hash-locked closure. Generated reports stay
+untracked and CI publishes per-commit evidence.
 
 The line-hit merge removes a gcovr noncode record only when a readable source
 and LLVM DA records for that file establish that the line is not compiler-mapped,

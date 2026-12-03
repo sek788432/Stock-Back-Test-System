@@ -25,12 +25,17 @@ pull requests, pushes to `main`, a weekly schedule, and manual dispatch.
 
 | Workflow job | Verified behavior | Status |
 | --- | --- | --- |
-| `all-tests` | Sets up Python 3.12, installs the pinned `DataFetcher/requirements.txt` packages in a venv, then installs Qt 6.9 with Qt Charts; configures and builds the `qt-dev` preset with that venv interpreter, tests, and compiler warnings as errors; runs every registered CTest test on Ubuntu and macOS. CTest requires the DataFetcher dependencies so its discovered unit tests cannot silently skip. | Implemented / merge-blocking |
+| `all-tests` | Sets up Python 3.12, installs the pinned `DataFetcher/requirements.txt` packages in a venv, then installs Qt 6.9 with Qt Charts; configures and builds the `qt-dev` preset with that venv interpreter, tests, and compiler warnings as errors; runs every registered CTest test on Ubuntu and macOS, then repeats `ManagedWorkerProcessTest.reportsSpawnSetupFailuresAndReleasesEveryDescriptor` three times on macOS. CTest requires the DataFetcher dependencies so its discovered unit tests cannot silently skip. | Implemented / merge-blocking |
 | `project-standards` | Runs `Tools/CheckProjectStandards.py --full-tree --clang-format` against the submitted Git revision on Ubuntu, including repository policy, module-direction, suppression, and formatting checks. | Implemented / merge-blocking |
 | `static-analysis` | Configures the complete Qt source tree with Clang 18 and stronger warnings, then runs clang-tidy (including selected `misc-*` checks), cppcheck, IWYU, and scan-build across every project translation unit on every event. Analyzer findings fail the job; scan-build reports are uploaded. | Implemented / merge-blocking |
 | `sanitizers` | Builds and runs every registered non-Qt CTest test with Clang 18 in separate ASan/UBSan/LSan and TSan matrix entries. Any sanitizer report fails the job. | Implemented / merge-blocking |
 | `coverage` | Builds and runs all registered tests with Clang coverage on macOS arm64, including verified locked managed Python runtime artifacts; requires 98% changed-line coverage and 90% changed-branch coverage; uploads gcovr reports. | Implemented / merge-blocking |
-| `merge-gate` | Fails unless both matrix test runs, project standards, static analysis, both sanitizer entries, and changed-code coverage succeed. Its display name is `Merge gate (all required checks)`. | Implemented / merge-blocking |
+| `merge-gate` | Fails unless both matrix test runs, project standards, static analysis, both sanitizer entries, and changed-code coverage succeed. Its pull-request display name remains `Merge gate (all required checks)`; pushes use `Post-merge verification`. | Implemented / merge-blocking |
+
+The required pull-request check remains the merge blocker. The main-branch push
+run reports the same aggregate checks as `Post-merge verification`, making
+post-merge failures visible as follow-up evidence without changing the already
+completed merge decision.
 
 The workflow does **not** currently run Windows, DataFetcher pytest, mutation
 testing, ruff, Clazy, CodeQL, a custom Clang AST policy plugin, or a determinism
