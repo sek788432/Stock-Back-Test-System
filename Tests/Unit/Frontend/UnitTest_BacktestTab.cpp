@@ -15,6 +15,8 @@
 #include <QCoreApplication>
 #include <QDateEdit>
 #include <QDoubleSpinBox>
+#include <QGridLayout>
+#include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -240,6 +242,12 @@ class BacktestTabTest final : public QObject {
 
 private slots:
   void initTestCase();
+  void backtestIdlePresentationIsCompactAndActionsHaveEmphasis();
+  void backtestRunningStateEmphasizesCancellation();
+  void failedBacktestRevealsCompactDiagnostics();
+  void completedBacktestEmphasizesResultAndFinancialSummary();
+  void completedBacktestWithoutFillsShowsCompactEmptyState();
+  void draftDiscardRefreshFailureRestoresRunAsPrimaryAction();
   void exposesAccessibleRunConfiguration();
   void completedDraftEnablesSaveActionsAndReplayUsesPublishedId();
   void invalidDisplayNameDoesNotStartResultPublication();
@@ -335,16 +343,24 @@ void BacktestTabTest::
       }};
   auto *notices = tab.findChild<QLabel *>("backtestRecoveryNoticesLabel");
   auto *drafts = tab.findChild<QComboBox *>("backtestUnsavedRunsCombo");
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
   auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
+  auto *saveAndReplay =
+      tab.findChild<QPushButton *>("backtestSaveAndReplayButton");
   auto *refresh =
       tab.findChild<QPushButton *>("backtestRefreshUnsavedRunsButton");
   QVERIFY(notices != nullptr);
   QVERIFY(drafts != nullptr);
+  QVERIFY(run != nullptr);
   QVERIFY(save != nullptr);
+  QVERIFY(saveAndReplay != nullptr);
   QVERIFY(refresh != nullptr);
   QVERIFY(bte::test::waitUntil([&] {
     return !notices->isHidden() && drafts->count() == 1 && save->isEnabled();
   }));
+  QCOMPARE(run->property("actionEmphasis").toString(), QString{"secondary"});
+  QCOMPARE(saveAndReplay->property("actionEmphasis").toString(),
+           QString{"primary"});
   QVERIFY(notices->text().contains(QString::fromStdString(preservedId)));
   QVERIFY(notices->text().contains(QString::fromStdString(diagnostic)));
   QCOMPARE(notices->textFormat(), Qt::PlainText);
@@ -355,6 +371,69 @@ void BacktestTabTest::
   QVERIFY(notices->text().isEmpty());
   QCOMPARE(drafts->count(), 1);
   QVERIFY(save->isEnabled());
+  QCOMPARE(run->property("actionEmphasis").toString(), QString{"secondary"});
+  QCOMPARE(saveAndReplay->property("actionEmphasis").toString(),
+           QString{"primary"});
+}
+
+void BacktestTabTest::draftDiscardRefreshFailureRestoresRunAsPrimaryAction() {
+  const auto resultId = std::string(32, 'c');
+  std::atomic_int catalogCalls = 0;
+  bte::frontend::BacktestTab tab{
+      [](bte::bindings::BacktestConfiguration, bte::core::CancellationToken) {
+        return bte::core::Result<bte::bindings::BacktestSnapshot>{
+            filledSnapshot()};
+      },
+      [](const std::string &id, const std::string &,
+         bte::core::CancellationToken) {
+        return bte::core::Result<std::string>{id};
+      },
+      [&catalogCalls, &resultId](bte::core::CancellationToken) {
+        if (++catalogCalls == 1) {
+          return bte::core::Result<bte::bindings::ResultCatalogSnapshot>{
+              draftCatalog({resultId})};
+        }
+        return bte::core::Result<bte::bindings::ResultCatalogSnapshot>{
+            bte::core::makeError(bte::core::ErrorCode::internal,
+                                 "catalog refresh unavailable")};
+      },
+      [](const std::string &, bte::core::CancellationToken) {
+        return bte::core::Result<void>{};
+      }};
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
+  auto *saveAndReplay =
+      tab.findChild<QPushButton *>("backtestSaveAndReplayButton");
+  auto *discard = tab.findChild<QPushButton *>("backtestDiscardDraftButton");
+  auto *drafts = tab.findChild<QComboBox *>("backtestUnsavedRunsCombo");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
+  QVERIFY(run != nullptr);
+  QVERIFY(save != nullptr);
+  QVERIFY(saveAndReplay != nullptr);
+  QVERIFY(discard != nullptr);
+  QVERIFY(drafts != nullptr);
+  QVERIFY(status != nullptr);
+  QVERIFY(bte::test::waitUntil([&] {
+    return catalogCalls == 1 && drafts->count() == 1 && save->isEnabled();
+  }));
+  QCOMPARE(run->property("actionEmphasis").toString(), QString{"secondary"});
+  QCOMPARE(saveAndReplay->property("actionEmphasis").toString(),
+           QString{"primary"});
+
+  QTest::mouseClick(discard, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil([&] {
+    return catalogCalls >= 2 &&
+           status->text().contains("Cannot load unsaved runs");
+  }));
+
+  QVERIFY(run->isEnabled());
+  QCOMPARE(run->property("actionEmphasis").toString(), QString{"primary"});
+  QCOMPARE(save->property("actionEmphasis").toString(), QString{"secondary"});
+  QCOMPARE(saveAndReplay->property("actionEmphasis").toString(),
+           QString{"secondary"});
+  QVERIFY(!save->isEnabled());
+  QVERIFY(!saveAndReplay->isEnabled());
+  QVERIFY(!discard->isEnabled());
 }
 
 void BacktestTabTest::
@@ -1675,6 +1754,8 @@ void BacktestTabTest::reproducibilityVerificationCanBeCanceled() {
   QVERIFY(strategy != nullptr);
   QTest::mouseClick(verify, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil([&started] { return started.load(); }));
+  QCOMPARE(run->property("actionEmphasis").toString(), QString{"secondary"});
+  QCOMPARE(cancel->property("actionEmphasis").toString(), QString{"primary"});
   strategy->setCurrentIndex(0);
   strategy->setCurrentIndex(2);
   QVERIFY(!verify->isEnabled());
@@ -1686,6 +1767,8 @@ void BacktestTabTest::reproducibilityVerificationCanBeCanceled() {
     return observedCancellation.load() && run->isEnabled() &&
            status->text().contains("verification canceled");
   }));
+  QCOMPARE(run->property("actionEmphasis").toString(), QString{"primary"});
+  QCOMPARE(cancel->property("actionEmphasis").toString(), QString{"secondary"});
 }
 
 void BacktestTabTest::
@@ -2623,6 +2706,251 @@ void BacktestTabTest::selectableControlsPresentNoSignalAndSellFill() {
   QVERIFY(bte::test::waitUntil([&trades] { return trades->rowCount() == 1; }));
   QCOMPARE(trades->rowCount(), 1);
   QCOMPARE(trades->item(0, 1)->text(), QString{"Sell"});
+}
+
+void BacktestTabTest::
+    backtestIdlePresentationIsCompactAndActionsHaveEmphasis() {
+  bte::frontend::BacktestTab tab;
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *cancel = tab.findChild<QPushButton *>("backtestCancelOperationButton");
+  auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
+  auto *saveAndReplay =
+      tab.findChild<QPushButton *>("backtestSaveAndReplayButton");
+  auto *summary = tab.findChild<QGroupBox *>("backtestSummaryBox");
+  auto *diagnosticsBox = tab.findChild<QGroupBox *>("backtestDiagnosticsBox");
+  auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
+  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  QVERIFY(run != nullptr);
+  QVERIFY(cancel != nullptr);
+  QVERIFY(save != nullptr);
+  QVERIFY(saveAndReplay != nullptr);
+  QVERIFY(summary != nullptr);
+  QVERIFY(diagnosticsBox != nullptr);
+  QVERIFY(emptyState != nullptr);
+  QVERIFY(tradeLog != nullptr);
+
+  QCOMPARE(run->property("actionEmphasis").toString(), QString{"primary"});
+  QCOMPARE(cancel->property("actionEmphasis").toString(), QString{"secondary"});
+  QCOMPARE(save->property("actionEmphasis").toString(), QString{"secondary"});
+  QCOMPARE(saveAndReplay->property("actionEmphasis").toString(),
+           QString{"secondary"});
+  QVERIFY(!save->isEnabled());
+  QVERIFY(!saveAndReplay->isEnabled());
+  QVERIFY(summary->isHidden());
+  QVERIFY(diagnosticsBox->isHidden());
+  QVERIFY(!emptyState->isHidden());
+  QVERIFY(tradeLog->isHidden());
+  QVERIFY(tab.styleSheet().contains("QPushButton:disabled"));
+}
+
+void BacktestTabTest::backtestRunningStateEmphasizesCancellation() {
+  std::atomic_bool started = false;
+  bte::frontend::BacktestTab tab{
+      [&started](bte::bindings::BacktestConfiguration,
+                 bte::core::CancellationToken token) {
+        started.store(true);
+        while (!token.isCancellationRequested()) {
+          QThread::msleep(1);
+        }
+        return bte::core::Result<bte::bindings::BacktestSnapshot>{
+            bte::core::makeError(bte::core::ErrorCode::cancelled,
+                                 "backtest was cancelled")};
+      }};
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *cancel = tab.findChild<QPushButton *>("backtestCancelOperationButton");
+  auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
+  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  QVERIFY(run != nullptr);
+  QVERIFY(cancel != nullptr);
+  QVERIFY(emptyState != nullptr);
+  QVERIFY(tradeLog != nullptr);
+
+  QTest::mouseClick(run, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil([&started] { return started.load(); }));
+  QCOMPARE(run->property("actionEmphasis").toString(), QString{"secondary"});
+  QCOMPARE(cancel->property("actionEmphasis").toString(), QString{"primary"});
+  QVERIFY(cancel->isEnabled());
+  QVERIFY(!emptyState->isHidden());
+  QVERIFY(emptyState->text().contains("fill activity"));
+  QVERIFY(tradeLog->isHidden());
+
+  QTest::mouseClick(cancel, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil([run] { return run->isEnabled(); }));
+  QCOMPARE(run->property("actionEmphasis").toString(), QString{"primary"});
+  QCOMPARE(cancel->property("actionEmphasis").toString(), QString{"secondary"});
+}
+
+void BacktestTabTest::failedBacktestRevealsCompactDiagnostics() {
+  bte::frontend::BacktestTab tab{
+      [](bte::bindings::BacktestConfiguration, bte::core::CancellationToken) {
+        return bte::core::Result<bte::bindings::BacktestSnapshot>{
+            bte::core::makeError(bte::core::ErrorCode::invalidArgument,
+                                 "selected data is unavailable")};
+      }};
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
+  auto *diagnosticsBox = tab.findChild<QGroupBox *>("backtestDiagnosticsBox");
+  auto *diagnostics =
+      tab.findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
+  auto *summary = tab.findChild<QGroupBox *>("backtestSummaryBox");
+  auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
+  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  QVERIFY(run != nullptr);
+  QVERIFY(status != nullptr);
+  QVERIFY(diagnosticsBox != nullptr);
+  QVERIFY(diagnostics != nullptr);
+  QVERIFY(summary != nullptr);
+  QVERIFY(emptyState != nullptr);
+  QVERIFY(tradeLog != nullptr);
+  tab.show();
+  QTest::mouseClick(run, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil([run] { return run->isEnabled(); }));
+  QVERIFY(status->text().contains("selected data is unavailable"));
+  QVERIFY(diagnosticsBox->isVisibleTo(&tab));
+  QVERIFY(!diagnosticsBox->isChecked());
+  QVERIFY(diagnostics->isHidden());
+  QVERIFY(summary->isHidden());
+  QVERIFY(!emptyState->isHidden());
+  QVERIFY(emptyState->text().contains("did not complete"));
+  QVERIFY(tradeLog->isHidden());
+  QCOMPARE(run->property("actionEmphasis").toString(), QString{"primary"});
+
+  diagnosticsBox->setFocus();
+  QVERIFY(diagnosticsBox->hasFocus());
+  QTest::keyClick(diagnosticsBox, Qt::Key_Space);
+  QVERIFY(diagnosticsBox->isChecked());
+  QCoreApplication::processEvents();
+  QVERIFY(diagnostics->isVisibleTo(&tab));
+  QVERIFY(diagnostics->toPlainText().contains("selected data is unavailable"));
+  QVERIFY(
+      diagnostics->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
+}
+
+void BacktestTabTest::completedBacktestEmphasizesResultAndFinancialSummary() {
+  auto snapshot = filledSnapshot();
+  snapshot.resultId = "backtest-ui-result";
+  snapshot.strategyDiagnostics = {"Review the rejected order note."};
+  bte::frontend::BacktestTab tab{
+      [snapshot](bte::bindings::BacktestConfiguration,
+                 bte::core::CancellationToken) {
+        return bte::core::Result<bte::bindings::BacktestSnapshot>{snapshot};
+      }};
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
+  auto *saveAndReplay =
+      tab.findChild<QPushButton *>("backtestSaveAndReplayButton");
+  auto *summary = tab.findChild<QGroupBox *>("backtestSummaryBox");
+  auto *equity = tab.findChild<QLabel *>("backtestEquityLabel");
+  auto *pnl = tab.findChild<QLabel *>("backtestPnlLabel");
+  auto *cash = tab.findChild<QLabel *>("backtestCashLabel");
+  auto *position = tab.findChild<QLabel *>("backtestPositionLabel");
+  auto *market = tab.findChild<QLabel *>("backtestMarketValueLabel");
+  auto *bars = tab.findChild<QLabel *>("backtestBarsLabel");
+  auto *diagnosticsBox = tab.findChild<QGroupBox *>("backtestDiagnosticsBox");
+  auto *diagnostics =
+      tab.findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
+  auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
+  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  QVERIFY(run != nullptr);
+  QVERIFY(save != nullptr);
+  QVERIFY(saveAndReplay != nullptr);
+  QVERIFY(summary != nullptr);
+  QVERIFY(equity != nullptr);
+  QVERIFY(pnl != nullptr);
+  QVERIFY(cash != nullptr);
+  QVERIFY(position != nullptr);
+  QVERIFY(market != nullptr);
+  QVERIFY(bars != nullptr);
+  QVERIFY(diagnosticsBox != nullptr);
+  QVERIFY(diagnostics != nullptr);
+  QVERIFY(emptyState != nullptr);
+  QVERIFY(tradeLog != nullptr);
+  tab.show();
+
+  QTest::mouseClick(run, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil(
+      [saveAndReplay] { return saveAndReplay->isEnabled(); }));
+  QCOMPARE(run->property("actionEmphasis").toString(), QString{"secondary"});
+  QCOMPARE(save->property("actionEmphasis").toString(), QString{"secondary"});
+  QCOMPARE(saveAndReplay->property("actionEmphasis").toString(),
+           QString{"primary"});
+  QVERIFY(summary->isVisibleTo(&tab));
+  QCOMPARE(equity->property("summaryEmphasis").toString(), QString{"primary"});
+  QCOMPARE(pnl->property("summaryEmphasis").toString(), QString{"primary"});
+  QCOMPARE(cash->property("summaryEmphasis").toString(), QString{"secondary"});
+  QVERIFY(equity->accessibleDescription().contains("Primary result metric"));
+  QVERIFY(cash->accessibleDescription().contains("Secondary result metric"));
+  auto *summaryLayout = qobject_cast<QGridLayout *>(summary->layout());
+  QVERIFY(summaryLayout != nullptr);
+  auto rowFor = [summaryLayout](QWidget *widget) {
+    int row = -1;
+    int column = -1;
+    int rowSpan = -1;
+    int columnSpan = -1;
+    summaryLayout->getItemPosition(summaryLayout->indexOf(widget), &row,
+                                   &column, &rowSpan, &columnSpan);
+    return row;
+  };
+  QCOMPARE(rowFor(equity), 0);
+  QCOMPARE(rowFor(pnl), 0);
+  QCOMPARE(rowFor(cash), 1);
+  QCOMPARE(rowFor(position), 1);
+  QCOMPARE(rowFor(market), 1);
+  QCOMPARE(rowFor(bars), 2);
+  QVERIFY(diagnosticsBox->isVisibleTo(&tab));
+  QVERIFY(!diagnosticsBox->isChecked());
+  QVERIFY(diagnostics->isHidden());
+  QVERIFY(emptyState->isHidden());
+  QVERIFY(tradeLog->isVisibleTo(&tab));
+
+  diagnosticsBox->setFocus();
+  QVERIFY(diagnosticsBox->hasFocus());
+  QTest::keyClick(diagnosticsBox, Qt::Key_Space);
+  QVERIFY(diagnosticsBox->isChecked());
+  QCoreApplication::processEvents();
+  QVERIFY(diagnostics->isVisibleTo(&tab));
+  QVERIFY(diagnostics->toPlainText().contains("rejected order note"));
+}
+
+void BacktestTabTest::completedBacktestWithoutFillsShowsCompactEmptyState() {
+  const auto snapshot =
+      noFillSnapshot(bte::bindings::BacktestOutcome::completedNoSignal);
+  bte::frontend::BacktestTab tab{
+      [snapshot](bte::bindings::BacktestConfiguration,
+                 bte::core::CancellationToken) {
+        return bte::core::Result<bte::bindings::BacktestSnapshot>{snapshot};
+      }};
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
+  auto *saveAndReplay =
+      tab.findChild<QPushButton *>("backtestSaveAndReplayButton");
+  auto *summary = tab.findChild<QGroupBox *>("backtestSummaryBox");
+  auto *diagnosticsBox = tab.findChild<QGroupBox *>("backtestDiagnosticsBox");
+  auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
+  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  QVERIFY(run != nullptr);
+  QVERIFY(save != nullptr);
+  QVERIFY(saveAndReplay != nullptr);
+  QVERIFY(summary != nullptr);
+  QVERIFY(diagnosticsBox != nullptr);
+  QVERIFY(emptyState != nullptr);
+  QVERIFY(tradeLog != nullptr);
+  tab.show();
+
+  QTest::mouseClick(run, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil([run] {
+    return run->isEnabled() &&
+           run->property("actionEmphasis").toString() == QString{"primary"};
+  }));
+
+  QVERIFY(summary->isVisibleTo(&tab));
+  QVERIFY(diagnosticsBox->isHidden());
+  QVERIFY(!emptyState->isHidden());
+  QVERIFY(emptyState->text().contains("No fills were generated"));
+  QVERIFY(tradeLog->isHidden());
+  QVERIFY(!save->isEnabled());
+  QVERIFY(!saveAndReplay->isEnabled());
+  QCOMPARE(run->property("actionEmphasis").toString(), QString{"primary"});
 }
 
 #if defined(BTE_TEST_MANAGED_RUNTIME_PROFILE_PATH) &&                          \

@@ -139,6 +139,23 @@ their period remains visible and editable because its existing typed value
 participates in strategy identity. This display-only slice does not normalize
 that value or change identity semantics.
 
+The Backtest page keeps one emphasized action for each state: **Run Backtest**
+while idle when no current Result ID is available, **Cancel** while a Backtest
+run or reproducibility verification is active, and **Save & Replay** when a
+completed result has an available Result ID. Save Result and rerun remain
+available as secondary actions. While a run is
+active, the fill area says fills will appear when the run completes. A
+completed run with no fills shows a compact empty state instead of a blank
+table, while a run with fills shows the trade log. Equity and P&L lead the
+visible summary; cash, position, market value, and processed bars are secondary.
+Empty diagnostics stay hidden, and available
+diagnostics remain in a collapsed, keyboard-operable disclosure with selectable
+text. Run failures keep their status beside the Backtest controls and expose
+their diagnostic text through the same disclosure. At 1024×768, the run
+configuration, primary action, and current status remain visible, including
+when Selectable Conditions is chosen. These presentation states do not alter
+engine status, Result identity, saved data, or replay behavior.
+
 | Region | Content |
 |---|---|
 | Top toolbar | Universe, range, timeframe, capital, costs, and Strategy from the Run Configuration; **Run** starts the default single active Backtest. |

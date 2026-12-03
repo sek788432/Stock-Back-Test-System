@@ -8,7 +8,9 @@
 #include <QAction>
 #include <QByteArray>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QFile>
+#include <QGroupBox>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -16,6 +18,7 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTest>
+#include <QWidget>
 
 #include <array>
 #include <filesystem>
@@ -28,6 +31,7 @@ class MainWindowTest final : public QObject {
 private slots:
   void initTestCase();
   void mountsBacktestAsTheSelectedApplicationPage();
+  void backtestConfigurationAndStatusFitAt1024By768WindowSize();
   void exposesOnlyApprovedApplicationPages();
   void libraryPagesExplainCurrentDeliveryStatus();
   void strategyHandoffSelectsBacktestAndPageChangesSaveDraft();
@@ -57,6 +61,58 @@ void MainWindowTest::mountsBacktestAsTheSelectedApplicationPage() {
   QVERIFY(dynamic_cast<bte::frontend::BacktestTab *>(
               tabs->widget(backtestIndex)) != nullptr);
   QCOMPARE(tabs->currentIndex(), backtestIndex);
+}
+
+void MainWindowTest::backtestConfigurationAndStatusFitAt1024By768WindowSize() {
+  bte::app::MainWindow window;
+  window.resize(1024, 768);
+  auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
+  QVERIFY(tabs != nullptr);
+  auto *backtest = qobject_cast<bte::frontend::BacktestTab *>(tabs->widget(1));
+  QVERIFY(backtest != nullptr);
+  tabs->setCurrentWidget(backtest);
+
+  auto *strategy = backtest->findChild<QComboBox *>("backtestStrategyCombo");
+  auto *configuration =
+      backtest->findChild<QGroupBox *>("backtestConfigurationBox");
+  auto *conditionEditor =
+      backtest->findChild<QGroupBox *>("backtestConditionEditorBox");
+  auto *status = backtest->findChild<QLabel *>("backtestStatusLabel");
+  auto *run = backtest->findChild<QPushButton *>("backtestRunButton");
+  QVERIFY(strategy != nullptr);
+  QVERIFY(configuration != nullptr);
+  QVERIFY(conditionEditor != nullptr);
+  QVERIFY(status != nullptr);
+  QVERIFY(run != nullptr);
+  strategy->setCurrentIndex(1);
+  window.show();
+  QCoreApplication::processEvents();
+
+  QCOMPARE(window.width(), 1024);
+  QVERIFY(configuration->isVisibleTo(backtest));
+  QVERIFY(conditionEditor->isVisibleTo(backtest));
+  QVERIFY(run->isVisibleTo(backtest));
+  QVERIFY(status->isVisibleTo(backtest));
+  const auto visibleWithinPage = [backtest](const QWidget *widget) {
+    const auto bottomRight =
+        widget->mapTo(backtest, widget->rect().bottomRight());
+    return bottomRight.x() < backtest->width() &&
+           bottomRight.y() < backtest->height();
+  };
+  const auto configurationItems = std::array{
+      "backtestSymbolCombo",           "backtestStrategyCombo",
+      "backtestInitialCapitalSpinBox", "backtestStartDateEdit",
+      "backtestEndDateEdit",           "backtestQuantitySpinBox",
+  };
+  for (const auto *objectName : configurationItems) {
+    const auto *widget = backtest->findChild<QWidget *>(objectName);
+    QVERIFY(widget != nullptr);
+    QVERIFY(widget->isVisibleTo(backtest));
+    QVERIFY(visibleWithinPage(widget));
+  }
+  QVERIFY(visibleWithinPage(configuration));
+  QVERIFY(visibleWithinPage(run));
+  QVERIFY(visibleWithinPage(status));
 }
 
 void MainWindowTest::exposesOnlyApprovedApplicationPages() {
