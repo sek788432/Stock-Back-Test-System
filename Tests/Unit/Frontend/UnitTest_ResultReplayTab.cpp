@@ -1920,10 +1920,14 @@ void ResultReplayTabTest::resultSeekSliderCoalescesDragAndKeepsKeyboardSeek() {
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
   auto *const seek = tab.findChild<QSlider *>("replaySeekSlider");
   auto *const status = tab.findChild<QLabel *>("replayResultStatusLabel");
+  auto *const play = tab.findChild<QToolButton *>("replayPlayPauseButton");
+  auto *const timer = tab.findChild<QTimer *>("replayPlaybackTimer");
   auto *const chart = tab.findChild<bte::frontend::QtChartsCandlestickView *>(
       "replayCandlestickChartView");
   QVERIFY(seek != nullptr);
   QVERIFY(status != nullptr);
+  QVERIFY(play != nullptr);
+  QVERIFY(timer != nullptr);
   QVERIFY(chart != nullptr);
   tab.openResult(QString::fromStdString(largeResultId_));
   QVERIFY(bte::test::waitUntil([&] {
@@ -1941,6 +1945,24 @@ void ResultReplayTabTest::resultSeekSliderCoalescesDragAndKeepsKeyboardSeek() {
   QCOMPARE(seek->value(), seek->maximum());
   QCOMPARE(chart->candleCount(), 520U);
 
+  seek->setValue(400);
+  timer->setInterval(60'000);
+  QTest::mouseClick(play, Qt::LeftButton);
+  QVERIFY(timer->isActive());
+  QCOMPARE(seek->value(), 401);
+  seek->setSliderDown(true);
+  seek->setSliderPosition(12);
+  QCOMPARE(seek->value(), 401);
+  QCOMPARE(chart->candleCount(), 402U);
+  seek->setSliderDown(false);
+  QCOMPARE(seek->value(), 12);
+  QCOMPARE(chart->candleCount(), 13U);
+  QVERIFY(!timer->isActive());
+  QCOMPARE(play->text(), QString{"Play"});
+
+  QTest::keyClick(seek, Qt::Key_Right);
+  QCOMPARE(seek->value(), 13);
+  QCOMPARE(chart->candleCount(), 14U);
   QTest::keyClick(seek, Qt::Key_Home);
   QCOMPARE(seek->value(), 0);
   QCOMPARE(chart->candleCount(), 1U);
