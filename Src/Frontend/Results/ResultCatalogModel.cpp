@@ -1,13 +1,14 @@
 #include "ResultCatalogModel.h"
 
-#include <QDateTime>
+#include <QList>
 #include <QTimeZone>
 #include <QVariant>
+#include <QtCore/qcontainerfwd.h>
+#include <QtGlobal>
 
 #include <algorithm> // IWYU pragma: keep
 #include <cstddef>
-#include <cstdint>
-#include <ranges>
+#include <string>
 #include <utility>
 
 namespace bte::frontend {

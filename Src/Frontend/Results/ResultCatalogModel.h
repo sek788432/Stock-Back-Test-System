@@ -4,9 +4,10 @@
 
 #include <QAbstractTableModel>
 #include <QDate>
+#include <QObject>
 #include <QSortFilterProxyModel>
 #include <QString>
-#include <QStringList>
+#include <QtCore/Qt>
 
 #include <cstdint>
 #include <vector>

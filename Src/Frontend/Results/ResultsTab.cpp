@@ -19,30 +19,28 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
-#include <QItemSelectionModel>
 #include <QLabel>
-#include <QLineEdit>
 #include <QList>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
-#include <QSignalBlocker>
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QTableView>
-#include <QTimeZone>
 #include <QVariant>
 #include <QtCore/Qt>
 #include <QtCore/qbytearray.h>
 #include <QtCore/qchar.h>
 #include <QtCore/qcontainerfwd.h>
+#include <QtCore/qitemselectionmodel.h>
 #include <QtCore/qtenvironmentvariables.h>
+#include <QtCore/qtimezone.h>
 #include <QtGui/qtextoption.h>
 #include <QtWidgets/qlineedit.h>
+#include <qabstractitemmodel.h>
 
 #include <algorithm> // IWYU pragma: keep
-#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
