@@ -51,6 +51,153 @@ QString displayName(const bindings::ResultCatalogEntry &entry) {
                                    : QString::fromStdString(entry.displayName);
 }
 
+QVariant roleValue(const bindings::ResultCatalogEntry &entry, const int role) {
+  if (role == ResultCatalogModel::resultIdRole) {
+    return QString::fromStdString(entry.resultId);
+  }
+  if (role == ResultCatalogModel::savedUtcMillisRole) {
+    return entry.savedUtcMillis;
+  }
+  if (role == ResultCatalogModel::availableRole) {
+    return entry.available;
+  }
+  if (role == ResultCatalogModel::statusRole) {
+    return entry.available ? static_cast<int>(entry.status)
+                           : ResultCatalogModel::unknownStatusFilterValue;
+  }
+  if (role == ResultCatalogModel::strategyIdRole) {
+    return entry.available ? QString::fromStdString(entry.strategyId)
+                           : QString{};
+  }
+  if (role == ResultCatalogModel::universeRole) {
+    QStringList symbols;
+    if (entry.available) {
+      symbols.reserve(static_cast<qsizetype>(entry.universe.size()));
+      for (const auto &symbol : entry.universe) {
+        symbols.push_back(QString::fromStdString(symbol));
+      }
+    }
+    return symbols;
+  }
+  if (role == ResultCatalogModel::timeframeRole) {
+    return entry.available ? QString::fromStdString(entry.timeframe)
+                           : QString{};
+  }
+  if (role == ResultCatalogModel::runRangeStartUtcMillisRole) {
+    return entry.available ? entry.runRangeStartUtcMillis : 0;
+  }
+  if (role == ResultCatalogModel::runRangeEndUtcMillisRole) {
+    return entry.available ? entry.runRangeEndUtcMillis : 0;
+  }
+  return {};
+}
+
+QVariant displayValue(const bindings::ResultCatalogEntry &entry,
+                      const ResultCatalogModel::Column column) {
+  switch (column) {
+  case ResultCatalogModel::Column::name:
+    return displayName(entry);
+  case ResultCatalogModel::Column::savedUtc:
+    return entry.available ? QDateTime::fromMSecsSinceEpoch(
+                                 entry.savedUtcMillis, QTimeZone::UTC)
+                                 .toString(Qt::ISODate)
+                           : ResultCatalogModel::tr("—");
+  case ResultCatalogModel::Column::resultId:
+    return QString::fromStdString(entry.resultId);
+  case ResultCatalogModel::Column::status:
+    return entry.available ? statusText(entry.status)
+                           : ResultCatalogModel::tr("Unknown");
+  case ResultCatalogModel::Column::availability:
+    return entry.available
+               ? ResultCatalogModel::tr("Available")
+               : ResultCatalogModel::tr("Unavailable — %1")
+                     .arg(QString::fromStdString(entry.unavailableReason));
+  case ResultCatalogModel::Column::count:
+    return {};
+  }
+  return {};
+}
+
+bool matchesSearch(const QModelIndex &index, const QString &searchText) {
+  if (searchText.isEmpty()) {
+    return true;
+  }
+  const auto name = index.data(Qt::DisplayRole).toString();
+  const auto resultId = index.data(ResultCatalogModel::resultIdRole).toString();
+  return name.contains(searchText, Qt::CaseInsensitive) ||
+         resultId.contains(searchText, Qt::CaseInsensitive);
+}
+
+bool matchesStatusFilter(const QModelIndex &index, const int statusFilter) {
+  return statusFilter < 0 ||
+         index.data(ResultCatalogModel::statusRole).toInt() == statusFilter;
+}
+
+bool matchesStrategyFilter(const QModelIndex &index,
+                           const QString &strategyFilter) {
+  return strategyFilter.isEmpty() ||
+         index.data(ResultCatalogModel::strategyIdRole).toString() ==
+             strategyFilter;
+}
+
+bool matchesUniverseFilter(const QModelIndex &index,
+                           const QString &universeFilter) {
+  if (universeFilter.isEmpty()) {
+    return true;
+  }
+  const auto symbols =
+      index.data(ResultCatalogModel::universeRole).toStringList();
+  return std::ranges::any_of(symbols, [&universeFilter](const QString &symbol) {
+    return symbol.contains(universeFilter, Qt::CaseInsensitive);
+  });
+}
+
+bool matchesTimeframeFilter(const QModelIndex &index,
+                            const QString &timeframeFilter) {
+  return timeframeFilter.isEmpty() ||
+         index.data(ResultCatalogModel::timeframeRole).toString() ==
+             timeframeFilter;
+}
+
+bool matchesSavedDateRangeFilter(const QModelIndex &index, const bool enabled,
+                                 const QDate fromDate, const QDate toDate) {
+  if (!enabled) {
+    return true;
+  }
+  if (!index.data(ResultCatalogModel::availableRole).toBool() ||
+      !fromDate.isValid() || !toDate.isValid() || fromDate > toDate) {
+    return false;
+  }
+  const auto savedMillis =
+      index.data(ResultCatalogModel::savedUtcMillisRole).toLongLong();
+  const auto savedDate =
+      QDateTime::fromMSecsSinceEpoch(savedMillis, QTimeZone::UTC).date();
+  return savedDate >= fromDate && savedDate <= toDate;
+}
+
+bool matchesRunDateRangeFilter(const QModelIndex &index, const bool enabled,
+                               const QDate fromDate, const QDate toDate) {
+  if (!enabled) {
+    return true;
+  }
+  if (!index.data(ResultCatalogModel::availableRole).toBool() ||
+      !fromDate.isValid() || !toDate.isValid() || fromDate > toDate) {
+    return false;
+  }
+  const auto startMillis =
+      index.data(ResultCatalogModel::runRangeStartUtcMillisRole).toLongLong();
+  const auto endMillis =
+      index.data(ResultCatalogModel::runRangeEndUtcMillisRole).toLongLong();
+  if (startMillis >= endMillis) {
+    return false;
+  }
+  const auto startDate =
+      QDateTime::fromMSecsSinceEpoch(startMillis, QTimeZone::UTC).date();
+  const auto lastIncludedDate =
+      QDateTime::fromMSecsSinceEpoch(endMillis - 1, QTimeZone::UTC).date();
+  return startDate <= toDate && lastIncludedDate >= fromDate;
+}
+
 } // namespace
 
 ResultCatalogModel::ResultCatalogModel(QObject *parent)
@@ -72,73 +219,14 @@ QVariant ResultCatalogModel::data(const QModelIndex &index,
     return {};
   }
   const auto &entry = entries_.at(static_cast<std::size_t>(index.row()));
-  if (role == resultIdRole) {
-    return QString::fromStdString(entry.resultId);
-  }
-  if (role == savedUtcMillisRole) {
-    return entry.savedUtcMillis;
-  }
-  if (role == availableRole) {
-    return entry.available;
-  }
-  if (role == statusRole) {
-    return entry.available ? static_cast<int>(entry.status)
-                           : unknownStatusFilterValue;
-  }
-  if (role == strategyIdRole) {
-    return entry.available ? QString::fromStdString(entry.strategyId)
-                           : QString{};
-  }
-  if (role == universeRole) {
-    QStringList symbols;
-    if (entry.available) {
-      symbols.reserve(static_cast<qsizetype>(entry.universe.size()));
-      for (const auto &symbol : entry.universe) {
-        symbols.push_back(QString::fromStdString(symbol));
-      }
-    }
-    return symbols;
-  }
-  if (role == timeframeRole) {
-    return entry.available ? QString::fromStdString(entry.timeframe)
-                           : QString{};
-  }
-  if (role == runRangeStartUtcMillisRole) {
-    return entry.available ? entry.runRangeStartUtcMillis : 0;
-  }
-  if (role == runRangeEndUtcMillisRole) {
-    return entry.available ? entry.runRangeEndUtcMillis : 0;
-  }
   if (role == Qt::ToolTipRole &&
       index.column() == static_cast<int>(Column::resultId)) {
     return QString::fromStdString(entry.resultId);
   }
-  if (role != Qt::DisplayRole) {
-    return {};
+  if (role == Qt::DisplayRole) {
+    return displayValue(entry, static_cast<Column>(index.column()));
   }
-
-  switch (static_cast<Column>(index.column())) {
-  case Column::name:
-    return displayName(entry);
-  case Column::savedUtc:
-    return entry.available ? QDateTime::fromMSecsSinceEpoch(
-                                 entry.savedUtcMillis, QTimeZone::UTC)
-                                 .toString(Qt::ISODate)
-                           : ResultCatalogModel::tr("—");
-  case Column::resultId:
-    return QString::fromStdString(entry.resultId);
-  case Column::status:
-    return entry.available ? statusText(entry.status)
-                           : ResultCatalogModel::tr("Unknown");
-  case Column::availability:
-    return entry.available
-               ? ResultCatalogModel::tr("Available")
-               : ResultCatalogModel::tr("Unavailable — %1")
-                     .arg(QString::fromStdString(entry.unavailableReason));
-  case Column::count:
-    break;
-  }
-  return {};
+  return roleValue(entry, role);
 }
 
 QVariant ResultCatalogModel::headerData(const int section,
@@ -226,74 +314,15 @@ bool ResultCatalogProxyModel::filterAcceptsRow(
   const auto nameIndex = sourceModel()->index(
       sourceRow, static_cast<int>(ResultCatalogModel::Column::name),
       sourceParent);
-  if (!searchText_.isEmpty()) {
-    const auto name = nameIndex.data(Qt::DisplayRole).toString();
-    const auto id = nameIndex.data(ResultCatalogModel::resultIdRole).toString();
-    if (!name.contains(searchText_, Qt::CaseInsensitive) &&
-        !id.contains(searchText_, Qt::CaseInsensitive)) {
-      return false;
-    }
-  }
-  if (statusFilter_ >= 0 &&
-      nameIndex.data(ResultCatalogModel::statusRole).toInt() != statusFilter_) {
-    return false;
-  }
-  if (!strategyFilter_.isEmpty() &&
-      nameIndex.data(ResultCatalogModel::strategyIdRole).toString() !=
-          strategyFilter_) {
-    return false;
-  }
-  if (!universeFilter_.isEmpty()) {
-    const auto symbols =
-        nameIndex.data(ResultCatalogModel::universeRole).toStringList();
-    if (std::ranges::none_of(symbols, [this](const QString &symbol) {
-          return symbol.contains(universeFilter_, Qt::CaseInsensitive);
-        })) {
-      return false;
-    }
-  }
-  if (!timeframeFilter_.isEmpty() &&
-      nameIndex.data(ResultCatalogModel::timeframeRole).toString() !=
-          timeframeFilter_) {
-    return false;
-  }
-  if (dateRangeEnabled_) {
-    const auto savedMillis =
-        nameIndex.data(ResultCatalogModel::savedUtcMillisRole).toLongLong();
-    const auto available =
-        nameIndex.data(ResultCatalogModel::availableRole).toBool();
-    if (!available || !fromDate_.isValid() || !toDate_.isValid() ||
-        fromDate_ > toDate_) {
-      return false;
-    }
-    const auto savedDate =
-        QDateTime::fromMSecsSinceEpoch(savedMillis, QTimeZone::UTC).date();
-    if (savedDate < fromDate_ || savedDate > toDate_) {
-      return false;
-    }
-  }
-  if (runDateRangeEnabled_) {
-    const auto available =
-        nameIndex.data(ResultCatalogModel::availableRole).toBool();
-    const auto startMillis =
-        nameIndex.data(ResultCatalogModel::runRangeStartUtcMillisRole)
-            .toLongLong();
-    const auto endMillis =
-        nameIndex.data(ResultCatalogModel::runRangeEndUtcMillisRole)
-            .toLongLong();
-    if (!available || !runFromDate_.isValid() || !runToDate_.isValid() ||
-        runFromDate_ > runToDate_ || startMillis >= endMillis) {
-      return false;
-    }
-    const auto startDate =
-        QDateTime::fromMSecsSinceEpoch(startMillis, QTimeZone::UTC).date();
-    const auto lastIncludedDate =
-        QDateTime::fromMSecsSinceEpoch(endMillis - 1, QTimeZone::UTC).date();
-    if (startDate > runToDate_ || lastIncludedDate < runFromDate_) {
-      return false;
-    }
-  }
-  return true;
+  return matchesSearch(nameIndex, searchText_) &&
+         matchesStatusFilter(nameIndex, statusFilter_) &&
+         matchesStrategyFilter(nameIndex, strategyFilter_) &&
+         matchesUniverseFilter(nameIndex, universeFilter_) &&
+         matchesTimeframeFilter(nameIndex, timeframeFilter_) &&
+         matchesSavedDateRangeFilter(nameIndex, dateRangeEnabled_, fromDate_,
+                                     toDate_) &&
+         matchesRunDateRangeFilter(nameIndex, runDateRangeEnabled_,
+                                   runFromDate_, runToDate_);
 }
 
 } // namespace bte::frontend

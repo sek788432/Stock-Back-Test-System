@@ -8,13 +8,14 @@
 #include <QString>
 #include <QStringList>
 
+#include <cstdint>
 #include <vector>
 
 namespace bte::frontend {
 
 class ResultCatalogModel final : public QAbstractTableModel {
 public:
-  enum class Column : int {
+  enum class Column : std::uint8_t {
     name,
     savedUtc,
     resultId,
@@ -24,7 +25,7 @@ public:
   };
   static constexpr int unknownStatusFilterValue =
       static_cast<int>(bindings::ResultRunStatus::incomplete) + 1;
-  enum class Role : int {
+  enum class Role : std::uint16_t {
     resultId = Qt::UserRole,
     savedUtcMillis = Qt::UserRole + 1,
     available = Qt::UserRole + 2,

@@ -2671,6 +2671,7 @@ std::optional<IndexedResultSummary> findValidatedSummaryIndex(
     std::unordered_map<std::string, data::DataSelectionIdentity>
         &selectionIdentityCache,
     std::unordered_map<std::string, std::string> &selectionHashCache,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): separate identities
     const std::string_view expectedResultId,
     const std::string_view expectedArtifactHash) {
   const auto found = entries.find(std::string{expectedResultId});
