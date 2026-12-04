@@ -338,6 +338,7 @@ private slots:
   void selectableConditionsSubmitTypedPlanToBackend();
   void selectableMetricsSubmitTypedPlansToBackend();
   void selectableConditionRowsPreserveTypedPlansAndIdentity();
+  void selectableConditionFieldsFollowKeyboardOrderWhenEnabled();
   void previousDataDayCloseMetricUsesPositiveDownUpAndExplainsUtcSource();
   void selectableMetricUnitsDescribeEveryConditionRow();
   void metricLabelsDoNotRescaleSignedOrZeroThresholds();
@@ -3049,6 +3050,87 @@ void BacktestTabTest::selectableConditionRowsPreserveTypedPlansAndIdentity() {
     QVERIFY(conditionMatches(plan.sell.conditions.front()));
     QCOMPARE(bte::strategy::canonicalStrategyHash(captured->selectableStrategy),
              bte::strategy::canonicalStrategyHash(expectedPlan));
+  }
+}
+
+void BacktestTabTest::
+    selectableConditionFieldsFollowKeyboardOrderWhenEnabled() {
+  bte::frontend::BacktestTab tab{[](bte::bindings::BacktestConfiguration,
+                                    bte::core::CancellationToken) {
+    return bte::core::Result<bte::bindings::BacktestSnapshot>{filledSnapshot()};
+  }};
+  tab.resize(1440, 900);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  auto *strategy = tab.findChild<QComboBox *>("backtestStrategyCombo");
+  QVERIFY(strategy != nullptr);
+  strategy->setCurrentText("Selectable conditions");
+
+  const auto expectedOrder = std::array<QWidget *, 12>{
+      tab.findChild<QComboBox *>("backtestBuyLogicCombo"),
+      tab.findChild<QComboBox *>("backtestBuyMetricCombo"),
+      tab.findChild<QComboBox *>("backtestBuyComparisonCombo"),
+      tab.findChild<QDoubleSpinBox *>("backtestBuyThresholdSpinBox"),
+      tab.findChild<QSpinBox *>("backtestBuyPeriodSpinBox"),
+      tab.findChild<QCheckBox *>("backtestBuySecondEnabledCheckBox"),
+      tab.findChild<QComboBox *>("backtestSellLogicCombo"),
+      tab.findChild<QComboBox *>("backtestSellMetricCombo"),
+      tab.findChild<QComboBox *>("backtestSellComparisonCombo"),
+      tab.findChild<QDoubleSpinBox *>("backtestSellThresholdSpinBox"),
+      tab.findChild<QSpinBox *>("backtestSellPeriodSpinBox"),
+      tab.findChild<QCheckBox *>("backtestSellSecondEnabledCheckBox"),
+  };
+  QVERIFY(std::ranges::all_of(
+      expectedOrder, [](const QWidget *widget) { return widget != nullptr; }));
+  auto *buySecondEnabled = expectedOrder[5];
+  auto *buySecondMetric =
+      tab.findChild<QComboBox *>("backtestBuySecondMetricCombo");
+  auto *buySecondComparison =
+      tab.findChild<QComboBox *>("backtestBuySecondComparisonCombo");
+  auto *buySecondThreshold =
+      tab.findChild<QDoubleSpinBox *>("backtestBuySecondThresholdSpinBox");
+  auto *buySecondPeriod =
+      tab.findChild<QSpinBox *>("backtestBuySecondPeriodSpinBox");
+  QVERIFY(buySecondMetric != nullptr);
+  QVERIFY(buySecondComparison != nullptr);
+  QVERIFY(buySecondThreshold != nullptr);
+  QVERIFY(buySecondPeriod != nullptr);
+  QVERIFY(!buySecondMetric->isEnabled());
+  QVERIFY(!buySecondComparison->isEnabled());
+  QVERIFY(!buySecondThreshold->isEnabled());
+  QVERIFY(!buySecondPeriod->isEnabled());
+
+  const auto focusBelongsTo = [](QWidget *focus, QWidget *expected) {
+    while (focus != nullptr && focus != expected) {
+      focus = focus->parentWidget();
+    }
+    return focus == expected;
+  };
+  expectedOrder.front()->setFocus();
+  auto *focus = QApplication::focusWidget();
+  QVERIFY(focusBelongsTo(focus, expectedOrder.front()));
+  for (std::size_t index = 1; index < expectedOrder.size(); ++index) {
+    QTest::keyClick(focus, Qt::Key_Tab);
+    focus = QApplication::focusWidget();
+    QVERIFY(focus != nullptr);
+    QVERIFY2(
+        focusBelongsTo(focus, expectedOrder[index]),
+        qPrintable(QString{"Unexpected focus after condition field %1"}.arg(
+            index - 1)));
+  }
+
+  buySecondEnabled->setFocus();
+  QTest::keyClick(buySecondEnabled, Qt::Key_Space);
+  QVERIFY(buySecondMetric->isEnabled());
+  focus = buySecondEnabled;
+  const auto secondRowOrder = std::array<QWidget *, 5>{
+      buySecondMetric, buySecondComparison, buySecondThreshold, buySecondPeriod,
+      expectedOrder[6]};
+  for (auto *expected : secondRowOrder) {
+    QTest::keyClick(focus, Qt::Key_Tab);
+    focus = QApplication::focusWidget();
+    QVERIFY(focus != nullptr);
+    QVERIFY(focusBelongsTo(focus, expected));
   }
 }
 
