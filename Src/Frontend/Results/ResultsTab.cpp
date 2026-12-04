@@ -1,6 +1,7 @@
 #include "Bte/Frontend/ResultsTab.h"
 
 #include "DesktopTabStyle.h"
+#include "ResultCatalogModel.h"
 #include "ResultRecoveryNoticeLabel.h"
 
 // IWYU pragma: no_include "Bte/Results/ResultStore.h"
@@ -12,12 +13,15 @@
 #include <QAbstractItemView>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDateEdit>
 #include <QDateTime>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QItemSelectionModel>
 #include <QLabel>
+#include <QLineEdit>
 #include <QList>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -25,7 +29,7 @@
 #include <QScrollBar>
 #include <QSplitter>
 #include <QStandardPaths>
-#include <QTableWidget>
+#include <QTableView>
 #include <QTimeZone>
 #include <QVariant>
 #include <QtCore/Qt>
@@ -95,106 +99,6 @@ QString moneyText(const std::optional<std::int64_t> microdollars) {
              : QString{"Unavailable"};
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
 
-bool resultRowsMatchCatalog(
-    const QTableWidget *table,
-    const std::vector<bindings::ResultCatalogEntry> &summaries) {
-  if (table->rowCount() != static_cast<int>(summaries.size())) {
-    return false;
-  }
-  for (auto row = 0; row < table->rowCount(); ++row) {
-    const auto &entry = summaries.at(static_cast<std::size_t>(row));
-    const auto resultId = QString::fromStdString(entry.resultId);
-    const auto expectedName = entry.displayName.empty()
-                                  ? resultId
-                                  : QString::fromStdString(entry.displayName);
-    const auto expectedSaved =
-        entry.available ? QDateTime::fromMSecsSinceEpoch(entry.savedUtcMillis,
-                                                         QTimeZone::UTC)
-                              .toString(Qt::ISODate)
-                        : ResultsTab::tr("—");
-    const auto expectedStatus =
-        entry.available ? statusText(entry.status) : ResultsTab::tr("Unknown");
-    const auto expectedAvailability =
-        entry.available
-            ? ResultsTab::tr("Available")
-            : ResultsTab::tr("Unavailable — %1")
-                  .arg(QString::fromStdString(entry.unavailableReason));
-    const auto *name = table->item(row, 0);
-    const auto *saved = table->item(row, 1);
-    const auto *idItem = table->item(row, 2);
-    const auto *status = table->item(row, 3);
-    const auto *availability = table->item(row, 4);
-    if (name == nullptr || saved == nullptr || idItem == nullptr ||
-        status == nullptr || availability == nullptr ||
-        name->text() != expectedName ||
-        name->data(Qt::UserRole).toString() != resultId ||
-        saved->text() != expectedSaved || idItem->text() != resultId ||
-        idItem->toolTip() != resultId || status->text() != expectedStatus ||
-        availability->text() != expectedAvailability) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool populateResultRows(
-    QTableWidget *table,
-    const std::vector<bindings::ResultCatalogEntry> &summaries,
-    const QString &selectedId) {
-  if (resultRowsMatchCatalog(table, summaries)) {
-    for (const auto &entry : summaries) {
-      if (QString::fromStdString(entry.resultId) == selectedId) {
-        return entry.available;
-      }
-    }
-    return false;
-  }
-
-  table->clearSelection();
-  table->setRowCount(static_cast<int>(summaries.size()));
-  auto restoreDetails = false;
-  for (auto row = 0; row < table->rowCount(); ++row) {
-    const auto &entry = summaries.at(static_cast<std::size_t>(row));
-    auto *name = std::make_unique<QTableWidgetItem>(
-                     entry.displayName.empty()
-                         ? QString::fromStdString(entry.resultId)
-                         : QString::fromStdString(entry.displayName))
-                     .release();
-    name->setData(Qt::UserRole, QString::fromStdString(entry.resultId));
-    table->setItem(row, 0, name);
-    auto *saved = std::make_unique<QTableWidgetItem>(
-                      entry.available
-                          ? QDateTime::fromMSecsSinceEpoch(entry.savedUtcMillis,
-                                                           QTimeZone::UTC)
-                                .toString(Qt::ISODate)
-                          : ResultsTab::tr("—"))
-                      .release();
-    table->setItem(row, 1, saved);
-    const auto resultId = QString::fromStdString(entry.resultId);
-    auto resultIdItem = std::make_unique<QTableWidgetItem>(resultId);
-    resultIdItem->setToolTip(resultId);
-    table->setItem(row, 2, resultIdItem.release());
-    table->setItem(row, 3,
-                   std::make_unique<QTableWidgetItem>(
-                       entry.available ? statusText(entry.status)
-                                       : ResultsTab::tr("Unknown"))
-                       .release());
-    table->setItem(row, 4,
-                   std::make_unique<QTableWidgetItem>(
-                       entry.available ? ResultsTab::tr("Available")
-                                       : ResultsTab::tr("Unavailable — %1")
-                                             .arg(QString::fromStdString(
-                                                 entry.unavailableReason)))
-                       .release());
-    if (!selectedId.isEmpty() &&
-        QString::fromStdString(entry.resultId) == selectedId) {
-      table->selectRow(row);
-      restoreDetails = entry.available;
-    }
-  }
-  return restoreDetails;
-}
-
 template <typename Capabilities>
 void appendCapabilityLines(QStringList &lines,
                            const Capabilities &capabilities) {
@@ -257,7 +161,14 @@ struct ResultsTab::State final {
   std::unique_ptr<bindings::ResultLibraryRequests> detailsRequests;
   std::unique_ptr<bindings::ResultLibraryRequests> actionRequests;
   QComboBox *location{};
-  QTableWidget *table{};
+  QLineEdit *search{};
+  QComboBox *statusFilter{};
+  QComboBox *dateFilter{};
+  QDateEdit *fromDate{};
+  QDateEdit *toDate{};
+  QTableView *table{};
+  ResultCatalogModel *sourceModel{};
+  ResultCatalogProxyModel *proxyModel{};
   QLabel *message{};
   ResultRecoveryNoticeLabel *recoveryNotices{};
   QPlainTextEdit *details{};
@@ -271,6 +182,7 @@ struct ResultsTab::State final {
   bool busy = false;
   bool loading = false;
   bool pendingRefresh = false;
+  bool restoringSelection = false;
   std::optional<bool> displayedTrash;
 
   void setDetailsText(const QString &text, const int scrollPosition = 0) const {
@@ -285,12 +197,31 @@ struct ResultsTab::State final {
   }
 
   [[nodiscard]] QString selectedId() const {
-    const auto row = table->currentRow();
-    if (row < 0 || row >= table->rowCount()) {
-      return {};
+    const auto current = table->currentIndex();
+    return current.isValid()
+               ? current.data(ResultCatalogModel::resultIdRole).toString()
+               : QString{};
+  }
+
+  [[nodiscard]] bool restoreSelection(const QString &resultId) const {
+    if (resultId.isEmpty()) {
+      table->clearSelection();
+      table->setCurrentIndex({});
+      return false;
     }
-    const auto *item = table->item(row, 0);
-    return item == nullptr ? QString{} : item->data(Qt::UserRole).toString();
+    for (auto row = 0; row < proxyModel->rowCount(); ++row) {
+      const auto index = proxyModel->index(row, ResultCatalogModel::name);
+      if (index.data(ResultCatalogModel::resultIdRole).toString() == resultId) {
+        table->setCurrentIndex(index);
+        table->selectionModel()->select(index,
+                                        QItemSelectionModel::ClearAndSelect |
+                                            QItemSelectionModel::Rows);
+        return index.data(ResultCatalogModel::availableRole).toBool();
+      }
+    }
+    table->clearSelection();
+    table->setCurrentIndex({});
+    return false;
   }
 
   [[nodiscard]] const bindings::ResultCatalogEntry *selectedSummary() const {
@@ -302,6 +233,18 @@ struct ResultsTab::State final {
     return entry == summaries.end() ? nullptr : &*entry;
   }
 
+  void showDetailsPrompt() const {
+    const auto *selected = selectedSummary();
+    if (selected == nullptr) {
+      setDetailsText(ResultsTab::tr("Select a result to view its details."));
+    } else if (!selected->available) {
+      setDetailsText(ResultsTab::tr("Selected result is unavailable."));
+    } else {
+      setDetailsText(
+          ResultsTab::tr("Select View Details to inspect this result."));
+    }
+  }
+
   void updateActions() const {
     const auto *selected = selectedSummary();
     const auto canUse = !busy && !loading && selected != nullptr;
@@ -310,6 +253,23 @@ struct ResultsTab::State final {
     renameButton->setEnabled(canUse && !showingTrash() && selected->available);
     trashButton->setEnabled(canUse && !showingTrash());
     restoreButton->setEnabled(canUse && showingTrash() && selected->available);
+  }
+
+  void updateCountMessage() const {
+    if (summaries.empty()) {
+      message->setText(ResultsTab::tr("No results in this location."));
+      return;
+    }
+    const auto visibleCount = proxyModel->rowCount();
+    if (visibleCount == 0) {
+      message->setText(ResultsTab::tr("No results match the current filters."));
+    } else if (visibleCount == static_cast<int>(summaries.size())) {
+      message->setText(ResultsTab::tr("%1 results").arg(summaries.size()));
+    } else {
+      message->setText(ResultsTab::tr("%1 of %2 results")
+                           .arg(visibleCount)
+                           .arg(summaries.size()));
+    }
   }
 };
 
@@ -379,6 +339,72 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
   toolbar->addWidget(state_->restoreButton);
   layout->addLayout(toolbar);
 
+  auto *filters = std::make_unique<QHBoxLayout>().release();
+  state_->search = std::make_unique<QLineEdit>(this).release();
+  state_->search->setObjectName("resultsSearchEdit");
+  state_->search->setAccessibleName(tr("Search results by name or ID"));
+  state_->search->setPlaceholderText(tr("Search name or Result ID"));
+  state_->search->setClearButtonEnabled(true);
+  state_->search->setMinimumWidth(180);
+  filters->addWidget(state_->search, 2);
+
+  auto *statusLabel = std::make_unique<QLabel>(tr("Status"), this).release();
+  state_->statusFilter = std::make_unique<QComboBox>(this).release();
+  state_->statusFilter->setObjectName("resultsStatusFilterCombo");
+  state_->statusFilter->setAccessibleName(tr("Filter results by status"));
+  state_->statusFilter->addItem(tr("All statuses"), -1);
+  state_->statusFilter->addItem(
+      tr("Completed"), static_cast<int>(bindings::ResultRunStatus::completed));
+  state_->statusFilter->addItem(
+      tr("Failed"), static_cast<int>(bindings::ResultRunStatus::failed));
+  state_->statusFilter->addItem(
+      tr("Canceled"), static_cast<int>(bindings::ResultRunStatus::canceled));
+  state_->statusFilter->addItem(
+      tr("Interrupted"),
+      static_cast<int>(bindings::ResultRunStatus::interrupted));
+  state_->statusFilter->addItem(
+      tr("Incomplete"),
+      static_cast<int>(bindings::ResultRunStatus::incomplete));
+  state_->statusFilter->addItem(tr("Unknown"),
+                                ResultCatalogModel::unknownStatusFilterValue);
+  filters->addWidget(statusLabel);
+  filters->addWidget(state_->statusFilter);
+
+  auto *dateLabel = std::make_unique<QLabel>(tr("Saved"), this).release();
+  state_->dateFilter = std::make_unique<QComboBox>(this).release();
+  state_->dateFilter->setObjectName("resultsDateFilterCombo");
+  state_->dateFilter->setAccessibleName(tr("Filter results by saved date"));
+  state_->dateFilter->addItem(tr("Any date"), 0);
+  state_->dateFilter->addItem(tr("Custom range"), 1);
+  state_->fromDate = std::make_unique<QDateEdit>(this).release();
+  state_->fromDate->setObjectName("resultsFromDateEdit");
+  state_->fromDate->setAccessibleName(tr("Saved date from, inclusive"));
+  state_->fromDate->setDisplayFormat("yyyy-MM-dd");
+  state_->fromDate->setCalendarPopup(true);
+  state_->fromDate->setDateRange(QDate{1970, 1, 1}, QDate{9999, 12, 31});
+  state_->fromDate->setEnabled(false);
+  state_->toDate = std::make_unique<QDateEdit>(this).release();
+  state_->toDate->setObjectName("resultsToDateEdit");
+  state_->toDate->setAccessibleName(tr("Saved date to, inclusive"));
+  state_->toDate->setDisplayFormat("yyyy-MM-dd");
+  state_->toDate->setCalendarPopup(true);
+  state_->toDate->setDateRange(QDate{1970, 1, 1}, QDate{9999, 12, 31});
+  state_->toDate->setEnabled(false);
+  auto *fromLabel = std::make_unique<QLabel>(tr("From"), this).release();
+  auto *toLabel = std::make_unique<QLabel>(tr("To"), this).release();
+  filters->addWidget(dateLabel);
+  filters->addWidget(state_->dateFilter);
+  filters->addWidget(fromLabel);
+  filters->addWidget(state_->fromDate);
+  filters->addWidget(toLabel);
+  filters->addWidget(state_->toDate);
+  layout->addLayout(filters);
+
+  state_->sourceModel = std::make_unique<ResultCatalogModel>(this).release();
+  state_->proxyModel =
+      std::make_unique<ResultCatalogProxyModel>(this).release();
+  state_->proxyModel->setSourceModel(state_->sourceModel);
+
   state_->message =
       std::make_unique<QLabel>(tr("Loading saved results…"), this).release();
   state_->message->setObjectName("resultsStatusLabel");
@@ -387,14 +413,12 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
                                 "resultsRecoveryNoticesLabel", this)
                                 .release();
   layout->addWidget(state_->recoveryNotices);
-  state_->table = std::make_unique<QTableWidget>(0, 5, this).release();
+  state_->table = std::make_unique<QTableView>(this).release();
   state_->table->setObjectName("resultsTable");
   state_->table->setAccessibleName(tr("Saved results list"));
+  state_->table->setModel(state_->proxyModel);
   // Arrow keys navigate rows; Tab must remain available to reach actions.
   state_->table->setTabKeyNavigation(false);
-  state_->table->setHorizontalHeaderLabels({tr("Name"), tr("Saved (UTC)"),
-                                            tr("Result ID"), tr("Status"),
-                                            tr("Availability")});
   state_->table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   state_->table->setSelectionBehavior(QAbstractItemView::SelectRows);
   state_->table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -442,16 +466,82 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
   layout->addWidget(workspace, 1);
   QWidget::setTabOrder(state_->table, state_->details);
   QWidget::setTabOrder(state_->details, state_->location);
+  QWidget::setTabOrder(state_->location, state_->refreshButton);
+  QWidget::setTabOrder(state_->refreshButton, state_->search);
+  QWidget::setTabOrder(state_->search, state_->statusFilter);
+  QWidget::setTabOrder(state_->statusFilter, state_->dateFilter);
+  QWidget::setTabOrder(state_->dateFilter, state_->fromDate);
+  QWidget::setTabOrder(state_->fromDate, state_->toDate);
+  QWidget::setTabOrder(state_->toDate, state_->viewButton);
 
   QObject::connect(state_->location, &QComboBox::currentIndexChanged, this,
                    [this]() { refresh(); });
   QObject::connect(state_->refreshButton, &QPushButton::clicked, this,
                    &ResultsTab::refresh);
-  QObject::connect(state_->table, &QTableWidget::itemSelectionChanged, this,
-                   [this]() {
-                     state_->detailsRequests->cancel();
-                     state_->setDetailsText(
-                         tr("Select View Details to inspect this result."));
+  QObject::connect(state_->search, &QLineEdit::textChanged, this,
+                   [this](const QString &text) {
+                     state_->proxyModel->setSearchText(text);
+                     state_->updateCountMessage();
+                     state_->updateActions();
+                   });
+  QObject::connect(state_->statusFilter,
+                   qOverload<int>(&QComboBox::currentIndexChanged), this,
+                   [this](const int) {
+                     state_->proxyModel->setStatusFilter(
+                         state_->statusFilter->currentData().toInt());
+                     state_->updateCountMessage();
+                     state_->updateActions();
+                   });
+  const auto applyDateRangeFilter = [this] {
+    const auto enabled = state_->dateFilter->currentData().toInt() == 1;
+    state_->fromDate->setEnabled(enabled);
+    state_->toDate->setEnabled(enabled);
+    state_->proxyModel->setDateRangeFilter(enabled, state_->fromDate->date(),
+                                           state_->toDate->date());
+    state_->updateCountMessage();
+    state_->updateActions();
+  };
+  QObject::connect(
+      state_->dateFilter, qOverload<int>(&QComboBox::currentIndexChanged), this,
+      [this, applyDateRangeFilter](const int index) {
+        if (index == 1 && state_->sourceModel->rowCount() > 0) {
+          auto earliest = QDate{9999, 12, 31};
+          auto latest = QDate{1970, 1, 1};
+          for (auto row = 0; row < state_->sourceModel->rowCount(); ++row) {
+            const auto sourceIndex = state_->sourceModel->index(
+                row, ResultCatalogModel::Column::savedUtc);
+            if (!sourceIndex.data(ResultCatalogModel::availableRole).toBool()) {
+              continue;
+            }
+            const auto savedDate =
+                QDateTime::fromMSecsSinceEpoch(
+                    sourceIndex.data(ResultCatalogModel::savedUtcMillisRole)
+                        .toLongLong(),
+                    QTimeZone::UTC)
+                    .date();
+            earliest = std::min(earliest, savedDate);
+            latest = std::max(latest, savedDate);
+          }
+          state_->fromDate->setDate(earliest);
+          state_->toDate->setDate(latest);
+        } else if (index == 1) {
+          const auto today = QDateTime::currentDateTimeUtc().date();
+          state_->fromDate->setDate(today);
+          state_->toDate->setDate(today);
+        }
+        applyDateRangeFilter();
+      });
+  const auto dateChanged = [applyDateRangeFilter] { applyDateRangeFilter(); };
+  QObject::connect(state_->fromDate, &QDateEdit::dateChanged, this,
+                   [dateChanged](const QDate &) { dateChanged(); });
+  QObject::connect(state_->toDate, &QDateEdit::dateChanged, this,
+                   [dateChanged](const QDate &) { dateChanged(); });
+  QObject::connect(state_->table->selectionModel(),
+                   &QItemSelectionModel::selectionChanged, this, [this]() {
+                     if (!state_->restoringSelection) {
+                       state_->detailsRequests->cancel();
+                       state_->showDetailsPrompt();
+                     }
                      state_->updateActions();
                    });
   QObject::connect(state_->viewButton, &QPushButton::clicked, this, [this]() {
@@ -622,7 +712,9 @@ void ResultsTab::refresh() {
       state_->catalogRequests->cancel();
       state_->detailsRequests->cancel();
       state_->summaries.clear();
-      state_->table->setRowCount(0);
+      state_->restoringSelection = true;
+      state_->sourceModel->setEntries({});
+      state_->restoringSelection = false;
       state_->setDetailsText(tr("Select a result to view its details."));
       state_->message->setText(tr("Waiting for the current operation…"));
       state_->updateActions();
@@ -636,18 +728,22 @@ void ResultsTab::refresh() {
   const auto previousDetails = state_->details->toPlainText();
   const auto previousDetailsScroll =
       state_->details->verticalScrollBar()->value();
+  const auto previousTableScroll = state_->table->verticalScrollBar()->value();
   state_->detailsRequests->cancel();
   if (!sameLocation) {
     state_->summaries.clear();
-    state_->table->setRowCount(0);
+    state_->restoringSelection = true;
+    state_->sourceModel->setEntries({});
+    state_->restoringSelection = false;
     state_->setDetailsText(tr("Select a result to view its details."));
   }
   state_->loading = true;
   state_->message->setText(tr("Loading results…"));
   state_->updateActions();
   state_->catalogRequests->requestCatalog(
-      requestedTrash, [this, requestedTrash, selectedId, previousDetails,
-                       previousDetailsScroll](auto result) {
+      requestedTrash,
+      [this, requestedTrash, selectedId, previousDetails, previousDetailsScroll,
+       previousTableScroll](auto result) {
         state_->loading = false;
         if (!result.ok()) {
           state_->message->setText(
@@ -658,20 +754,22 @@ void ResultsTab::refresh() {
         }
         auto snapshot = std::move(result).value();
         state_->recoveryNotices->present(snapshot.notices);
-        state_->summaries = std::move(snapshot.entries);
-        state_->displayedTrash = requestedTrash;
         const auto currentSelectedId = state_->selectedId();
         const auto selectionUnchanged = currentSelectedId == selectedId;
-        const auto restoreDetails = populateResultRows(
-            state_->table, state_->summaries, currentSelectedId);
+        state_->restoringSelection = true;
+        state_->summaries = std::move(snapshot.entries);
+        state_->sourceModel->setEntries(state_->summaries);
+        const auto restoreDetails = state_->restoreSelection(currentSelectedId);
+        state_->table->verticalScrollBar()->setValue(previousTableScroll);
+        state_->restoringSelection = false;
+        state_->displayedTrash = requestedTrash;
         if (restoreDetails && selectionUnchanged &&
             previousDetails != tr("Loading result details…")) {
           state_->setDetailsText(previousDetails, previousDetailsScroll);
+        } else {
+          state_->showDetailsPrompt();
         }
-        state_->message->setText(
-            state_->summaries.empty()
-                ? tr("No results in this location.")
-                : tr("%1 results").arg(state_->summaries.size()));
+        state_->updateCountMessage();
         state_->updateActions();
       });
 }

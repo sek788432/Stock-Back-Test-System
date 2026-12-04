@@ -13,8 +13,10 @@
 #include <QApplication>
 #include <QByteArray>
 #include <QComboBox>
+#include <QDateEdit>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPoint>
@@ -22,7 +24,8 @@
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QSize>
-#include <QTableWidget>
+#include <QSortFilterProxyModel>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextBlock>
@@ -42,6 +45,12 @@
 #include <vector>
 
 namespace {
+
+void selectResultRow(QTableView *table, const int row) {
+  const auto index = table->model()->index(row, 0);
+  table->setCurrentIndex(index);
+  table->selectRow(row);
+}
 
 class ScopedEnvironment final {
 public:
@@ -75,6 +84,7 @@ class ResultsTabTest final : public QObject {
   Q_OBJECT
 
 private slots:
+  void catalogFiltersKeepExactResultIdentityAndInclusiveDates();
   void emptyLibraryHasNoEnabledResultActions();
   void inaccessibleCatalogDisablesActionsAndRefreshRecovers();
   void recoveryNoticeTracksAccessibleTextAndClearsAfterRefresh();
@@ -99,13 +109,13 @@ void ResultsTabTest::inaccessibleCatalogDisablesActionsAndRefreshRecovers() {
     QVERIFY(blocked.good());
   }
   bte::frontend::ResultsTab tab{blockedStore, root / "Data"};
-  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  auto *table = tab.findChild<QTableView *>("resultsTable");
   auto *status = tab.findChild<QLabel *>("resultsStatusLabel");
   QVERIFY(table != nullptr);
   QVERIFY(status != nullptr);
   QVERIFY(bte::test::waitUntil(
       [&] { return status->text().startsWith("Cannot load results"); }));
-  QCOMPARE(table->rowCount(), 0);
+  QCOMPARE(table->model()->rowCount(), 0);
   for (const auto *name :
        {"resultsViewDetailsButton", "resultsOpenReplayButton",
         "resultsRenameButton", "resultsMoveToTrashButton",
@@ -119,7 +129,7 @@ void ResultsTabTest::inaccessibleCatalogDisablesActionsAndRefreshRecovers() {
   tab.refresh();
   QVERIFY(bte::test::waitUntil(
       [&] { return status->text() == "No results in this location."; }));
-  QCOMPARE(table->rowCount(), 0);
+  QCOMPARE(table->model()->rowCount(), 0);
   QCOMPARE(opened.count(), 0);
   QVERIFY(std::filesystem::is_directory(blockedStore));
 }
@@ -188,7 +198,7 @@ void ResultsTabTest::selectedResultDetailsShareWorkspaceAtThreeWindowSizes() {
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
 
-  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  auto *table = tab.findChild<QTableView *>("resultsTable");
   auto *detailsPanel = tab.findChild<QWidget *>("resultsDetailsPanel");
   auto *detailsEditor =
       tab.findChild<QPlainTextEdit *>("resultsDetailsTextEdit");
@@ -222,7 +232,7 @@ void ResultsTabTest::resultWorkspaceRegionsHaveAccessibleNames() {
   bte::frontend::ResultsTab tab{root / "Results", root / "Data"};
 
   auto *workspace = tab.findChild<QWidget *>("resultsWorkspaceSplitter");
-  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  auto *table = tab.findChild<QTableView *>("resultsTable");
   QVERIFY(workspace != nullptr);
   QVERIFY(table != nullptr);
   QCOMPARE(workspace->accessibleName(), QString{"Results workspace"});
@@ -235,7 +245,7 @@ void ResultsTabTest::emptyLibraryHasNoEnabledResultActions() {
   const auto root = std::filesystem::path{directory.path().toStdString()};
   bte::frontend::ResultsTab tab{root / "Results", root / "Data"};
 
-  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  auto *table = tab.findChild<QTableView *>("resultsTable");
   auto *view = tab.findChild<QPushButton *>("resultsViewDetailsButton");
   auto *open = tab.findChild<QPushButton *>("resultsOpenReplayButton");
   auto *remove = tab.findChild<QPushButton *>("resultsMoveToTrashButton");
@@ -245,8 +255,9 @@ void ResultsTabTest::emptyLibraryHasNoEnabledResultActions() {
   QVERIFY(open != nullptr);
   QVERIFY(remove != nullptr);
   QVERIFY(rename != nullptr);
-  QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (0); }));
-  QCOMPARE(table->rowCount(), 0);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return (table->model()->rowCount()) == (0); }));
+  QCOMPARE(table->model()->rowCount(), 0);
   QVERIFY(!view->isEnabled());
   QVERIFY(!open->isEnabled());
   QVERIFY(!remove->isEnabled());
@@ -257,7 +268,170 @@ void ResultsTabTest::emptyLibraryHasNoEnabledResultActions() {
   auto *restore = tab.findChild<QPushButton *>("resultsRestoreButton");
   QVERIFY(restore != nullptr);
   emit restore->clicked();
-  QCOMPARE(table->rowCount(), 0);
+  QCOMPARE(table->model()->rowCount(), 0);
+}
+
+void ResultsTabTest::catalogFiltersKeepExactResultIdentityAndInclusiveDates() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  std::filesystem::create_directories(root / "Source");
+  std::ofstream source{root / "Source" / "SYN.csv"};
+  source << "symbol,ts,open,high,low,close,volume,schemaName\n"
+            "SYN,2024-01-01 09:00:00+00:00,100,102,99,101,1200,ohlcv-1h\n"
+            "SYN,2024-01-01 10:00:00+00:00,101,103,100,102,1300,ohlcv-1h\n";
+  source.close();
+  const auto built = bte::data::buildReleaseSnapshot({
+      .sourceDirectory = root / "Source",
+      .storeDirectory = root / "Data",
+      .symbols = {"SYN"},
+      .rowsPerSegment = 2,
+      .calendarHash = std::string(64, 'a'),
+      .splitManifestHash = std::string(64, 'b'),
+  });
+  QVERIFY2(built.ok(), built.error().message.c_str());
+  auto store = bte::results::ResultStore::open(root / "Store", root / "Data");
+  QVERIFY2(store.ok(), store.error().message.c_str());
+
+  std::vector<std::string> resultIds;
+  for (auto index = 0; index < 2; ++index) {
+    const auto run = bte::bindings::runPersistedBacktestConfiguration(
+        {.symbol = "SYN",
+         .schema = "ohlcv-1h",
+         .startDate = QDate{2024, 1, 1},
+         .endDate = QDate{2024, 1, 2},
+         .initialCapital = 2'000.0 + static_cast<double>(index),
+         .quantityShares = 1,
+         .selectableStrategy = {}},
+        {.resultStore = root / "Store",
+         .dataStore = root / "Data",
+         .snapshotId = built.value().snapshotId,
+         .strategyHash = std::string(64, 'c')});
+    QVERIFY2(run.ok(), run.error().message.c_str());
+    const auto published = store.value()->publishDraft(run.value().resultId);
+    QVERIFY2(published.ok(), published.error().message.c_str());
+    const auto renamed =
+        store.value()->renameResult(run.value().resultId, "Quarterly momentum");
+    QVERIFY2(renamed.ok(), renamed.error().message.c_str());
+    resultIds.push_back(run.value().resultId);
+  }
+  const auto corruptId = std::string(32, 'd');
+  std::ofstream corrupt{root / "Store" / "Results" /
+                        (corruptId + ".bteresult")};
+  corrupt << "not a Result database";
+  corrupt.close();
+
+  bte::frontend::ResultsTab tab{root / "Store", root / "Data"};
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  auto *table = tab.findChild<QTableView *>("resultsTable");
+  auto *search = tab.findChild<QLineEdit *>("resultsSearchEdit");
+  auto *statusFilter = tab.findChild<QComboBox *>("resultsStatusFilterCombo");
+  auto *dateFilter = tab.findChild<QComboBox *>("resultsDateFilterCombo");
+  auto *fromDate = tab.findChild<QDateEdit *>("resultsFromDateEdit");
+  auto *toDate = tab.findChild<QDateEdit *>("resultsToDateEdit");
+  auto *view = tab.findChild<QPushButton *>("resultsViewDetailsButton");
+  auto *open = tab.findChild<QPushButton *>("resultsOpenReplayButton");
+  auto *details = tab.findChild<QPlainTextEdit *>("resultsDetailsTextEdit");
+  auto *status = tab.findChild<QLabel *>("resultsStatusLabel");
+  QVERIFY(table && search && statusFilter && dateFilter && fromDate && toDate &&
+          view && open && details && status);
+  QVERIFY(bte::test::waitUntil([&] { return status->text() == "3 results"; }));
+  auto *proxy = qobject_cast<QSortFilterProxyModel *>(table->model());
+  QVERIFY(proxy != nullptr);
+  QCOMPARE(proxy->rowCount(), 3);
+  QCOMPARE(search->accessibleName(), QString{"Search results by name or ID"});
+
+  search->setText("MOMENTUM");
+  QCOMPARE(proxy->rowCount(), 2);
+  search->setText(QString::fromStdString(resultIds.front().substr(5, 8)));
+  QCOMPARE(proxy->rowCount(), 1);
+  auto selected = proxy->index(0, 0);
+  table->setCurrentIndex(selected);
+  table->selectionModel()->select(selected,
+                                  QItemSelectionModel::ClearAndSelect |
+                                      QItemSelectionModel::Rows);
+  QVERIFY(open->isEnabled());
+  QSignalSpy openRequested{&tab,
+                           &bte::frontend::ResultsTab::openResultInReplay};
+  open->click();
+  QCOMPARE(openRequested.count(), 1);
+  QCOMPARE(openRequested.last().first().toString(),
+           QString::fromStdString(resultIds.front()));
+  view->click();
+  QVERIFY(bte::test::waitUntil([&] {
+    return details->toPlainText().contains(
+        QString::fromStdString(resultIds.front()));
+  }));
+
+  tab.refresh();
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text() == "1 of 3 results" &&
+           table->currentIndex().isValid();
+  }));
+  QCOMPARE(table->currentIndex().data(Qt::UserRole).toString(),
+           QString::fromStdString(resultIds.front()));
+
+  statusFilter->setCurrentText("Failed");
+  QCOMPARE(proxy->rowCount(), 0);
+  QVERIFY(!open->isEnabled());
+  QCOMPARE(details->toPlainText(),
+           QString{"Select a result to view its details."});
+  statusFilter->setCurrentText("Completed");
+  QCOMPARE(proxy->rowCount(), 1);
+
+  dateFilter->setCurrentText("Custom range");
+  QVERIFY(fromDate->isEnabled());
+  QVERIFY(toDate->isEnabled());
+  const auto savedDate =
+      QDateTime::fromString(table->model()->index(0, 1).data().toString(),
+                            Qt::ISODate)
+          .date();
+  QVERIFY(savedDate.isValid());
+  fromDate->setDate(savedDate);
+  toDate->setDate(savedDate);
+  QCOMPARE(proxy->rowCount(), 1);
+  fromDate->setDate(savedDate.addDays(1));
+  toDate->setDate(savedDate.addDays(1));
+  QCOMPARE(proxy->rowCount(), 0);
+  QVERIFY(!open->isEnabled());
+
+  dateFilter->setCurrentText("Any date");
+  search->setText(QString::fromStdString(resultIds.front().substr(5, 8)));
+  QCOMPARE(proxy->rowCount(), 1);
+  selected = proxy->index(0, 0);
+  table->setCurrentIndex(selected);
+  table->selectionModel()->select(selected,
+                                  QItemSelectionModel::ClearAndSelect |
+                                      QItemSelectionModel::Rows);
+  view->click();
+  QVERIFY(bte::test::waitUntil([&] {
+    return details->toPlainText().contains(
+        QString::fromStdString(resultIds.front()));
+  }));
+  QVERIFY(store.value()->moveToTrash(resultIds.front()).ok());
+  tab.refresh();
+  QVERIFY(bte::test::waitUntil([&] {
+    return status->text() == "No results match the current filters.";
+  }));
+  QCOMPARE(proxy->rowCount(), 0);
+  QCOMPARE(details->toPlainText(),
+           QString{"Select a result to view its details."});
+  QVERIFY(!open->isEnabled());
+  search->clear();
+  statusFilter->setCurrentText("Unknown");
+  QCOMPARE(proxy->rowCount(), 1);
+  selected = proxy->index(0, 0);
+  table->setCurrentIndex(selected);
+  table->selectionModel()->select(selected,
+                                  QItemSelectionModel::ClearAndSelect |
+                                      QItemSelectionModel::Rows);
+  QVERIFY(!open->isEnabled());
+  QCOMPARE(table->model()->index(0, 3).data().toString(), QString{"Unknown"});
+  QVERIFY(
+      table->model()->index(0, 4).data().toString().startsWith("Unavailable"));
+  QCOMPARE(details->toPlainText(), QString{"Selected result is unavailable."});
 }
 
 void ResultsTabTest::refreshPreservesSelectionDetailsAndScrollPosition() {
@@ -306,23 +480,23 @@ void ResultsTabTest::refreshPreservesSelectionDetailsAndScrollPosition() {
   tab.resize(1024, 768);
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
-  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  auto *table = tab.findChild<QTableView *>("resultsTable");
   auto *view = tab.findChild<QPushButton *>("resultsViewDetailsButton");
   auto *details = tab.findChild<QPlainTextEdit *>("resultsDetailsTextEdit");
   auto *status = tab.findChild<QLabel *>("resultsStatusLabel");
   QVERIFY(table && view && details && status);
   QVERIFY(bte::test::waitUntil([&] {
-    return table->rowCount() == resultCount &&
+    return table->model()->rowCount() == resultCount &&
            status->text() == QString{"32 results"};
   }));
 
   const auto targetRow = resultCount - 2;
-  auto *selected = table->item(targetRow, 0);
-  QVERIFY(selected != nullptr);
-  const auto selectedId = table->item(targetRow, 2)->text();
-  table->setCurrentCell(targetRow, 0);
-  table->selectRow(targetRow);
-  table->scrollToItem(selected, QAbstractItemView::PositionAtBottom);
+  const auto selected = table->model()->index(targetRow, 0);
+  QVERIFY(selected.isValid());
+  const auto selectedId = table->model()->index(targetRow, 2).data().toString();
+  table->setCurrentIndex(table->model()->index(targetRow, 0));
+  selectResultRow(table, targetRow);
+  table->scrollTo(selected, QAbstractItemView::PositionAtBottom);
   QApplication::processEvents();
   const auto previousScroll = table->verticalScrollBar()->value();
   QVERIFY(previousScroll > 0);
@@ -339,9 +513,11 @@ void ResultsTabTest::refreshPreservesSelectionDetailsAndScrollPosition() {
   tab.refresh();
   QVERIFY(bte::test::waitUntil([&] {
     return status->text() == QString{"32 results"} &&
-           table->currentRow() >= 0 && view->isEnabled();
+           table->currentIndex().row() >= 0 && view->isEnabled();
   }));
-  QCOMPARE(table->item(table->currentRow(), 2)->text(), selectedId);
+  QCOMPARE(
+      table->model()->index(table->currentIndex().row(), 2).data().toString(),
+      selectedId);
   QCOMPARE(details->toPlainText(), previousDetails);
   QCOMPARE(table->verticalScrollBar()->value(), previousScroll);
   QCOMPARE(cellChanges.count(), 0);
@@ -349,17 +525,22 @@ void ResultsTabTest::refreshPreservesSelectionDetailsAndScrollPosition() {
   QCOMPARE(rowInsertions.count(), 0);
 
   const auto replacementRow = targetRow - 1;
-  const auto replacementId = table->item(replacementRow, 2)->text();
+  const auto replacementId =
+      table->model()->index(replacementRow, 2).data().toString();
   tab.refresh();
   QCOMPARE(status->text(), QString{"Loading results…"});
-  table->selectRow(replacementRow);
-  QCOMPARE(table->item(table->currentRow(), 2)->text(), replacementId);
+  selectResultRow(table, replacementRow);
+  QCOMPARE(
+      table->model()->index(table->currentIndex().row(), 2).data().toString(),
+      replacementId);
   QCOMPARE(details->toPlainText(),
            QString{"Select View Details to inspect this result."});
   QVERIFY(bte::test::waitUntil([&] {
     return status->text() == QString{"32 results"} && view->isEnabled();
   }));
-  QCOMPARE(table->item(table->currentRow(), 2)->text(), replacementId);
+  QCOMPARE(
+      table->model()->index(table->currentIndex().row(), 2).data().toString(),
+      replacementId);
   QCOMPARE(details->toPlainText(),
            QString{"Select View Details to inspect this result."});
   view->click();
@@ -434,7 +615,7 @@ void ResultsTabTest::
   tab.resize(1440, 900);
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
-  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  auto *table = tab.findChild<QTableView *>("resultsTable");
   auto *view = tab.findChild<QPushButton *>("resultsViewDetailsButton");
   auto *details = tab.findChild<QPlainTextEdit *>("resultsDetailsTextEdit");
   auto *status = tab.findChild<QLabel *>("resultsStatusLabel");
@@ -451,11 +632,13 @@ void ResultsTabTest::
   QCOMPARE(details->wordWrapMode(), QTextOption::WrapAtWordBoundaryOrAnywhere);
   QCOMPARE(details->tabChangesFocus(), true);
   auto *scrollBar = details->verticalScrollBar();
-  QVERIFY(bte::test::waitUntil([&] { return table->rowCount() == 3; }));
+  QVERIFY(
+      bte::test::waitUntil([&] { return table->model()->rowCount() == 3; }));
 
   const auto rowForId = [table](const std::string &resultId) {
-    for (auto row = 0; row < table->rowCount(); ++row) {
-      if (table->item(row, 2)->text() == QString::fromStdString(resultId)) {
+    for (auto row = 0; row < table->model()->rowCount(); ++row) {
+      if (table->model()->index(row, 2).data().toString() ==
+          QString::fromStdString(resultId)) {
         return row;
       }
     }
@@ -468,13 +651,13 @@ void ResultsTabTest::
   QVERIFY(firstRow >= 0);
   QVERIFY(secondRow >= 0);
 
-  table->selectRow(normalRow);
+  selectResultRow(table, normalRow);
   view->click();
   QVERIFY(bte::test::waitUntil(
       [&] { return details->toPlainText().contains("Symbol: SYN"); }));
   QCOMPARE(scrollBar->maximum(), 0);
 
-  table->selectRow(firstRow);
+  selectResultRow(table, firstRow);
   QCOMPARE(scrollBar->value(), 0);
   view->click();
   QVERIFY(bte::test::waitUntil([&] {
@@ -513,17 +696,18 @@ void ResultsTabTest::
   const auto previousScroll = scrollBar->value();
   tab.refresh();
   QVERIFY(bte::test::waitUntil([&] {
-    return status->text() == "3 results" && table->rowCount() == 3 &&
-           table->currentRow() >= 0 && view->isEnabled() &&
+    return status->text() == "3 results" && table->model()->rowCount() == 3 &&
+           table->currentIndex().row() >= 0 && view->isEnabled() &&
            details->toPlainText() == previousDetails;
   }));
-  QCOMPARE(table->item(table->currentRow(), 2)->text(),
-           QString::fromStdString(firstFailure.value().resultId));
+  QCOMPARE(
+      table->model()->index(table->currentIndex().row(), 2).data().toString(),
+      QString::fromStdString(firstFailure.value().resultId));
   QCOMPARE(scrollBar->value(), previousScroll);
 
   const auto secondRowAfterRefresh = rowForId(secondFailure.value().resultId);
   QVERIFY(secondRowAfterRefresh >= 0);
-  table->selectRow(secondRowAfterRefresh);
+  selectResultRow(table, secondRowAfterRefresh);
   QCOMPARE(details->toPlainText(),
            QString{"Select View Details to inspect this result."});
   QCOMPARE(scrollBar->value(), 0);
@@ -544,7 +728,7 @@ void ResultsTabTest::configuredDefaultStoreUsesEnvironmentOverride() {
   ScopedEnvironment dataRoot{
       "BTE_DATA_STORE", QByteArray::fromStdString((root / "Data").string())};
   bte::frontend::ResultsTab tab;
-  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  auto *table = tab.findChild<QTableView *>("resultsTable");
   auto *status = tab.findChild<QLabel *>("resultsStatusLabel");
   QVERIFY(table != nullptr);
   QVERIFY(status != nullptr);
@@ -568,21 +752,26 @@ void ResultsTabTest::corruptResultCannotOpenReplayAndKeepsReadableReason() {
   corrupt.close();
 
   bte::frontend::ResultsTab tab{root / "Store", root / "Data"};
-  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  auto *table = tab.findChild<QTableView *>("resultsTable");
   auto *view = tab.findChild<QPushButton *>("resultsViewDetailsButton");
   auto *open = tab.findChild<QPushButton *>("resultsOpenReplayButton");
+  auto *details = tab.findChild<QPlainTextEdit *>("resultsDetailsTextEdit");
   QVERIFY(table != nullptr);
   QVERIFY(view != nullptr);
   QVERIFY(open != nullptr);
-  QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (1); }));
-  QCOMPARE(table->rowCount(), 1);
-  table->selectRow(0);
+  QVERIFY(details != nullptr);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return (table->model()->rowCount()) == (1); }));
+  QCOMPARE(table->model()->rowCount(), 1);
+  selectResultRow(table, 0);
   QVERIFY(!view->isEnabled());
   QVERIFY(!open->isEnabled());
-  QCOMPARE(table->item(0, 1)->text(), QString{"—"});
-  QCOMPARE(table->item(0, 3)->text(), QString{"Unknown"});
-  QVERIFY(table->item(0, 4)->text().startsWith("Unavailable"));
-  QVERIFY(table->item(0, 4)->text().size() > 15);
+  QCOMPARE(details->toPlainText(), QString{"Selected result is unavailable."});
+  QCOMPARE(table->model()->index(0, 1).data().toString(), QString{"—"});
+  QCOMPARE(table->model()->index(0, 3).data().toString(), QString{"Unknown"});
+  QVERIFY(
+      table->model()->index(0, 4).data().toString().startsWith("Unavailable"));
+  QVERIFY(table->model()->index(0, 4).data().toString().size() > 15);
 }
 
 void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
@@ -644,7 +833,7 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   const std::string preservedBytes{std::istreambuf_iterator<char>{preserved},
                                    std::istreambuf_iterator<char>{}};
   QCOMPARE(preservedBytes, legacyBytes);
-  auto *table = tab.findChild<QTableWidget *>("resultsTable");
+  auto *table = tab.findChild<QTableView *>("resultsTable");
   auto *view = tab.findChild<QPushButton *>("resultsViewDetailsButton");
   auto *open = tab.findChild<QPushButton *>("resultsOpenReplayButton");
   auto *remove = tab.findChild<QPushButton *>("resultsMoveToTrashButton");
@@ -652,6 +841,11 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   auto *restore = tab.findChild<QPushButton *>("resultsRestoreButton");
   auto *location = tab.findChild<QComboBox *>("resultsLocationCombo");
   auto *refresh = tab.findChild<QPushButton *>("resultsRefreshButton");
+  auto *search = tab.findChild<QLineEdit *>("resultsSearchEdit");
+  auto *statusFilter = tab.findChild<QComboBox *>("resultsStatusFilterCombo");
+  auto *dateFilter = tab.findChild<QComboBox *>("resultsDateFilterCombo");
+  auto *fromDate = tab.findChild<QDateEdit *>("resultsFromDateEdit");
+  auto *toDate = tab.findChild<QDateEdit *>("resultsToDateEdit");
   auto *details = tab.findChild<QPlainTextEdit *>("resultsDetailsTextEdit");
   auto *status = tab.findChild<QLabel *>("resultsStatusLabel");
   QVERIFY(table != nullptr);
@@ -662,45 +856,95 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QVERIFY(restore != nullptr);
   QVERIFY(location != nullptr);
   QVERIFY(refresh != nullptr);
+  QVERIFY(search != nullptr);
+  QVERIFY(statusFilter != nullptr);
+  QVERIFY(dateFilter != nullptr);
+  QVERIFY(fromDate != nullptr);
+  QVERIFY(toDate != nullptr);
   QVERIFY(details != nullptr);
   QVERIFY(status != nullptr);
-  QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (1); }));
-  QCOMPARE(table->rowCount(), 1);
-  QCOMPARE(table->item(0, 0)->text(),
+  QVERIFY(bte::test::waitUntil(
+      [&] { return (table->model()->rowCount()) == (1); }));
+  dateFilter->setCurrentText("Custom range");
+  QCOMPARE(table->model()->rowCount(), 1);
+  QCOMPARE(table->model()->index(0, 0).data().toString(),
            QString::fromStdString(run.value().resultId));
-  QCOMPARE(table->item(0, 2)->toolTip(),
+  QCOMPARE(table->model()->index(0, 2).data(Qt::ToolTipRole).toString(),
            QString::fromStdString(run.value().resultId));
   QCOMPARE(table->textElideMode(), Qt::ElideMiddle);
-  table->selectRow(0);
+  selectResultRow(table, 0);
   QVERIFY(view->isEnabled());
   QVERIFY(open->isEnabled());
   const auto selectedBeforeRefresh =
-      table->item(0, 0)->data(Qt::UserRole).toString();
+      table->model()->index(0, 0).data(Qt::UserRole).toString();
   tab.refresh();
-  QVERIFY(bte::test::waitUntil(
-      [&] { return table->rowCount() == 1 && table->currentRow() >= 0; }));
-  QCOMPARE(table->item(table->currentRow(), 0)->data(Qt::UserRole).toString(),
+  QVERIFY(bte::test::waitUntil([&] {
+    return table->model()->rowCount() == 1 && table->currentIndex().row() >= 0;
+  }));
+  QCOMPARE(table->model()
+               ->index(table->currentIndex().row(), 0)
+               .data(Qt::UserRole)
+               .toString(),
            selectedBeforeRefresh);
   QVERIFY(bte::test::waitUntil(
       [&] { return status->text() == "1 results" && view->isEnabled(); }));
   tab.resize(1440, 900);
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
-  table->setCurrentCell(0, 0);
+  table->setCurrentIndex(table->model()->index(0, 0));
   table->setFocus();
-  const auto currentRow = table->currentRow();
-  const auto currentColumn = table->currentColumn();
+  const auto currentRow = table->currentIndex().row();
+  const auto currentColumn = table->currentIndex().column();
   QTest::keyClick(table, Qt::Key_Tab);
   QCOMPARE(QApplication::focusWidget(), details);
   QTest::keyClick(details, Qt::Key_Tab);
   QCOMPARE(QApplication::focusWidget(), location);
-  QCOMPARE(table->currentRow(), currentRow);
-  QCOMPARE(table->currentColumn(), currentColumn);
+  QCOMPARE(table->currentIndex().row(), currentRow);
+  QCOMPARE(table->currentIndex().column(), currentColumn);
   QTest::keyClick(location, Qt::Key_Tab);
   QCOMPARE(QApplication::focusWidget(), refresh);
   QTest::keyClick(refresh, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), search);
+  QTest::keyClick(search, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), statusFilter);
+  QTest::keyClick(statusFilter, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), dateFilter);
+  QTest::keyClick(dateFilter, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), fromDate);
+  QTest::keyClick(fromDate, Qt::Key_Tab);
+  QCOMPARE(fromDate->currentSection(), QDateTimeEdit::MonthSection);
+  QTest::keyClick(fromDate, Qt::Key_Tab);
+  QCOMPARE(fromDate->currentSection(), QDateTimeEdit::DaySection);
+  QTest::keyClick(fromDate, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), toDate);
+  QCOMPARE(toDate->currentSection(), QDateTimeEdit::YearSection);
+  QTest::keyClick(toDate, Qt::Key_Tab);
+  QCOMPARE(toDate->currentSection(), QDateTimeEdit::MonthSection);
+  QTest::keyClick(toDate, Qt::Key_Tab);
+  QCOMPARE(toDate->currentSection(), QDateTimeEdit::DaySection);
+  QTest::keyClick(toDate, Qt::Key_Tab);
   QCOMPARE(QApplication::focusWidget(), view);
   QTest::keyClick(view, Qt::Key_Backtab);
+  QCOMPARE(QApplication::focusWidget(), toDate);
+  QCOMPARE(toDate->currentSection(), QDateTimeEdit::DaySection);
+  QTest::keyClick(toDate, Qt::Key_Backtab);
+  QCOMPARE(toDate->currentSection(), QDateTimeEdit::MonthSection);
+  QTest::keyClick(toDate, Qt::Key_Backtab);
+  QCOMPARE(toDate->currentSection(), QDateTimeEdit::YearSection);
+  QTest::keyClick(toDate, Qt::Key_Backtab);
+  QCOMPARE(QApplication::focusWidget(), fromDate);
+  QCOMPARE(fromDate->currentSection(), QDateTimeEdit::DaySection);
+  QTest::keyClick(fromDate, Qt::Key_Backtab);
+  QCOMPARE(fromDate->currentSection(), QDateTimeEdit::MonthSection);
+  QTest::keyClick(fromDate, Qt::Key_Backtab);
+  QCOMPARE(fromDate->currentSection(), QDateTimeEdit::YearSection);
+  QTest::keyClick(fromDate, Qt::Key_Backtab);
+  QCOMPARE(QApplication::focusWidget(), dateFilter);
+  QTest::keyClick(dateFilter, Qt::Key_Backtab);
+  QCOMPARE(QApplication::focusWidget(), statusFilter);
+  QTest::keyClick(statusFilter, Qt::Key_Backtab);
+  QCOMPARE(QApplication::focusWidget(), search);
+  QTest::keyClick(search, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), refresh);
   QTest::keyClick(refresh, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), location);
@@ -710,6 +954,7 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QCOMPARE(QApplication::focusWidget(), table);
   QTest::keyClick(table, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), remove);
+  dateFilter->setCurrentText("Any date");
   QTest::keyClick(remove, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), rename);
   QTest::keyClick(rename, Qt::Key_Backtab);
@@ -739,7 +984,7 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   const auto detailsBeforeRefresh = details->toPlainText();
   tab.refresh();
   QVERIFY(bte::test::waitUntil(
-      [&] { return table->currentRow() >= 0 && view->isEnabled(); }));
+      [&] { return table->currentIndex().row() >= 0 && view->isEnabled(); }));
   QCOMPARE(details->toPlainText(), detailsBeforeRefresh);
   view->setFocus();
   QSignalSpy replayRequested{&tab,
@@ -760,7 +1005,7 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
     }
   });
   rename->click();
-  QCOMPARE(table->item(0, 0)->text(),
+  QCOMPARE(table->model()->index(0, 0).data().toString(),
            QString::fromStdString(run.value().resultId));
   QTimer::singleShot(0, []() {
     for (auto *widget : QApplication::topLevelWidgets()) {
@@ -773,7 +1018,7 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   });
   rename->click();
   QVERIFY(status->text().startsWith("Cannot rename"));
-  QCOMPARE(table->item(0, 0)->text(),
+  QCOMPARE(table->model()->index(0, 0).data().toString(),
            QString::fromStdString(run.value().resultId));
 
   QTimer::singleShot(0, []() {
@@ -787,11 +1032,12 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   });
   rename->click();
   QVERIFY(bte::test::waitUntil([&] {
-    const auto *item = table->item(0, 0);
-    return item != nullptr && item->text() == QString{"Named SYN run"};
+    const auto item = table->model()->index(0, 0);
+    return item.isValid() && item.data().toString() == QString{"Named SYN run"};
   }));
-  QCOMPARE(table->item(0, 0)->text(), QString{"Named SYN run"});
-  table->selectRow(0);
+  QCOMPARE(table->model()->index(0, 0).data().toString(),
+           QString{"Named SYN run"});
+  selectResultRow(table, 0);
   view->click();
   QVERIFY(bte::test::waitUntil([&] {
     return (details->toPlainText().contains("Name: Named SYN run"));
@@ -814,14 +1060,14 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QVERIFY(bte::test::waitUntil(
       [] { return bte::bindings::testing::libraryMutationPaused(); }));
   location->setCurrentIndex(1);
-  QCOMPARE(table->rowCount(), 0);
+  QCOMPARE(table->model()->rowCount(), 0);
   QVERIFY(!restore->isEnabled());
   bte::bindings::testing::releaseLibraryMutation();
   QVERIFY(bte::test::waitUntil(
       [&] { return status->text() == "No results in this location."; }));
-  QCOMPARE(table->rowCount(), 0);
-  QVERIFY(table->selectedItems().isEmpty());
-  QVERIFY(table->currentRow() < 0);
+  QCOMPARE(table->model()->rowCount(), 0);
+  QVERIFY(table->selectionModel()->selectedRows().isEmpty());
+  QVERIFY(table->currentIndex().row() < 0);
   QCOMPARE(details->toPlainText(),
            QString{"Select a result to view its details."});
   QVERIFY(!view->isEnabled());
@@ -830,8 +1076,9 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QVERIFY(!remove->isEnabled());
   QVERIFY(!restore->isEnabled());
   location->setCurrentIndex(0);
-  QVERIFY(bte::test::waitUntil([&] { return table->rowCount() == 1; }));
-  table->selectRow(0);
+  QVERIFY(
+      bte::test::waitUntil([&] { return table->model()->rowCount() == 1; }));
+  selectResultRow(table, 0);
 
   QTimer::singleShot(0, []() {
     for (auto *widget : QApplication::topLevelWidgets()) {
@@ -842,7 +1089,7 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
     }
   });
   remove->click();
-  QCOMPARE(table->rowCount(), 1);
+  QCOMPARE(table->model()->rowCount(), 1);
   QSignalSpy moved{&tab, &bte::frontend::ResultsTab::resultMovedToTrash};
   QTimer::singleShot(0, []() {
     for (auto *widget : QApplication::topLevelWidgets()) {
@@ -857,7 +1104,7 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QVERIFY(bte::test::waitUntil(
       [] { return bte::bindings::testing::libraryMutationPaused(); }));
   location->setCurrentIndex(1);
-  QCOMPARE(table->rowCount(), 0);
+  QCOMPARE(table->model()->rowCount(), 0);
   bte::bindings::testing::releaseLibraryMutation();
   QVERIFY(bte::test::waitUntil([&] {
     return (moved.size() == 1 || status->text().startsWith("Cannot"));
@@ -866,17 +1113,21 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QCOMPARE(moved.first().first().toString(),
            QString::fromStdString(run.value().resultId));
 
-  QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (1); }));
-  QCOMPARE(table->rowCount(), 1);
-  table->selectRow(0);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return (table->model()->rowCount()) == (1); }));
+  QCOMPARE(table->model()->rowCount(), 1);
+  selectResultRow(table, 0);
   QVERIFY(restore->isEnabled());
   restore->click();
-  QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (0); }));
-  QCOMPARE(table->rowCount(), 0);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return (table->model()->rowCount()) == (0); }));
+  QCOMPARE(table->model()->rowCount(), 0);
   location->setCurrentIndex(0);
-  QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (1); }));
-  QCOMPARE(table->rowCount(), 1);
-  QCOMPARE(table->item(0, 0)->text(), QString{"Named SYN run"});
+  QVERIFY(bte::test::waitUntil(
+      [&] { return (table->model()->rowCount()) == (1); }));
+  QCOMPARE(table->model()->rowCount(), 1);
+  QCOMPARE(table->model()->index(0, 0).data().toString(),
+           QString{"Named SYN run"});
   const auto reopened = store.value()->openResult(run.value().resultId);
   QVERIFY2(reopened.ok(), reopened.error().message.c_str());
   QCOMPARE(reopened.value().displayName, "Named SYN run");
@@ -889,7 +1140,7 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
       root / "Store" / "Trash" / (run.value().resultId + ".bteresult");
   QVERIFY(std::filesystem::exists(resultPath));
   QVERIFY(!std::filesystem::exists(trashPath));
-  table->selectRow(0);
+  selectResultRow(table, 0);
   const auto movedToTrashAgain =
       store.value()->moveToTrash(run.value().resultId);
   QVERIFY2(movedToTrashAgain.ok(),
@@ -913,9 +1164,10 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   }));
 
   location->setCurrentIndex(1);
-  QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (1); }));
-  QCOMPARE(table->rowCount(), 1);
-  table->selectRow(0);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return (table->model()->rowCount()) == (1); }));
+  QCOMPARE(table->model()->rowCount(), 1);
+  selectResultRow(table, 0);
   QVERIFY(store.value()->restore(run.value().resultId).ok());
   QVERIFY(std::filesystem::exists(resultPath));
   QVERIFY(!std::filesystem::exists(trashPath));
@@ -939,14 +1191,15 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
     QVERIFY2(finalized.ok(), finalized.error().message.c_str());
   }
   location->setCurrentIndex(0);
-  QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (5); }));
-  QCOMPARE(table->rowCount(), 5);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return (table->model()->rowCount()) == (5); }));
+  QCOMPARE(table->model()->rowCount(), 5);
   auto failedRow = -1;
   for (const auto &label :
        {"Failed", "Canceled", "Interrupted", "Incomplete"}) {
     auto found = false;
-    for (auto row = 0; row < table->rowCount(); ++row) {
-      if (table->item(row, 3)->text() == label) {
+    for (auto row = 0; row < table->model()->rowCount(); ++row) {
+      if (table->model()->index(row, 3).data().toString() == label) {
         found = true;
         if (QString{label} == "Failed") {
           failedRow = row;
@@ -956,13 +1209,14 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
     QVERIFY(found);
   }
   QVERIFY(failedRow >= 0);
-  table->selectRow(failedRow);
+  selectResultRow(table, failedRow);
   QVERIFY(view->isEnabled());
   QVERIFY(open->isEnabled());
   QVERIFY(rename->isEnabled());
   QVERIFY(remove->isEnabled());
   QVERIFY(!restore->isEnabled());
-  const auto failedResultId = table->item(failedRow, 2)->text();
+  const auto failedResultId =
+      table->model()->index(failedRow, 2).data().toString();
   view->click();
   QVERIFY(bte::test::waitUntil([&] {
     return (details->toPlainText().contains("Final equity: Unavailable"));
@@ -973,11 +1227,13 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
       "Terminal reason: diagnostic display fixture"));
   tab.refresh();
   QVERIFY(bte::test::waitUntil([&] {
-    return table->rowCount() == 5 && status->text() == "5 results" &&
-           table->currentRow() >= 0 &&
+    return table->model()->rowCount() == 5 && status->text() == "5 results" &&
+           table->currentIndex().row() >= 0 &&
            details->toPlainText() == diagnosticDetails;
   }));
-  QCOMPARE(table->item(table->currentRow(), 2)->text(), failedResultId);
+  QCOMPARE(
+      table->model()->index(table->currentIndex().row(), 2).data().toString(),
+      failedResultId);
   QVERIFY(view->isEnabled());
   QVERIFY(open->isEnabled());
   QVERIFY(rename->isEnabled());
@@ -990,32 +1246,34 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   corrupt << "not a Result database";
   corrupt.close();
   tab.refresh();
-  QVERIFY(bte::test::waitUntil([&] { return (table->rowCount()) == (6); }));
-  QCOMPARE(table->rowCount(), 6);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return (table->model()->rowCount()) == (6); }));
+  QCOMPARE(table->model()->rowCount(), 6);
   const auto listed = store.value()->list();
   QVERIFY(listed.ok());
   QCOMPARE(listed.value().size(), std::size_t{6});
-  for (auto row = 0; row < table->rowCount(); ++row) {
+  for (auto row = 0; row < table->model()->rowCount(); ++row) {
     const auto &expected = listed.value().at(static_cast<std::size_t>(row));
-    QCOMPARE(table->item(row, 2)->text(),
+    QCOMPARE(table->model()->index(row, 2).data().toString(),
              QString::fromStdString(expected.resultId));
-    QCOMPARE(table->item(row, 4)->text().startsWith("Available"),
-             expected.available);
+    QCOMPARE(
+        table->model()->index(row, 4).data().toString().startsWith("Available"),
+        expected.available);
     if (expected.resultId == corruptId) {
-      table->selectRow(row);
+      selectResultRow(table, row);
       QVERIFY(!open->isEnabled());
       QVERIFY(!view->isEnabled());
     }
   }
   auto validRow = -1;
-  for (auto row = 0; row < table->rowCount(); ++row) {
-    if (table->item(row, 2)->text() ==
+  for (auto row = 0; row < table->model()->rowCount(); ++row) {
+    if (table->model()->index(row, 2).data().toString() ==
         QString::fromStdString(run.value().resultId)) {
       validRow = row;
     }
   }
   QVERIFY(validRow >= 0);
-  table->selectRow(validRow);
+  selectResultRow(table, validRow);
   QVERIFY(open->isEnabled());
   open->click();
   QCOMPARE(replayRequested.size(), 2);
@@ -1041,11 +1299,13 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
       [&] { return (status->text().startsWith("Cannot rename result")); }));
 
   location->setCurrentIndex(1);
-  QVERIFY(bte::test::waitUntil(
-      [&] { return table->rowCount() == 1 && status->text() == "1 results"; }));
-  table->selectRow(0);
-  QCOMPARE(table->item(table->currentRow(), 2)->text(),
-           QString::fromStdString(run.value().resultId));
+  QVERIFY(bte::test::waitUntil([&] {
+    return table->model()->rowCount() == 1 && status->text() == "1 results";
+  }));
+  selectResultRow(table, 0);
+  QCOMPARE(
+      table->model()->index(table->currentIndex().row(), 2).data().toString(),
+      QString::fromStdString(run.value().resultId));
   QVERIFY(!view->isEnabled());
   QVERIFY(!open->isEnabled());
   QVERIFY(!rename->isEnabled());
@@ -1053,11 +1313,12 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QVERIFY(restore->isEnabled());
   tab.refresh();
   QVERIFY(bte::test::waitUntil([&] {
-    return table->rowCount() == 1 && table->currentRow() >= 0 &&
-           status->text() == "1 results";
+    return table->model()->rowCount() == 1 &&
+           table->currentIndex().row() >= 0 && status->text() == "1 results";
   }));
-  QCOMPARE(table->item(table->currentRow(), 2)->text(),
-           QString::fromStdString(run.value().resultId));
+  QCOMPARE(
+      table->model()->index(table->currentIndex().row(), 2).data().toString(),
+      QString::fromStdString(run.value().resultId));
   QVERIFY(!view->isEnabled());
   QVERIFY(!open->isEnabled());
   QVERIFY(!rename->isEnabled());

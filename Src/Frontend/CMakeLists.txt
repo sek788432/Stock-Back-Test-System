@@ -15,6 +15,8 @@ add_library(
     Replay/ReplayTab.cpp
     Replay/ReplayTabSections.cpp
     Replay/ReplayTabStyle.cpp
+    Results/ResultCatalogModel.cpp
+    Results/ResultCatalogModel.h
     Results/ResultsTab.cpp
     Shared/DesktopTabStyle.h
     Strategies/StrategyTab.cpp
