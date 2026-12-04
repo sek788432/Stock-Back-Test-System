@@ -61,14 +61,14 @@ int ResultCatalogModel::rowCount(const QModelIndex &parent) const {
 }
 
 int ResultCatalogModel::columnCount(const QModelIndex &parent) const {
-  return parent.isValid() ? 0 : Column::count;
+  return parent.isValid() ? 0 : static_cast<int>(Column::count);
 }
 
 QVariant ResultCatalogModel::data(const QModelIndex &index,
                                   const int role) const {
   if (!index.isValid() || index.row() < 0 ||
       index.row() >= static_cast<int>(entries_.size()) || index.column() < 0 ||
-      index.column() >= Column::count) {
+      index.column() >= static_cast<int>(Column::count)) {
     return {};
   }
   const auto &entry = entries_.at(static_cast<std::size_t>(index.row()));
@@ -109,14 +109,15 @@ QVariant ResultCatalogModel::data(const QModelIndex &index,
   if (role == runRangeEndUtcMillisRole) {
     return entry.available ? entry.runRangeEndUtcMillis : 0;
   }
-  if (role == Qt::ToolTipRole && index.column() == Column::resultId) {
+  if (role == Qt::ToolTipRole &&
+      index.column() == static_cast<int>(Column::resultId)) {
     return QString::fromStdString(entry.resultId);
   }
   if (role != Qt::DisplayRole) {
     return {};
   }
 
-  switch (index.column()) {
+  switch (static_cast<Column>(index.column())) {
   case Column::name:
     return displayName(entry);
   case Column::savedUtc:
@@ -146,7 +147,7 @@ QVariant ResultCatalogModel::headerData(const int section,
   if (orientation != Qt::Horizontal || role != Qt::DisplayRole) {
     return {};
   }
-  switch (section) {
+  switch (static_cast<Column>(section)) {
   case Column::name:
     return tr("Name");
   case Column::savedUtc:
@@ -223,7 +224,8 @@ void ResultCatalogProxyModel::setRunDateRangeFilter(const bool enabled,
 bool ResultCatalogProxyModel::filterAcceptsRow(
     const int sourceRow, const QModelIndex &sourceParent) const {
   const auto nameIndex = sourceModel()->index(
-      sourceRow, ResultCatalogModel::Column::name, sourceParent);
+      sourceRow, static_cast<int>(ResultCatalogModel::Column::name),
+      sourceParent);
   if (!searchText_.isEmpty()) {
     const auto name = nameIndex.data(Qt::DisplayRole).toString();
     const auto id = nameIndex.data(ResultCatalogModel::resultIdRole).toString();

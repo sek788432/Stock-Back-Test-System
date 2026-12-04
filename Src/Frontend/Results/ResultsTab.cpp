@@ -217,7 +217,8 @@ struct ResultsTab::State final {
       return false;
     }
     for (auto row = 0; row < proxyModel->rowCount(); ++row) {
-      const auto index = proxyModel->index(row, ResultCatalogModel::name);
+      const auto index = proxyModel->index(
+          row, static_cast<int>(ResultCatalogModel::Column::name));
       if (index.data(ResultCatalogModel::resultIdRole).toString() == resultId) {
         table->setCurrentIndex(index);
         table->selectionModel()->select(index,
@@ -654,7 +655,7 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
           auto latest = QDate{1970, 1, 1};
           for (auto row = 0; row < state_->sourceModel->rowCount(); ++row) {
             const auto sourceIndex = state_->sourceModel->index(
-                row, ResultCatalogModel::Column::savedUtc);
+                row, static_cast<int>(ResultCatalogModel::Column::savedUtc));
             if (!sourceIndex.data(ResultCatalogModel::availableRole).toBool()) {
               continue;
             }
@@ -698,7 +699,7 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
           auto latest = QDate{1970, 1, 1};
           for (auto row = 0; row < state_->sourceModel->rowCount(); ++row) {
             const auto sourceIndex = state_->sourceModel->index(
-                row, ResultCatalogModel::Column::savedUtc);
+                row, static_cast<int>(ResultCatalogModel::Column::savedUtc));
             if (!sourceIndex.data(ResultCatalogModel::availableRole).toBool()) {
               continue;
             }

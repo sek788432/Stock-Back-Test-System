@@ -14,20 +14,39 @@ namespace bte::frontend {
 
 class ResultCatalogModel final : public QAbstractTableModel {
 public:
-  enum Column : int { name, savedUtc, resultId, status, availability, count };
+  enum class Column : int {
+    name,
+    savedUtc,
+    resultId,
+    status,
+    availability,
+    count
+  };
   static constexpr int unknownStatusFilterValue =
       static_cast<int>(bindings::ResultRunStatus::incomplete) + 1;
-  enum Role : int {
-    resultIdRole = Qt::UserRole,
-    savedUtcMillisRole = Qt::UserRole + 1,
-    availableRole = Qt::UserRole + 2,
-    statusRole = Qt::UserRole + 3,
-    strategyIdRole = Qt::UserRole + 4,
-    universeRole = Qt::UserRole + 5,
-    timeframeRole = Qt::UserRole + 6,
-    runRangeStartUtcMillisRole = Qt::UserRole + 7,
-    runRangeEndUtcMillisRole = Qt::UserRole + 8,
+  enum class Role : int {
+    resultId = Qt::UserRole,
+    savedUtcMillis = Qt::UserRole + 1,
+    available = Qt::UserRole + 2,
+    status = Qt::UserRole + 3,
+    strategyId = Qt::UserRole + 4,
+    universe = Qt::UserRole + 5,
+    timeframe = Qt::UserRole + 6,
+    runRangeStartUtcMillis = Qt::UserRole + 7,
+    runRangeEndUtcMillis = Qt::UserRole + 8,
   };
+  static constexpr int resultIdRole = static_cast<int>(Role::resultId);
+  static constexpr int savedUtcMillisRole =
+      static_cast<int>(Role::savedUtcMillis);
+  static constexpr int availableRole = static_cast<int>(Role::available);
+  static constexpr int statusRole = static_cast<int>(Role::status);
+  static constexpr int strategyIdRole = static_cast<int>(Role::strategyId);
+  static constexpr int universeRole = static_cast<int>(Role::universe);
+  static constexpr int timeframeRole = static_cast<int>(Role::timeframe);
+  static constexpr int runRangeStartUtcMillisRole =
+      static_cast<int>(Role::runRangeStartUtcMillis);
+  static constexpr int runRangeEndUtcMillisRole =
+      static_cast<int>(Role::runRangeEndUtcMillis);
 
   explicit ResultCatalogModel(QObject *parent = nullptr);
 
