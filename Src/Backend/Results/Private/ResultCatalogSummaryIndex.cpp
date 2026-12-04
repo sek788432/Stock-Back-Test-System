@@ -99,7 +99,8 @@ ResultCatalogSummaryIndex::readEntries() const {
   const auto prepared = sqlite3_prepare_v2(
       database_.get(),
       "SELECT result_id,artifact_sha256,display_name,canonical_hash,status,"
-      "saved_utc_ms,selection_json,selection_sha256,entry_sha256 "
+      "saved_utc_ms,selection_json,selection_sha256,metadata_json,"
+      "metadata_sha256,entry_sha256 "
       "FROM validated_artifacts",
       -1, &rawStatement, nullptr);
   const auto statement =
@@ -120,7 +121,9 @@ ResultCatalogSummaryIndex::readEntries() const {
             .savedUtcMillis = sqlite3_column_int64(statement.get(), 5),
             .selectionJson = columnText(statement.get(), 6),
             .selectionHash = columnText(statement.get(), 7),
-            .entryHash = columnText(statement.get(), 8),
+            .metadataJson = columnText(statement.get(), 8),
+            .metadataHash = columnText(statement.get(), 9),
+            .entryHash = columnText(statement.get(), 10),
         });
   }
   return entries;
@@ -140,7 +143,8 @@ core::Result<void> ResultCatalogSummaryIndex::replaceEntry(
       database_.get(),
       "INSERT OR REPLACE INTO validated_artifacts(result_id,artifact_sha256,"
       "display_name,canonical_hash,status,saved_utc_ms,selection_json,"
-      "selection_sha256,entry_sha256) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+      "selection_sha256,metadata_json,metadata_sha256,entry_sha256) "
+      "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
       -1, &rawStatement, nullptr);
   const auto statement =
       std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>{
@@ -181,7 +185,9 @@ core::Result<void> ResultCatalogSummaryIndex::replaceEntry(
       !bindIntegerChecked(6, entry.savedUtcMillis) ||
       !bindTextChecked(7, entry.selectionJson) ||
       !bindTextChecked(8, entry.selectionHash) ||
-      !bindTextChecked(9, entry.entryHash)) {
+      !bindTextChecked(9, entry.metadataJson) ||
+      !bindTextChecked(10, entry.metadataHash) ||
+      !bindTextChecked(11, entry.entryHash)) {
     return databaseError(database_.get(),
                          "Unable to bind Result catalog index");
   }

@@ -4,6 +4,7 @@
 #include "WaitUntil.h"
 
 #include "Bte/Bindings/BacktestSessionVm.h"
+#include "Bte/Core/Time.h"
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Results/ResultStore.h"
 
@@ -14,6 +15,7 @@
 #include <QByteArray>
 #include <QComboBox>
 #include <QDateEdit>
+#include <QDateTime>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -31,6 +33,7 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextOption>
+#include <QTimeZone>
 #include <QTimer>
 #include <QWidget>
 #include <QtCore/qtenvironmentvariables.h>
@@ -168,10 +171,15 @@ void ResultsTabTest::controlsRemainReachableAtThreeWindowSizes() {
   const auto root = std::filesystem::path{directory.path().toStdString()};
   bte::frontend::ResultsTab tab{root / "Results", root / "Data"};
   const auto controls = std::array{
-      "resultsLocationCombo",     "resultsRefreshButton",
-      "resultsViewDetailsButton", "resultsOpenReplayButton",
-      "resultsRenameButton",      "resultsMoveToTrashButton",
-      "resultsRestoreButton",
+      "resultsLocationCombo",        "resultsRefreshButton",
+      "resultsViewDetailsButton",    "resultsOpenReplayButton",
+      "resultsRenameButton",         "resultsMoveToTrashButton",
+      "resultsRestoreButton",        "resultsSearchEdit",
+      "resultsStrategyFilterCombo",  "resultsUniverseFilterEdit",
+      "resultsTimeframeFilterCombo", "resultsStatusFilterCombo",
+      "resultsDateFilterCombo",      "resultsFromDateEdit",
+      "resultsToDateEdit",           "resultsRunDateFilterCombo",
+      "resultsRunFromDateEdit",      "resultsRunToDateEdit",
   };
   for (const auto &size :
        {QSize{1024, 768}, QSize{1440, 900}, QSize{1920, 1080}}) {
@@ -327,21 +335,82 @@ void ResultsTabTest::catalogFiltersKeepExactResultIdentityAndInclusiveDates() {
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
   auto *table = tab.findChild<QTableView *>("resultsTable");
   auto *search = tab.findChild<QLineEdit *>("resultsSearchEdit");
+  auto *strategyFilter =
+      tab.findChild<QComboBox *>("resultsStrategyFilterCombo");
+  auto *universeFilter =
+      tab.findChild<QLineEdit *>("resultsUniverseFilterEdit");
+  auto *timeframeFilter =
+      tab.findChild<QComboBox *>("resultsTimeframeFilterCombo");
   auto *statusFilter = tab.findChild<QComboBox *>("resultsStatusFilterCombo");
   auto *dateFilter = tab.findChild<QComboBox *>("resultsDateFilterCombo");
   auto *fromDate = tab.findChild<QDateEdit *>("resultsFromDateEdit");
   auto *toDate = tab.findChild<QDateEdit *>("resultsToDateEdit");
+  auto *runDateFilter = tab.findChild<QComboBox *>("resultsRunDateFilterCombo");
+  auto *runFromDate = tab.findChild<QDateEdit *>("resultsRunFromDateEdit");
+  auto *runToDate = tab.findChild<QDateEdit *>("resultsRunToDateEdit");
   auto *view = tab.findChild<QPushButton *>("resultsViewDetailsButton");
   auto *open = tab.findChild<QPushButton *>("resultsOpenReplayButton");
   auto *details = tab.findChild<QPlainTextEdit *>("resultsDetailsTextEdit");
   auto *status = tab.findChild<QLabel *>("resultsStatusLabel");
-  QVERIFY(table && search && statusFilter && dateFilter && fromDate && toDate &&
-          view && open && details && status);
+  QVERIFY(table && search && strategyFilter && universeFilter &&
+          timeframeFilter && statusFilter && dateFilter && fromDate && toDate &&
+          runDateFilter && runFromDate && runToDate && view && open &&
+          details && status);
   QVERIFY(bte::test::waitUntil([&] { return status->text() == "3 results"; }));
   auto *proxy = qobject_cast<QSortFilterProxyModel *>(table->model());
   QVERIFY(proxy != nullptr);
   QCOMPARE(proxy->rowCount(), 3);
   QCOMPARE(search->accessibleName(), QString{"Search results by name or ID"});
+  QCOMPARE(strategyFilter->accessibleName(),
+           QString{"Filter results by Strategy"});
+  QCOMPARE(universeFilter->accessibleName(),
+           QString{"Filter results by universe or symbol"});
+  QCOMPARE(timeframeFilter->accessibleName(),
+           QString{"Filter results by timeframe"});
+  QCOMPARE(runDateFilter->accessibleName(),
+           QString{"Filter results by UTC run date"});
+  QCOMPARE(strategyFilter->count(), 2);
+  QCOMPARE(timeframeFilter->count(), 2);
+  strategyFilter->setCurrentIndex(1);
+  QCOMPARE(proxy->rowCount(), 2);
+  universeFilter->setText("syn");
+  QCOMPARE(proxy->rowCount(), 2);
+  universeFilter->setText("missing-symbol");
+  QCOMPARE(proxy->rowCount(), 0);
+  universeFilter->clear();
+  timeframeFilter->setCurrentIndex(1);
+  QCOMPARE(proxy->rowCount(), 2);
+  const auto openedMetadata = store.value()->openResult(resultIds.front());
+  QVERIFY2(openedMetadata.ok(), openedMetadata.error().message.c_str());
+  const auto runStartDate =
+      QDateTime::fromMSecsSinceEpoch(
+          bte::core::time::toUnixMillis(
+              openedMetadata.value().descriptor.range.start),
+          QTimeZone::UTC)
+          .date();
+  const auto runLastIncludedDate =
+      QDateTime::fromMSecsSinceEpoch(
+          bte::core::time::toUnixMillis(
+              openedMetadata.value().descriptor.range.end) -
+              1,
+          QTimeZone::UTC)
+          .date();
+  runDateFilter->setCurrentText("Custom range");
+  QVERIFY(runFromDate->isEnabled());
+  QVERIFY(runToDate->isEnabled());
+  runFromDate->setDate(runStartDate);
+  runToDate->setDate(runStartDate);
+  QCOMPARE(proxy->rowCount(), 2);
+  runFromDate->setDate(runLastIncludedDate.addDays(1));
+  runToDate->setDate(runLastIncludedDate.addDays(1));
+  QCOMPARE(proxy->rowCount(), 0);
+  runFromDate->setDate(runStartDate);
+  runToDate->setDate(runLastIncludedDate);
+  QCOMPARE(proxy->rowCount(), 2);
+  runDateFilter->setCurrentText("Any date");
+  strategyFilter->setCurrentIndex(0);
+  timeframeFilter->setCurrentIndex(0);
+  QCOMPARE(proxy->rowCount(), 3);
 
   search->setText("MOMENTUM");
   QCOMPARE(proxy->rowCount(), 2);
@@ -842,10 +911,19 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   auto *location = tab.findChild<QComboBox *>("resultsLocationCombo");
   auto *refresh = tab.findChild<QPushButton *>("resultsRefreshButton");
   auto *search = tab.findChild<QLineEdit *>("resultsSearchEdit");
+  auto *strategyFilter =
+      tab.findChild<QComboBox *>("resultsStrategyFilterCombo");
+  auto *universeFilter =
+      tab.findChild<QLineEdit *>("resultsUniverseFilterEdit");
+  auto *timeframeFilter =
+      tab.findChild<QComboBox *>("resultsTimeframeFilterCombo");
   auto *statusFilter = tab.findChild<QComboBox *>("resultsStatusFilterCombo");
   auto *dateFilter = tab.findChild<QComboBox *>("resultsDateFilterCombo");
   auto *fromDate = tab.findChild<QDateEdit *>("resultsFromDateEdit");
   auto *toDate = tab.findChild<QDateEdit *>("resultsToDateEdit");
+  auto *runDateFilter = tab.findChild<QComboBox *>("resultsRunDateFilterCombo");
+  auto *runFromDate = tab.findChild<QDateEdit *>("resultsRunFromDateEdit");
+  auto *runToDate = tab.findChild<QDateEdit *>("resultsRunToDateEdit");
   auto *details = tab.findChild<QPlainTextEdit *>("resultsDetailsTextEdit");
   auto *status = tab.findChild<QLabel *>("resultsStatusLabel");
   QVERIFY(table != nullptr);
@@ -857,15 +935,22 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QVERIFY(location != nullptr);
   QVERIFY(refresh != nullptr);
   QVERIFY(search != nullptr);
+  QVERIFY(strategyFilter != nullptr);
+  QVERIFY(universeFilter != nullptr);
+  QVERIFY(timeframeFilter != nullptr);
   QVERIFY(statusFilter != nullptr);
   QVERIFY(dateFilter != nullptr);
   QVERIFY(fromDate != nullptr);
   QVERIFY(toDate != nullptr);
+  QVERIFY(runDateFilter != nullptr);
+  QVERIFY(runFromDate != nullptr);
+  QVERIFY(runToDate != nullptr);
   QVERIFY(details != nullptr);
   QVERIFY(status != nullptr);
   QVERIFY(bte::test::waitUntil(
       [&] { return (table->model()->rowCount()) == (1); }));
   dateFilter->setCurrentText("Custom range");
+  runDateFilter->setCurrentText("Custom range");
   QCOMPARE(table->model()->rowCount(), 1);
   QCOMPARE(table->model()->index(0, 0).data().toString(),
            QString::fromStdString(run.value().resultId));
@@ -906,6 +991,12 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QTest::keyClick(refresh, Qt::Key_Tab);
   QCOMPARE(QApplication::focusWidget(), search);
   QTest::keyClick(search, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), strategyFilter);
+  QTest::keyClick(strategyFilter, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), universeFilter);
+  QTest::keyClick(universeFilter, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), timeframeFilter);
+  QTest::keyClick(timeframeFilter, Qt::Key_Tab);
   QCOMPARE(QApplication::focusWidget(), statusFilter);
   QTest::keyClick(statusFilter, Qt::Key_Tab);
   QCOMPARE(QApplication::focusWidget(), dateFilter);
@@ -923,8 +1014,39 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QTest::keyClick(toDate, Qt::Key_Tab);
   QCOMPARE(toDate->currentSection(), QDateTimeEdit::DaySection);
   QTest::keyClick(toDate, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), runDateFilter);
+  QTest::keyClick(runDateFilter, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), runFromDate);
+  QTest::keyClick(runFromDate, Qt::Key_Tab);
+  QCOMPARE(runFromDate->currentSection(), QDateTimeEdit::MonthSection);
+  QTest::keyClick(runFromDate, Qt::Key_Tab);
+  QCOMPARE(runFromDate->currentSection(), QDateTimeEdit::DaySection);
+  QTest::keyClick(runFromDate, Qt::Key_Tab);
+  QCOMPARE(QApplication::focusWidget(), runToDate);
+  QCOMPARE(runToDate->currentSection(), QDateTimeEdit::YearSection);
+  QTest::keyClick(runToDate, Qt::Key_Tab);
+  QCOMPARE(runToDate->currentSection(), QDateTimeEdit::MonthSection);
+  QTest::keyClick(runToDate, Qt::Key_Tab);
+  QCOMPARE(runToDate->currentSection(), QDateTimeEdit::DaySection);
+  QTest::keyClick(runToDate, Qt::Key_Tab);
   QCOMPARE(QApplication::focusWidget(), view);
   QTest::keyClick(view, Qt::Key_Backtab);
+  QCOMPARE(QApplication::focusWidget(), runToDate);
+  QCOMPARE(runToDate->currentSection(), QDateTimeEdit::DaySection);
+  QTest::keyClick(runToDate, Qt::Key_Backtab);
+  QCOMPARE(runToDate->currentSection(), QDateTimeEdit::MonthSection);
+  QTest::keyClick(runToDate, Qt::Key_Backtab);
+  QCOMPARE(runToDate->currentSection(), QDateTimeEdit::YearSection);
+  QTest::keyClick(runToDate, Qt::Key_Backtab);
+  QCOMPARE(QApplication::focusWidget(), runFromDate);
+  QCOMPARE(runFromDate->currentSection(), QDateTimeEdit::DaySection);
+  QTest::keyClick(runFromDate, Qt::Key_Backtab);
+  QCOMPARE(runFromDate->currentSection(), QDateTimeEdit::MonthSection);
+  QTest::keyClick(runFromDate, Qt::Key_Backtab);
+  QCOMPARE(runFromDate->currentSection(), QDateTimeEdit::YearSection);
+  QTest::keyClick(runFromDate, Qt::Key_Backtab);
+  QCOMPARE(QApplication::focusWidget(), runDateFilter);
+  QTest::keyClick(runDateFilter, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), toDate);
   QCOMPARE(toDate->currentSection(), QDateTimeEdit::DaySection);
   QTest::keyClick(toDate, Qt::Key_Backtab);
@@ -943,6 +1065,12 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QTest::keyClick(dateFilter, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), statusFilter);
   QTest::keyClick(statusFilter, Qt::Key_Backtab);
+  QCOMPARE(QApplication::focusWidget(), timeframeFilter);
+  QTest::keyClick(timeframeFilter, Qt::Key_Backtab);
+  QCOMPARE(QApplication::focusWidget(), universeFilter);
+  QTest::keyClick(universeFilter, Qt::Key_Backtab);
+  QCOMPARE(QApplication::focusWidget(), strategyFilter);
+  QTest::keyClick(strategyFilter, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), search);
   QTest::keyClick(search, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), refresh);
@@ -955,6 +1083,7 @@ void ResultsTabTest::savedResultDetailsReplayTrashAndRestoreKeepExactId() {
   QTest::keyClick(table, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), remove);
   dateFilter->setCurrentText("Any date");
+  runDateFilter->setCurrentText("Any date");
   QTest::keyClick(remove, Qt::Key_Backtab);
   QCOMPARE(QApplication::focusWidget(), rename);
   QTest::keyClick(rename, Qt::Key_Backtab);

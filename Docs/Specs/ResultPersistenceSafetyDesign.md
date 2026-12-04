@@ -290,14 +290,19 @@ to reduce repeated SQLite parsing during Results, Drafts, and Trash scans. An
 entry is written only after the `.bteresult` has passed SQLite integrity,
 filename identity, canonical-record/hash, and exact immutable-selection
 validation. It contains the raw artifact SHA-256, the display summary, the
-canonical selection identity, and integrity digests for the cached fields.
+canonical selection identity, verified Strategy ID, universe/symbols,
+timeframe, UTC run range, and integrity digests for the cached fields. The
+metadata-bearing index representation uses digest version 2.
 
 Each list scan computes the current artifact SHA-256 and accepts cached summary
 fields only when that digest matches a previously validated entry and the
 selection still validates against its published snapshot. Missing or invalid
 index entries fall back to full artifact validation; failures never produce an
 available summary. A successful full validation rebuilds the cache only when
-the artifact digest is stable across the validation. Authoritative Result
+the artifact digest is stable across the validation. When an existing catalog
+index lacks the metadata columns, initialization adds empty columns; those old
+entries fail the version-2 integrity check and are rebuilt after full
+validation. Authoritative Result
 opens and lifecycle actions always validate SQLite integrity, all canonical
 records, the canonical hash, and referenced data rather than relying on the
 summary index. The index has no authority over retention, publication, or

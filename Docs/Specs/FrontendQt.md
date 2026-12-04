@@ -298,9 +298,15 @@ Restore. A saved Result's optional display name is shown first in the catalog
 and Replay selector; the immutable ID remains visible and is still used for
 all navigation and storage operations. The Backtest save actions offer an
 optional name field, and legacy unnamed artifacts display their ID.
-It does not yet implement the accepted complete page. That page is separate
-from Strategies. Its proxy-model table shows the
-stored result's Strategy, universe, timeframe, range, status, completion time,
+The current proxy-model catalog filters by case-insensitive name or Result ID,
+status, saved UTC date, verified Strategy ID, universe/symbol, timeframe, and
+overlapping UTC run date. A filter or refresh keeps the exact selected Result
+ID only while it remains visible; hidden or unavailable selections clear their
+details and gated actions. Metadata filters consume fields copied from a fully
+validated Result and its integrity-checked summary index.
+
+The accepted complete page is separate from Strategies. Its proxy-model table
+shows the stored result's Strategy, universe, timeframe, range, status, completion time,
 valid total return, result-schema version, canonical-hash state, and data
 availability. Actions are Show Details, Open Replay, Compare, Export, Import,
 Move to Trash, and Restore. Filters cover Strategy, universe/symbol, timeframe,

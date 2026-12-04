@@ -21,6 +21,8 @@ struct CatalogSummaryIndexEntry final {
   std::int64_t savedUtcMillis = 0;
   std::string selectionJson;
   std::string selectionHash;
+  std::string metadataJson;
+  std::string metadataHash;
   std::string entryHash;
 };
 

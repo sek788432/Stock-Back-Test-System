@@ -2536,11 +2536,31 @@ core::Result<void> initializeCatalog(const std::filesystem::path &root) {
            "display_name TEXT NOT NULL,canonical_hash TEXT NOT NULL,"
            "status INTEGER NOT NULL,saved_utc_ms INTEGER NOT NULL,"
            "selection_json TEXT NOT NULL,selection_sha256 TEXT NOT NULL,"
+           "metadata_json TEXT NOT NULL DEFAULT '',"
+           "metadata_sha256 TEXT NOT NULL DEFAULT '',"
            "entry_sha256 TEXT NOT NULL)",
        }) {
     auto executed = database.value()->execute(sql);
     if (!executed.ok()) {
       return executed.error();
+    }
+  }
+  for (const auto &[columnName, alterSql] :
+       {std::pair{"metadata_json", "ALTER TABLE validated_artifacts ADD "
+                                   "COLUMN metadata_json TEXT NOT NULL "
+                                   "DEFAULT ''"},
+        std::pair{"metadata_sha256", "ALTER TABLE validated_artifacts ADD "
+                                     "COLUMN metadata_sha256 TEXT NOT NULL "
+                                     "DEFAULT ''"}}) {
+    if (sqlite3_table_column_metadata(database.value()->handle(), "main",
+                                      "validated_artifacts", columnName,
+                                      nullptr, nullptr, nullptr, nullptr,
+                                      nullptr) == SQLITE_OK) {
+      continue;
+    }
+    auto altered = database.value()->execute(alterSql);
+    if (!altered.ok()) {
+      return altered.error();
     }
   }
   return {};
@@ -2559,11 +2579,12 @@ struct SummaryIndexDigestInput final {
   std::int64_t status{};
   std::int64_t savedUtcMillis{};
   std::string_view selectionHash;
+  std::string_view metadataHash;
 };
 
 std::string validatedSummaryIndexDigest(const SummaryIndexDigestInput &input) {
   std::string bytes;
-  appendFrame(bytes, 'v', "1");
+  appendFrame(bytes, 'v', "2");
   appendFrame(bytes, 'i', input.resultId);
   appendFrame(bytes, 'a', input.artifactHash);
   appendFrame(bytes, 'n', input.displayName);
@@ -2571,7 +2592,78 @@ std::string validatedSummaryIndexDigest(const SummaryIndexDigestInput &input) {
   appendInteger(bytes, 's', input.status);
   appendInteger(bytes, 't', input.savedUtcMillis);
   appendFrame(bytes, 'd', input.selectionHash);
+  appendFrame(bytes, 'm', input.metadataHash);
   return core::sha256(bytes);
+}
+
+struct IndexedRunMetadata final {
+  std::string strategyId;
+  std::vector<std::string> universe;
+  std::string timeframe;
+  std::int64_t rangeStartUtcMillis = 0;
+  std::int64_t rangeEndUtcMillis = 0;
+};
+
+nlohmann::json runMetadataIndexJson(const ResultSummary &summary) {
+  return nlohmann::json{
+      {"rangeEndUtcMillis", std::to_string(summary.runRangeEndUtcMillis)},
+      {"rangeStartUtcMillis", std::to_string(summary.runRangeStartUtcMillis)},
+      {"strategyId", summary.strategyId},
+      {"timeframe", summary.timeframe},
+      {"universe", summary.universe},
+  };
+}
+
+std::optional<IndexedRunMetadata>
+parseRunMetadataIndexJson(const std::string_view serialized) {
+  auto parsed = parseCanonicalJson(serialized);
+  if (!parsed.ok() || !parsed.value().is_object() ||
+      parsed.value().size() != 5U) {
+    return std::nullopt;
+  }
+  const auto &metadata = parsed.value();
+  const auto strategy = metadata.find("strategyId");
+  const auto timeframe = metadata.find("timeframe");
+  const auto universe = metadata.find("universe");
+  const auto rangeStart = metadata.find("rangeStartUtcMillis");
+  const auto rangeEnd = metadata.find("rangeEndUtcMillis");
+  if (strategy == metadata.end() || !strategy->is_string() ||
+      strategy->get_ref<const std::string &>().empty() ||
+      timeframe == metadata.end() || !timeframe->is_string() ||
+      timeframe->get_ref<const std::string &>().empty() ||
+      universe == metadata.end() || !universe->is_array() ||
+      universe->empty() || rangeStart == metadata.end() ||
+      !rangeStart->is_string() || rangeEnd == metadata.end() ||
+      !rangeEnd->is_string()) {
+    return std::nullopt;
+  }
+
+  auto symbols = std::vector<std::string>{};
+  auto distinctSymbols = std::unordered_set<std::string>{};
+  symbols.reserve(universe->size());
+  for (const auto &symbol : *universe) {
+    if (!symbol.is_string() || symbol.get_ref<const std::string &>().empty() ||
+        !distinctSymbols.insert(symbol.get_ref<const std::string &>()).second) {
+      return std::nullopt;
+    }
+    symbols.push_back(symbol.get<std::string>());
+  }
+  const auto startMillis = parseIndexInteger(*rangeStart);
+  const auto endMillis = parseIndexInteger(*rangeEnd);
+  if (!startMillis || !endMillis || *startMillis >= *endMillis) {
+    return std::nullopt;
+  }
+  auto canonical = serializeCanonicalJson(parsed.value());
+  if (!canonical.ok() || canonical.value() != serialized) {
+    return std::nullopt;
+  }
+  return IndexedRunMetadata{
+      .strategyId = strategy->get<std::string>(),
+      .universe = std::move(symbols),
+      .timeframe = timeframe->get<std::string>(),
+      .rangeStartUtcMillis = *startMillis,
+      .rangeEndUtcMillis = *endMillis,
+  };
 }
 
 std::optional<IndexedResultSummary> findValidatedSummaryIndex(
@@ -2586,21 +2678,28 @@ std::optional<IndexedResultSummary> findValidatedSummaryIndex(
     return std::nullopt;
   }
   const auto &entry = found->second;
+  const auto expectedEntryHash =
+      validatedSummaryIndexDigest({.resultId = expectedResultId,
+                                   .artifactHash = entry.artifactHash,
+                                   .displayName = entry.displayName,
+                                   .canonicalHash = entry.canonicalHash,
+                                   .status = entry.status,
+                                   .savedUtcMillis = entry.savedUtcMillis,
+                                   .selectionHash = entry.selectionHash,
+                                   .metadataHash = entry.metadataHash});
   if (entry.artifactHash != expectedArtifactHash ||
       !validHash(entry.artifactHash) || !validHash(entry.canonicalHash) ||
       entry.status < 0 ||
       entry.status > static_cast<std::int64_t>(RunStatus::incomplete) ||
       entry.status == static_cast<std::int64_t>(RunStatus::running) ||
       (!entry.displayName.empty() && !validDisplayName(entry.displayName)) ||
-      !validHash(entry.selectionHash) ||
-      entry.entryHash !=
-          validatedSummaryIndexDigest({.resultId = expectedResultId,
-                                       .artifactHash = entry.artifactHash,
-                                       .displayName = entry.displayName,
-                                       .canonicalHash = entry.canonicalHash,
-                                       .status = entry.status,
-                                       .savedUtcMillis = entry.savedUtcMillis,
-                                       .selectionHash = entry.selectionHash})) {
+      !validHash(entry.selectionHash) || !validHash(entry.metadataHash) ||
+      core::sha256(entry.metadataJson) != entry.metadataHash ||
+      entry.entryHash != expectedEntryHash) {
+    return std::nullopt;
+  }
+  auto metadata = parseRunMetadataIndexJson(entry.metadataJson);
+  if (!metadata.has_value()) {
     return std::nullopt;
   }
   auto selectionHash = selectionHashCache.find(entry.selectionJson);
@@ -2630,7 +2729,12 @@ std::optional<IndexedResultSummary> findValidatedSummaryIndex(
                   .status = static_cast<RunStatus>(entry.status),
                   .savedUtcMillis = entry.savedUtcMillis,
                   .available = true,
-                  .unavailableReason = {}},
+                  .unavailableReason = {},
+                  .strategyId = std::move(metadata->strategyId),
+                  .universe = std::move(metadata->universe),
+                  .timeframe = std::move(metadata->timeframe),
+                  .runRangeStartUtcMillis = metadata->rangeStartUtcMillis,
+                  .runRangeEndUtcMillis = metadata->rangeEndUtcMillis},
       .dataSelection = identity->second,
   };
 }
@@ -2647,6 +2751,12 @@ storeValidatedSummaryIndex(detail::ResultCatalogSummaryIndex &index,
   }
   const auto statusValue = static_cast<std::int64_t>(summary.status);
   const auto selectionHash = core::sha256(serializedSelection.value());
+  auto serializedMetadata =
+      serializeCanonicalJson(runMetadataIndexJson(summary));
+  if (!serializedMetadata.ok()) {
+    return serializedMetadata.error();
+  }
+  const auto metadataHash = core::sha256(serializedMetadata.value());
   const auto entryHash =
       validatedSummaryIndexDigest({.resultId = summary.resultId,
                                    .artifactHash = artifactHash,
@@ -2654,7 +2764,8 @@ storeValidatedSummaryIndex(detail::ResultCatalogSummaryIndex &index,
                                    .canonicalHash = summary.canonicalResultHash,
                                    .status = statusValue,
                                    .savedUtcMillis = summary.savedUtcMillis,
-                                   .selectionHash = selectionHash});
+                                   .selectionHash = selectionHash,
+                                   .metadataHash = metadataHash});
   return index.replaceEntry(summary.resultId,
                             detail::CatalogSummaryIndexEntry{
                                 .artifactHash = std::string{artifactHash},
@@ -2664,6 +2775,8 @@ storeValidatedSummaryIndex(detail::ResultCatalogSummaryIndex &index,
                                 .savedUtcMillis = summary.savedUtcMillis,
                                 .selectionJson = serializedSelection.value(),
                                 .selectionHash = selectionHash,
+                                .metadataJson = serializedMetadata.value(),
+                                .metadataHash = metadataHash,
                                 .entryHash = entryHash,
                             });
 }
@@ -3856,6 +3969,15 @@ private:
         .savedUtcMillis = opened.value().savedUtcMillis,
         .available = true,
         .unavailableReason = {},
+        .strategyId = opened.value().descriptor.strategyId,
+        .universe = opened.value().descriptor.universe,
+        .timeframe = opened.value().descriptor.provenance.timeframe.empty()
+                         ? opened.value().descriptor.dataSelection.timeframe
+                         : opened.value().descriptor.provenance.timeframe,
+        .runRangeStartUtcMillis =
+            core::time::toUnixMillis(opened.value().descriptor.range.start),
+        .runRangeEndUtcMillis =
+            core::time::toUnixMillis(opened.value().descriptor.range.end),
     };
     updateSummaryIndex(path, summary, opened.value(), artifactHash);
     return summary;

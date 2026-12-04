@@ -5483,6 +5483,162 @@ TEST_F(ResultStoreFixture,
       }));
 }
 
+TEST_F(ResultStoreFixture,
+       validatedSummaryCarriesRunMetadataAcrossCatalogIndexHits) {
+  auto store = bte::results::ResultStore::open(root_ / "VerifiedMetadata",
+                                               root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  auto run = descriptor();
+  run.strategyId = "strategy-alpha";
+  run.universe = {"SYN", "ALT"};
+  run.provenance.timeframe = run.dataSelection.timeframe;
+  auto writer = store.value()->begin(run);
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+  ASSERT_TRUE(writer.value()->append(records()).ok());
+  const auto finalized = writer.value()->finalizeAndPromote(
+      bte::results::RunStatus::completed,
+      {.finalEquityMicrodollars = 100'009'900'000, .pnlMicrodollars = 9'900});
+  ASSERT_TRUE(finalized.ok()) << finalized.error().message;
+
+  bte::results::testing::resetCatalogSummaryIndexCounts();
+  const auto uncached = store.value()->list();
+  ASSERT_TRUE(uncached.ok()) << uncached.error().message;
+  ASSERT_EQ(uncached.value().size(), 1U);
+  const auto expectRunMetadata = [](const auto &summary) {
+    EXPECT_EQ(summary.strategyId, "strategy-alpha");
+    EXPECT_EQ(summary.universe, (std::vector<std::string>{"SYN", "ALT"}));
+    EXPECT_EQ(summary.timeframe, "ohlcv-1h");
+    EXPECT_EQ(summary.runRangeStartUtcMillis,
+              bte::core::time::toUnixMillis(
+                  bte::core::time::parseIso8601("2024-01-01 23:00:00+00:00")
+                      .value()));
+    EXPECT_EQ(summary.runRangeEndUtcMillis,
+              bte::core::time::toUnixMillis(
+                  bte::core::time::parseIso8601("2024-01-02 01:00:00+00:00")
+                      .value()));
+  };
+  expectRunMetadata(uncached.value().front());
+  EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(), 1U);
+  EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 0U);
+  {
+    auto index = bte::results::detail::ResultCatalogSummaryIndex::open(
+        root_ / "VerifiedMetadata" / "Catalog.sqlite3");
+    ASSERT_TRUE(index.ok()) << index.error().message;
+    const auto entries = index.value()->readEntries();
+    ASSERT_EQ(entries.size(), 1U);
+    const auto &entry = entries.begin()->second;
+    EXPECT_EQ(entry.metadataHash, bte::core::sha256(entry.metadataJson));
+    const auto metadata = bte::core::parseCanonicalJson(entry.metadataJson);
+    ASSERT_TRUE(metadata.ok()) << metadata.error().message;
+    EXPECT_EQ(metadata.value().at("strategyId"), "strategy-alpha");
+    EXPECT_EQ(metadata.value().at("timeframe"), "ohlcv-1h");
+  }
+
+  bte::results::testing::resetCatalogSummaryIndexCounts();
+  const auto cached = store.value()->list();
+  ASSERT_TRUE(cached.ok()) << cached.error().message;
+  ASSERT_EQ(cached.value().size(), 1U);
+  expectRunMetadata(cached.value().front());
+  EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(), 0U);
+  EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 1U);
+}
+
+TEST_F(ResultStoreFixture,
+       legacySummaryIndexFallsBackToValidationAndRebuildsMetadata) {
+  const auto storeRoot = root_ / "LegacyMetadataIndex";
+  auto resultId = std::string{};
+  {
+    auto store = bte::results::ResultStore::open(storeRoot, root_ / "Data");
+    ASSERT_TRUE(store.ok()) << store.error().message;
+    auto run = descriptor();
+    run.strategyId = "strategy-legacy-index";
+    auto writer = store.value()->begin(run);
+    ASSERT_TRUE(writer.ok()) << writer.error().message;
+    ASSERT_TRUE(writer.value()->append(records()).ok());
+    ASSERT_TRUE(
+        writer.value()
+            ->finalizeAndPromote(bte::results::RunStatus::completed,
+                                 {.finalEquityMicrodollars = 100'009'900'000,
+                                  .pnlMicrodollars = 9'900})
+            .ok());
+    const auto original = store.value()->list();
+    ASSERT_TRUE(original.ok()) << original.error().message;
+    ASSERT_EQ(original.value().size(), 1U);
+    resultId = original.value().front().resultId;
+    EXPECT_EQ(original.value().front().strategyId, "strategy-legacy-index");
+  }
+  executeSql(storeRoot / "Catalog.sqlite3",
+             "ALTER TABLE validated_artifacts DROP COLUMN metadata_json; "
+             "ALTER TABLE validated_artifacts DROP COLUMN metadata_sha256");
+  auto store = bte::results::ResultStore::open(storeRoot, root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+
+  bte::results::testing::resetCatalogSummaryIndexCounts();
+  const auto rebuilt = store.value()->list();
+  ASSERT_TRUE(rebuilt.ok()) << rebuilt.error().message;
+  ASSERT_EQ(rebuilt.value().size(), 1U);
+  EXPECT_EQ(rebuilt.value().front().resultId, resultId);
+  EXPECT_TRUE(rebuilt.value().front().available);
+  EXPECT_EQ(rebuilt.value().front().strategyId, "strategy-legacy-index");
+  EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(), 1U);
+  EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 0U);
+
+  bte::results::testing::resetCatalogSummaryIndexCounts();
+  const auto cached = store.value()->list();
+  ASSERT_TRUE(cached.ok()) << cached.error().message;
+  ASSERT_EQ(cached.value().size(), 1U);
+  EXPECT_EQ(cached.value().front().strategyId, "strategy-legacy-index");
+  EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(), 0U);
+  EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 1U);
+}
+
+TEST_F(ResultStoreFixture,
+       tamperedSummaryMetadataAndChangedArtifactRequireFullValidation) {
+  const auto storeRoot = root_ / "TamperedMetadataIndex";
+  auto store = bte::results::ResultStore::open(storeRoot, root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  auto run = descriptor();
+  run.strategyId = "strategy-tamper-test";
+  auto writer = store.value()->begin(run);
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+  ASSERT_TRUE(writer.value()->append(records()).ok());
+  ASSERT_TRUE(
+      writer.value()
+          ->finalizeAndPromote(bte::results::RunStatus::completed,
+                               {.finalEquityMicrodollars = 100'009'900'000,
+                                .pnlMicrodollars = 9'900})
+          .ok());
+  const auto original = store.value()->list();
+  ASSERT_TRUE(original.ok()) << original.error().message;
+  ASSERT_EQ(original.value().size(), 1U);
+  const auto resultId = original.value().front().resultId;
+  executeSql(storeRoot / "Catalog.sqlite3",
+             "UPDATE validated_artifacts SET metadata_json='{}' WHERE "
+             "result_id='" +
+                 resultId + "'");
+
+  bte::results::testing::resetCatalogSummaryIndexCounts();
+  const auto recovered = store.value()->list();
+  ASSERT_TRUE(recovered.ok()) << recovered.error().message;
+  ASSERT_EQ(recovered.value().size(), 1U);
+  EXPECT_TRUE(recovered.value().front().available);
+  EXPECT_EQ(recovered.value().front().strategyId, "strategy-tamper-test");
+  EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(), 1U);
+  EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 0U);
+
+  const auto artifactPath = storeRoot / "Results" / (resultId + ".bteresult");
+  executeSql(artifactPath,
+             "UPDATE result_meta SET saved_utc_ms=saved_utc_ms+1");
+  bte::results::testing::resetCatalogSummaryIndexCounts();
+  const auto changedArtifact = store.value()->list();
+  ASSERT_TRUE(changedArtifact.ok()) << changedArtifact.error().message;
+  ASSERT_EQ(changedArtifact.value().size(), 1U);
+  EXPECT_TRUE(changedArtifact.value().front().available);
+  EXPECT_EQ(changedArtifact.value().front().strategyId, "strategy-tamper-test");
+  EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(), 1U);
+  EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 0U);
+}
+
 TEST_F(ResultStoreFixture, hundredEntryCatalogReportsP95ToUsableRows) {
   constexpr std::size_t artifactCount = 100;
   constexpr std::size_t warmupCount = 2;

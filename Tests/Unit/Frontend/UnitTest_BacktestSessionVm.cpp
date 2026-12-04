@@ -1540,6 +1540,11 @@ void BacktestSessionVmTest::
           .savedUtcMillis = 101,
           .available = true,
           .unavailableReason = "",
+          .strategyId = "strategy-alpha",
+          .universe = {"SYN", "ALT"},
+          .timeframe = "ohlcv-1h",
+          .runRangeStartUtcMillis = 1'704'150'000'000,
+          .runRangeEndUtcMillis = 1'704'157'200'000,
       },
       bte::results::ResultSummary{
           .resultId = "completed",
@@ -1637,6 +1642,11 @@ void BacktestSessionVmTest::
     QCOMPARE(actual.savedUtcMillis, expected.savedUtcMillis);
     QCOMPARE(actual.available, expected.available);
     QCOMPARE(actual.unavailableReason, expected.unavailableReason);
+    QCOMPARE(actual.strategyId, expected.strategyId);
+    QCOMPARE(actual.universe, expected.universe);
+    QCOMPARE(actual.timeframe, expected.timeframe);
+    QCOMPARE(actual.runRangeStartUtcMillis, expected.runRangeStartUtcMillis);
+    QCOMPARE(actual.runRangeEndUtcMillis, expected.runRangeEndUtcMillis);
   }
 
   const std::array expectedReasons{

@@ -27,6 +27,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QTableView>
@@ -163,9 +164,15 @@ struct ResultsTab::State final {
   QComboBox *location{};
   QLineEdit *search{};
   QComboBox *statusFilter{};
+  QComboBox *strategyFilter{};
+  QLineEdit *universeFilter{};
+  QComboBox *timeframeFilter{};
   QComboBox *dateFilter{};
   QDateEdit *fromDate{};
   QDateEdit *toDate{};
+  QComboBox *runDateFilter{};
+  QDateEdit *runFromDate{};
+  QDateEdit *runToDate{};
   QTableView *table{};
   ResultCatalogModel *sourceModel{};
   ResultCatalogProxyModel *proxyModel{};
@@ -231,6 +238,52 @@ struct ResultsTab::State final {
           return summary.resultId == resultId;
         });
     return entry == summaries.end() ? nullptr : &*entry;
+  }
+
+  void updateMetadataFilterChoices() {
+    auto strategyIds = std::vector<QString>{};
+    auto timeframes = std::vector<QString>{};
+    for (const auto &summary : summaries) {
+      if (!summary.available) {
+        continue;
+      }
+      strategyIds.push_back(QString::fromStdString(summary.strategyId));
+      timeframes.push_back(QString::fromStdString(summary.timeframe));
+    }
+    std::ranges::sort(strategyIds);
+    strategyIds.erase(std::unique(strategyIds.begin(), strategyIds.end()),
+                      strategyIds.end());
+    std::ranges::sort(timeframes);
+    timeframes.erase(std::unique(timeframes.begin(), timeframes.end()),
+                     timeframes.end());
+
+    const auto strategySelection = strategyFilter->currentData().toString();
+    const QSignalBlocker blockStrategy{strategyFilter};
+    strategyFilter->clear();
+    strategyFilter->addItem(ResultsTab::tr("All strategies"), QString{});
+    for (const auto &strategyId : strategyIds) {
+      strategyFilter->addItem(strategyId, strategyId);
+    }
+    auto strategyIndex = strategyFilter->findData(strategySelection);
+    if (strategyIndex < 0) {
+      strategyIndex = 0;
+    }
+    strategyFilter->setCurrentIndex(strategyIndex);
+    proxyModel->setStrategyFilter(strategyFilter->currentData().toString());
+
+    const auto timeframeSelection = timeframeFilter->currentData().toString();
+    const QSignalBlocker blockTimeframe{timeframeFilter};
+    timeframeFilter->clear();
+    timeframeFilter->addItem(ResultsTab::tr("All timeframes"), QString{});
+    for (const auto &timeframe : timeframes) {
+      timeframeFilter->addItem(timeframe, timeframe);
+    }
+    auto timeframeIndex = timeframeFilter->findData(timeframeSelection);
+    if (timeframeIndex < 0) {
+      timeframeIndex = 0;
+    }
+    timeframeFilter->setCurrentIndex(timeframeIndex);
+    proxyModel->setTimeframeFilter(timeframeFilter->currentData().toString());
   }
 
   void showDetailsPrompt() const {
@@ -339,14 +392,37 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
   toolbar->addWidget(state_->restoreButton);
   layout->addLayout(toolbar);
 
-  auto *filters = std::make_unique<QHBoxLayout>().release();
+  auto *filters = std::make_unique<QVBoxLayout>().release();
+  filters->setSpacing(6);
+  auto *identityFilters = std::make_unique<QHBoxLayout>().release();
   state_->search = std::make_unique<QLineEdit>(this).release();
   state_->search->setObjectName("resultsSearchEdit");
   state_->search->setAccessibleName(tr("Search results by name or ID"));
   state_->search->setPlaceholderText(tr("Search name or Result ID"));
   state_->search->setClearButtonEnabled(true);
-  state_->search->setMinimumWidth(180);
-  filters->addWidget(state_->search, 2);
+  state_->search->setMinimumWidth(120);
+  identityFilters->addWidget(state_->search, 2);
+
+  state_->strategyFilter = std::make_unique<QComboBox>(this).release();
+  state_->strategyFilter->setObjectName("resultsStrategyFilterCombo");
+  state_->strategyFilter->setAccessibleName(tr("Filter results by Strategy"));
+  state_->strategyFilter->addItem(tr("All strategies"), QString{});
+  identityFilters->addWidget(state_->strategyFilter, 1);
+
+  state_->universeFilter = std::make_unique<QLineEdit>(this).release();
+  state_->universeFilter->setObjectName("resultsUniverseFilterEdit");
+  state_->universeFilter->setAccessibleName(
+      tr("Filter results by universe or symbol"));
+  state_->universeFilter->setPlaceholderText(tr("Universe or symbol"));
+  state_->universeFilter->setClearButtonEnabled(true);
+  state_->universeFilter->setMinimumWidth(120);
+  identityFilters->addWidget(state_->universeFilter, 1);
+
+  state_->timeframeFilter = std::make_unique<QComboBox>(this).release();
+  state_->timeframeFilter->setObjectName("resultsTimeframeFilterCombo");
+  state_->timeframeFilter->setAccessibleName(tr("Filter results by timeframe"));
+  state_->timeframeFilter->addItem(tr("All timeframes"), QString{});
+  identityFilters->addWidget(state_->timeframeFilter, 1);
 
   auto *statusLabel = std::make_unique<QLabel>(tr("Status"), this).release();
   state_->statusFilter = std::make_unique<QComboBox>(this).release();
@@ -367,19 +443,23 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
       static_cast<int>(bindings::ResultRunStatus::incomplete));
   state_->statusFilter->addItem(tr("Unknown"),
                                 ResultCatalogModel::unknownStatusFilterValue);
-  filters->addWidget(statusLabel);
-  filters->addWidget(state_->statusFilter);
+  identityFilters->addWidget(statusLabel);
+  identityFilters->addWidget(state_->statusFilter);
+  filters->addLayout(identityFilters);
 
-  auto *dateLabel = std::make_unique<QLabel>(tr("Saved"), this).release();
+  auto *dateFilters = std::make_unique<QHBoxLayout>().release();
+  auto *dateLabel = std::make_unique<QLabel>(tr("Saved:"), this).release();
   state_->dateFilter = std::make_unique<QComboBox>(this).release();
   state_->dateFilter->setObjectName("resultsDateFilterCombo");
   state_->dateFilter->setAccessibleName(tr("Filter results by saved date"));
+  state_->dateFilter->setMinimumWidth(100);
   state_->dateFilter->addItem(tr("Any date"), 0);
   state_->dateFilter->addItem(tr("Custom range"), 1);
   state_->fromDate = std::make_unique<QDateEdit>(this).release();
   state_->fromDate->setObjectName("resultsFromDateEdit");
   state_->fromDate->setAccessibleName(tr("Saved date from, inclusive"));
   state_->fromDate->setDisplayFormat("yyyy-MM-dd");
+  state_->fromDate->setMinimumWidth(94);
   state_->fromDate->setCalendarPopup(true);
   state_->fromDate->setDateRange(QDate{1970, 1, 1}, QDate{9999, 12, 31});
   state_->fromDate->setEnabled(false);
@@ -387,17 +467,54 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
   state_->toDate->setObjectName("resultsToDateEdit");
   state_->toDate->setAccessibleName(tr("Saved date to, inclusive"));
   state_->toDate->setDisplayFormat("yyyy-MM-dd");
+  state_->toDate->setMinimumWidth(94);
   state_->toDate->setCalendarPopup(true);
   state_->toDate->setDateRange(QDate{1970, 1, 1}, QDate{9999, 12, 31});
   state_->toDate->setEnabled(false);
   auto *fromLabel = std::make_unique<QLabel>(tr("From"), this).release();
   auto *toLabel = std::make_unique<QLabel>(tr("To"), this).release();
-  filters->addWidget(dateLabel);
-  filters->addWidget(state_->dateFilter);
-  filters->addWidget(fromLabel);
-  filters->addWidget(state_->fromDate);
-  filters->addWidget(toLabel);
-  filters->addWidget(state_->toDate);
+  dateFilters->addWidget(dateLabel);
+  dateFilters->addWidget(state_->dateFilter);
+  dateFilters->addWidget(fromLabel);
+  dateFilters->addWidget(state_->fromDate);
+  dateFilters->addWidget(toLabel);
+  dateFilters->addWidget(state_->toDate);
+
+  auto *runDateLabel =
+      std::make_unique<QLabel>(tr("Run date:"), this).release();
+  state_->runDateFilter = std::make_unique<QComboBox>(this).release();
+  state_->runDateFilter->setObjectName("resultsRunDateFilterCombo");
+  state_->runDateFilter->setAccessibleName(
+      tr("Filter results by UTC run date"));
+  state_->runDateFilter->setMinimumWidth(100);
+  state_->runDateFilter->addItem(tr("Any date"), 0);
+  state_->runDateFilter->addItem(tr("Custom range"), 1);
+  state_->runFromDate = std::make_unique<QDateEdit>(this).release();
+  state_->runFromDate->setObjectName("resultsRunFromDateEdit");
+  state_->runFromDate->setAccessibleName(tr("Run date from, inclusive, UTC"));
+  state_->runFromDate->setDisplayFormat("yyyy-MM-dd");
+  state_->runFromDate->setMinimumWidth(94);
+  state_->runFromDate->setCalendarPopup(true);
+  state_->runFromDate->setDateRange(QDate{1970, 1, 1}, QDate{9999, 12, 31});
+  state_->runFromDate->setEnabled(false);
+  state_->runToDate = std::make_unique<QDateEdit>(this).release();
+  state_->runToDate->setObjectName("resultsRunToDateEdit");
+  state_->runToDate->setAccessibleName(tr("Run date to, inclusive, UTC"));
+  state_->runToDate->setDisplayFormat("yyyy-MM-dd");
+  state_->runToDate->setMinimumWidth(94);
+  state_->runToDate->setCalendarPopup(true);
+  state_->runToDate->setDateRange(QDate{1970, 1, 1}, QDate{9999, 12, 31});
+  state_->runToDate->setEnabled(false);
+  auto *runFromLabel = std::make_unique<QLabel>(tr("From"), this).release();
+  auto *runToLabel = std::make_unique<QLabel>(tr("To"), this).release();
+  dateFilters->addWidget(runDateLabel);
+  dateFilters->addWidget(state_->runDateFilter);
+  dateFilters->addWidget(runFromLabel);
+  dateFilters->addWidget(state_->runFromDate);
+  dateFilters->addWidget(runToLabel);
+  dateFilters->addWidget(state_->runToDate);
+  dateFilters->addStretch();
+  filters->addLayout(dateFilters);
   layout->addLayout(filters);
 
   state_->sourceModel = std::make_unique<ResultCatalogModel>(this).release();
@@ -468,11 +585,17 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
   QWidget::setTabOrder(state_->details, state_->location);
   QWidget::setTabOrder(state_->location, state_->refreshButton);
   QWidget::setTabOrder(state_->refreshButton, state_->search);
-  QWidget::setTabOrder(state_->search, state_->statusFilter);
+  QWidget::setTabOrder(state_->search, state_->strategyFilter);
+  QWidget::setTabOrder(state_->strategyFilter, state_->universeFilter);
+  QWidget::setTabOrder(state_->universeFilter, state_->timeframeFilter);
+  QWidget::setTabOrder(state_->timeframeFilter, state_->statusFilter);
   QWidget::setTabOrder(state_->statusFilter, state_->dateFilter);
   QWidget::setTabOrder(state_->dateFilter, state_->fromDate);
   QWidget::setTabOrder(state_->fromDate, state_->toDate);
-  QWidget::setTabOrder(state_->toDate, state_->viewButton);
+  QWidget::setTabOrder(state_->toDate, state_->runDateFilter);
+  QWidget::setTabOrder(state_->runDateFilter, state_->runFromDate);
+  QWidget::setTabOrder(state_->runFromDate, state_->runToDate);
+  QWidget::setTabOrder(state_->runToDate, state_->viewButton);
 
   QObject::connect(state_->location, &QComboBox::currentIndexChanged, this,
                    [this]() { refresh(); });
@@ -489,6 +612,28 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
                    [this](const int) {
                      state_->proxyModel->setStatusFilter(
                          state_->statusFilter->currentData().toInt());
+                     state_->updateCountMessage();
+                     state_->updateActions();
+                   });
+  QObject::connect(state_->strategyFilter,
+                   qOverload<int>(&QComboBox::currentIndexChanged), this,
+                   [this](const int) {
+                     state_->proxyModel->setStrategyFilter(
+                         state_->strategyFilter->currentData().toString());
+                     state_->updateCountMessage();
+                     state_->updateActions();
+                   });
+  QObject::connect(state_->universeFilter, &QLineEdit::textChanged, this,
+                   [this](const QString &symbol) {
+                     state_->proxyModel->setUniverseFilter(symbol);
+                     state_->updateCountMessage();
+                     state_->updateActions();
+                   });
+  QObject::connect(state_->timeframeFilter,
+                   qOverload<int>(&QComboBox::currentIndexChanged), this,
+                   [this](const int) {
+                     state_->proxyModel->setTimeframeFilter(
+                         state_->timeframeFilter->currentData().toString());
                      state_->updateCountMessage();
                      state_->updateActions();
                    });
@@ -536,6 +681,59 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
                    [dateChanged](const QDate &) { dateChanged(); });
   QObject::connect(state_->toDate, &QDateEdit::dateChanged, this,
                    [dateChanged](const QDate &) { dateChanged(); });
+  const auto applyRunDateRangeFilter = [this] {
+    const auto enabled = state_->runDateFilter->currentData().toInt() == 1;
+    state_->runFromDate->setEnabled(enabled);
+    state_->runToDate->setEnabled(enabled);
+    state_->proxyModel->setRunDateRangeFilter(
+        enabled, state_->runFromDate->date(), state_->runToDate->date());
+    state_->updateCountMessage();
+    state_->updateActions();
+  };
+  QObject::connect(
+      state_->runDateFilter, qOverload<int>(&QComboBox::currentIndexChanged),
+      this, [this, applyRunDateRangeFilter](const int index) {
+        if (index == 1 && state_->sourceModel->rowCount() > 0) {
+          auto earliest = QDate{9999, 12, 31};
+          auto latest = QDate{1970, 1, 1};
+          for (auto row = 0; row < state_->sourceModel->rowCount(); ++row) {
+            const auto sourceIndex = state_->sourceModel->index(
+                row, ResultCatalogModel::Column::savedUtc);
+            if (!sourceIndex.data(ResultCatalogModel::availableRole).toBool()) {
+              continue;
+            }
+            const auto startMillis =
+                sourceIndex.data(ResultCatalogModel::runRangeStartUtcMillisRole)
+                    .toLongLong();
+            const auto endMillis =
+                sourceIndex.data(ResultCatalogModel::runRangeEndUtcMillisRole)
+                    .toLongLong();
+            if (startMillis >= endMillis) {
+              continue;
+            }
+            earliest = std::min(earliest, QDateTime::fromMSecsSinceEpoch(
+                                              startMillis, QTimeZone::UTC)
+                                              .date());
+            latest = std::max(latest, QDateTime::fromMSecsSinceEpoch(
+                                          endMillis - 1, QTimeZone::UTC)
+                                          .date());
+          }
+          state_->runFromDate->setDate(earliest);
+          state_->runToDate->setDate(latest);
+        } else if (index == 1) {
+          const auto today = QDateTime::currentDateTimeUtc().date();
+          state_->runFromDate->setDate(today);
+          state_->runToDate->setDate(today);
+        }
+        applyRunDateRangeFilter();
+      });
+  const auto runDateChanged = [applyRunDateRangeFilter] {
+    applyRunDateRangeFilter();
+  };
+  QObject::connect(state_->runFromDate, &QDateEdit::dateChanged, this,
+                   [runDateChanged](const QDate &) { runDateChanged(); });
+  QObject::connect(state_->runToDate, &QDateEdit::dateChanged, this,
+                   [runDateChanged](const QDate &) { runDateChanged(); });
   QObject::connect(state_->table->selectionModel(),
                    &QItemSelectionModel::selectionChanged, this, [this]() {
                      if (!state_->restoringSelection) {
@@ -759,6 +957,7 @@ void ResultsTab::refresh() {
         state_->restoringSelection = true;
         state_->summaries = std::move(snapshot.entries);
         state_->sourceModel->setEntries(state_->summaries);
+        state_->updateMetadataFilterChoices();
         const auto restoreDetails = state_->restoreSelection(currentSelectedId);
         state_->table->verticalScrollBar()->setValue(previousTableScroll);
         state_->restoringSelection = false;

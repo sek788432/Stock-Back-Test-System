@@ -6,6 +6,7 @@
 #include <QDate>
 #include <QSortFilterProxyModel>
 #include <QString>
+#include <QStringList>
 
 #include <vector>
 
@@ -21,6 +22,11 @@ public:
     savedUtcMillisRole = Qt::UserRole + 1,
     availableRole = Qt::UserRole + 2,
     statusRole = Qt::UserRole + 3,
+    strategyIdRole = Qt::UserRole + 4,
+    universeRole = Qt::UserRole + 5,
+    timeframeRole = Qt::UserRole + 6,
+    runRangeStartUtcMillisRole = Qt::UserRole + 7,
+    runRangeEndUtcMillisRole = Qt::UserRole + 8,
   };
 
   explicit ResultCatalogModel(QObject *parent = nullptr);
@@ -46,7 +52,11 @@ public:
 
   void setSearchText(QString searchText);
   void setStatusFilter(int status);
+  void setStrategyFilter(QString strategyId);
+  void setUniverseFilter(QString symbol);
+  void setTimeframeFilter(QString timeframe);
   void setDateRangeFilter(bool enabled, QDate fromDate, QDate toDate);
+  void setRunDateRangeFilter(bool enabled, QDate fromDate, QDate toDate);
 
 protected:
   [[nodiscard]] bool
@@ -56,9 +66,15 @@ protected:
 private:
   QString searchText_;
   int statusFilter_ = -1;
+  QString strategyFilter_;
+  QString universeFilter_;
+  QString timeframeFilter_;
   bool dateRangeEnabled_ = false;
   QDate fromDate_;
   QDate toDate_;
+  bool runDateRangeEnabled_ = false;
+  QDate runFromDate_;
+  QDate runToDate_;
 };
 
 } // namespace bte::frontend
