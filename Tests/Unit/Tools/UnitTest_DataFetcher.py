@@ -257,9 +257,10 @@ class DataFetcherTest(unittest.TestCase):
             symbols = root / "Symbols.txt"
             with duckdb.connect(database) as connection:
                 connection.execute("""CREATE TABLE hourlyBars (
-                    symbol TEXT, ts TIMESTAMPTZ, open DOUBLE, high DOUBLE,
-                    low DOUBLE, close DOUBLE, volume DOUBLE, source TEXT,
-                    schemaName TEXT, ingestedAt TIMESTAMPTZ)""")
+                    symbol TEXT NOT NULL, ts TIMESTAMPTZ NOT NULL, open DOUBLE NOT NULL, high DOUBLE NOT NULL,
+                    low DOUBLE NOT NULL, close DOUBLE NOT NULL, volume DOUBLE NOT NULL, source TEXT NOT NULL,
+                    schemaName TEXT NOT NULL, ingestedAt TIMESTAMPTZ NOT NULL,
+                    PRIMARY KEY(symbol, ts, source, schemaName))""")
                 connection.execute("""INSERT INTO hourlyBars VALUES
                     ('BRK.B', '2024-01-01 00:00:00+00', 1, 2, 1, 1, 10,
                      'databento', 'ohlcv-1h', '2024-01-01 00:00:00+00')""")
@@ -288,9 +289,10 @@ class DataFetcherTest(unittest.TestCase):
             output = root / "Extracted"
             with duckdb.connect(database) as connection:
                 connection.execute("""CREATE TABLE hourlyBars (
-                    symbol TEXT, ts TIMESTAMPTZ, open DOUBLE, high DOUBLE,
-                    low DOUBLE, close DOUBLE, volume DOUBLE, source TEXT,
-                    schemaName TEXT, ingestedAt TIMESTAMPTZ)""")
+                    symbol TEXT NOT NULL, ts TIMESTAMPTZ NOT NULL, open DOUBLE NOT NULL, high DOUBLE NOT NULL,
+                    low DOUBLE NOT NULL, close DOUBLE NOT NULL, volume DOUBLE NOT NULL, source TEXT NOT NULL,
+                    schemaName TEXT NOT NULL, ingestedAt TIMESTAMPTZ NOT NULL,
+                    PRIMARY KEY(symbol, ts, source, schemaName))""")
                 connection.execute("""INSERT INTO hourlyBars VALUES
                     ('AAA', '2024-01-01 00:00:00+00', 1, 2, 1, 1, 10, 'databento', 'ohlcv-1h', '2024-01-01 00:00:00+00'),
                     ('BBB', '2024-01-01 00:00:00+00', 1, 2, 1, 1, 10, 'databento', 'ohlcv-1h', '2024-01-01 00:00:00+00'),
@@ -308,7 +310,7 @@ class DataFetcherTest(unittest.TestCase):
                 connection.execute("UPDATE hourlyBars SET close = 1.5 WHERE symbol = 'AAA'")
             symbols.write_text("AAA\nBBB\n", encoding="utf-8")
             with patch.object(GetFromDb, "parseArgs", return_value=arguments):
-                with self.assertRaisesRegex(ValueError, "multiple schemas"):
+                with self.assertRaisesRegex(ValueError, "multiple data identities"):
                     GetFromDb.main()
             self.assertEqual(csvPath.read_bytes(), original)
             self.assertEqual((output / "SourceManifest.btesource").read_bytes(), manifest)

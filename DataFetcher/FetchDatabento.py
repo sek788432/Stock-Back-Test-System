@@ -12,6 +12,11 @@ import duckdb
 import pandas as pd
 from databento.common.error import BentoClientError
 
+if __package__:
+    from .MarketDataStore import BarIdentity, ensureHourlyBarsTable
+else:
+    from MarketDataStore import BarIdentity, ensureHourlyBarsTable
+
 # ---------------------------------------------------------------------------
 # Environment variables: names and defaults. CollectData.sh sources repo
 # `.env` before fetch; export vars yourself if you run Python directly.
@@ -127,11 +132,26 @@ def loadCoverageForRange(
                              "close": "DOUBLE", "volume": "DOUBLE", "source": "VARCHAR",
                              "schemaName": "VARCHAR", "ingestedAt": "TIMESTAMP WITH TIME ZONE"}
             columns = {row[0]: row for row in connection.execute("DESCRIBE hourlyBars").fetchall()}
+            identityColumns = {"session", "adjustmentBasis"} & columns.keys()
+            if identityColumns and identityColumns != {"session", "adjustmentBasis"}:
+                raise ValueError("Existing hourlyBars schema is incompatible")
+            expectedTypes.update({name: "VARCHAR" for name in identityColumns})
             if any(name not in columns or columns[name][1] != kind or columns[name][2] != "NO"
                    for name, kind in expectedTypes.items()) or any(
-                       columns[name][3] != "PRI" for name in ("symbol", "ts", "source", "schemaName")
+                       columns[name][3] != "PRI" for name in ("symbol", "ts", "source", "schemaName", *sorted(identityColumns))
                        if name in columns):
                 raise ValueError("Existing hourlyBars schema is incompatible")
+            if set(columns) != set(expectedTypes):
+                raise ValueError("Existing hourlyBars schema is incompatible")
+            if identityColumns:
+                for values in connection.execute(
+                    "SELECT DISTINCT source, schemaName, session, adjustmentBasis FROM hourlyBars"
+                ).fetchall():
+                    BarIdentity(*values)
+            elif connection.execute(
+                "SELECT COUNT(*) FROM hourlyBars WHERE source <> 'databento'"
+            ).fetchone()[0]:
+                raise ValueError("Legacy hourlyBars cannot infer provider provenance")
         if "completedFetchIntervals" not in tables:
             return {}
         placeholders = ",".join(["?" for _ in symbols])
@@ -306,26 +326,9 @@ def saveToDuckdb(frame: pd.DataFrame, dbPath: str, schemaName: str,
     connection = duckdb.connect(dbPath)
     transactionOpen = False
     try:
+        ensureHourlyBarsTable(connection)
         connection.execute("BEGIN TRANSACTION")
         transactionOpen = True
-        # Table name is legacy; bar interval is defined by the schemaName column.
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS hourlyBars (
-                symbol TEXT NOT NULL,
-                ts TIMESTAMPTZ NOT NULL,
-                open DOUBLE NOT NULL,
-                high DOUBLE NOT NULL,
-                low DOUBLE NOT NULL,
-                close DOUBLE NOT NULL,
-                volume DOUBLE NOT NULL,
-                source TEXT NOT NULL,
-                schemaName TEXT NOT NULL,
-                ingestedAt TIMESTAMPTZ NOT NULL,
-                PRIMARY KEY(symbol, ts, source, schemaName)
-            )
-            """
-        )
 
         if frame.empty:
             rowCount = connection.execute("SELECT COUNT(*) FROM hourlyBars").fetchone()[0]
@@ -337,6 +340,8 @@ def saveToDuckdb(frame: pd.DataFrame, dbPath: str, schemaName: str,
         loadFrame = frame.copy()
         loadFrame["source"] = "databento"
         loadFrame["schemaName"] = schemaName
+        loadFrame["session"] = "all"
+        loadFrame["adjustmentBasis"] = "raw"
         loadFrame["ingestedAt"] = pd.Timestamp.now(tz="UTC")
         connection.register("incomingBars", loadFrame)
 
@@ -351,16 +356,18 @@ def saveToDuckdb(frame: pd.DataFrame, dbPath: str, schemaName: str,
                   AND h.ts = i.ts
                   AND h.source = i.source
                   AND h.schemaName = i.schemaName
+                  AND h.session = i.session
+                  AND h.adjustmentBasis = i.adjustmentBasis
             )
             """
         ).fetchone()[0]
 
         connection.execute(
             """
-            INSERT INTO hourlyBars (symbol, ts, open, high, low, close, volume, source, schemaName, ingestedAt)
-            SELECT symbol, ts, open, high, low, close, volume, source, schemaName, ingestedAt
+            INSERT INTO hourlyBars (symbol, ts, open, high, low, close, volume, source, schemaName, session, adjustmentBasis, ingestedAt)
+            SELECT symbol, ts, open, high, low, close, volume, source, schemaName, session, adjustmentBasis, ingestedAt
             FROM incomingBars
-            ON CONFLICT(symbol, ts, source, schemaName) DO UPDATE SET
+            ON CONFLICT(symbol, ts, source, schemaName, session, adjustmentBasis) DO UPDATE SET
                 open = excluded.open,
                 high = excluded.high,
                 low = excluded.low,
@@ -420,6 +427,8 @@ def roundtripCheck(frame: pd.DataFrame, dbPath: str, schemaName: str,
         FROM hourlyBars
         WHERE source = 'databento'
           AND schemaName = ?
+          AND session = 'all'
+          AND adjustmentBasis = 'raw'
           AND symbol IN ({placeholders})
           AND ts >= CAST(? AS TIMESTAMPTZ)
           AND ts <= CAST(? AS TIMESTAMPTZ)
