@@ -35,7 +35,9 @@ The Task 17 **Previous data-day close change %** metric is implemented in this
 limited path. It compares the current actual bar close with the last source
 close from the previous available UTC data day. The UI accepts a positive
 percentage magnitude and a separate inclusive **Down at least** or **Up at
-least** direction. The source close includes extended-hours rows; it is not an
+least** direction. The source close uses every row in the selected snapshot
+profile. `vendorExtendedHours` includes extended-hours rows, while
+`yahooRegularSession` contains regular-session rows only. Neither value is an
 official exchange-session close. The current UTC date is excluded from its own
 reference, and absent or zero history does not match. The reference comes from
 the same immutable snapshot as the selected execution bars and does not add a
@@ -67,12 +69,14 @@ Unit labels do not normalize that metadata.
 
 #### CSV/UTC-day historical conditions
 
-The limited local workflow will use the existing CSV-derived immutable snapshot
-as its historical price standard. A **UTC data day** is a UTC date with actual
-source rows. Its close is the last chronological source close, including
-extended hours; its high/low are the maximum high/minimum low of those rows.
-This is not an official regular-session close or an exchange trading calendar.
-Dates without rows do not consume a lookback and no missing row is synthesized.
+The limited local workflow uses the selected CSV-derived immutable snapshot as
+its historical price standard. A **UTC data day** is a UTC date with actual
+source rows. Its close is the last chronological source close; its high and low
+are the maximum high and minimum low of those rows. `vendorExtendedHours` can
+include extended-hours bars. `yahooRegularSession` contains regular-session
+bars only. Neither profile provides an official exchange-session close or an
+exchange trading calendar. Dates without rows do not consume a lookback, and no
+missing row is synthesized.
 
 Task 17's previous-data-day close change predicate is implemented as described
 above. The remaining approved Task 18 predicates compare the current K bar's

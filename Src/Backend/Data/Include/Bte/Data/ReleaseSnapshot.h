@@ -17,6 +17,27 @@
 
 namespace bte::data {
 
+inline constexpr std::string_view yahooResearchWarning =
+    "Yahoo research only; provider=yahoo; session=regular; "
+    "adjustmentBasis=unknown; "
+    "historical Yahoo prices are generally already split-adjusted, but "
+    "exceptions are possible and individual series are not verified; volume "
+    "basis unverified; "
+    "split events best-effort or unavailable; split-event coverage "
+    "unknown/unverified; "
+    "no automatic split adjustment; later splits may alter historical prices "
+    "even outside the selected range; calendar completeness unverified";
+
+enum class SnapshotProfile : std::uint8_t {
+  vendorExtendedHours,
+  yahooRegularSession,
+};
+
+[[nodiscard]] std::string_view
+snapshotProfileName(SnapshotProfile profile) noexcept;
+[[nodiscard]] std::optional<SnapshotProfile>
+parseSnapshotProfile(std::string_view name) noexcept;
+
 struct SnapshotBar {
   core::Timestamp timestamp;
   std::int64_t openNanodollars = 0;
@@ -87,6 +108,7 @@ struct SnapshotBuildRequest {
   std::size_t rowsPerSegment = 512;
   std::string calendarHash;
   std::string splitManifestHash;
+  SnapshotProfile profile = SnapshotProfile::vendorExtendedHours;
 };
 
 struct SnapshotBuildResult {
@@ -149,6 +171,8 @@ public:
   select(const SnapshotSelectRequest &request,
          const core::CancellationToken &cancellation = {}) const;
 
+  [[nodiscard]] std::string researchWarning() const;
+
   /// Returns the latest source close before a UTC date boundary. The boundary
   /// must be midnight UTC; no earlier row is represented by an empty value.
   [[nodiscard]] core::Result<std::optional<SnapshotHistoryClose>>
@@ -158,7 +182,7 @@ public:
 
   /// Returns up to the latest `count` UTC dates containing source rows strictly
   /// before the UTC date boundary, in chronological order. High, low, and
-  /// close include every source row for each date, including extended hours.
+  /// close include every stored source row for each date under the profile.
   /// `count` must be between one and maximumSnapshotHistoryDataDays.
   [[nodiscard]] core::Result<std::vector<SnapshotDataDaySummary>>
   lastDataDaysBeforeUtcDate(

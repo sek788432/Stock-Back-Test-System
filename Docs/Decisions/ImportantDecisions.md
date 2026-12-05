@@ -103,6 +103,16 @@ artifacts, or split data. Public product releases remain blocked until
 redistribution rights, a verified redistribution-cleared split manifest, and
 the exact snapshot hashes are recorded.
 
+Explicit `yahooRegularSession` local research is a separate, limited contract:
+only complete `(yahoo, ohlcv-1h, regular, unknown)` identity is accepted. A
+hash-bound readable snapshot warning and a persisted Result warning preserve
+unknown adjustment basis, unverified split coverage, best-effort or unavailable events, and
+no automatic split adjustment. Missing comprehensive split evidence does not
+block this honestly labeled mode. Relabeling Yahoo as raw and automatically
+applying a second split adjustment were rejected because either can manufacture
+false economic meaning. Older Yahoo manifests without the warning remain
+rejected. This exception does not remove public data-release gates.
+
 **Why.** One execution authority prevents semantic drift between authoring
 modes and makes replay reproducible. Immutable data and content-addressed
 references keep stored results portable without duplicating OHLCV. Fixed-point
@@ -300,9 +310,11 @@ never fabricates values, and a signal cannot fill on the bar that produced it.
 
 The implemented Task 17 prior-close condition and Task 18 historical conditions
 use CSV-derived **UTC data days**, not official exchange sessions.
-Each UTC date with actual immutable source rows counts once; its last close
-includes extended hours. Task 17 reads one last close strictly before the
-current UTC date from the same immutable snapshot as the selected bars. The
+Each UTC date with actual immutable source rows counts once; its last close uses
+all rows in the selected snapshot profile. `vendorExtendedHours` includes
+extended-hours rows, while `yahooRegularSession` contains regular-session rows
+only. Task 17 reads one last close strictly before the current UTC date from the
+same immutable snapshot as the selected bars. The
 positive-magnitude Down/Up comparisons are inclusive, missing history does not
 match, and the pre-range reference never becomes an executed or replayed bar.
 Legacy Strategy plans keep v1 hash framing, Task 17 plans use v2, and plans

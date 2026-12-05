@@ -97,10 +97,41 @@ writes a hash-bound `SourceManifest.btesource` declaration for each exported
 file, and the snapshot builder rejects a missing declaration, unsupported
 timeframe, or exact-byte SHA-256 mismatch. The explicit `schemaName` CSV form
 remains supported, including when metadata columns follow the canonical OHLCV
-columns. See [Data Layer §2.1](Specs/DataLayer.md#21-seven-column-source-manifest)
-for the manifest contract. A successful local snapshot build establishes the
-declared input provenance; it does not make the developer snapshot suitable
-for redistribution.
+columns. The V1 sidecar records timeframe and hash only. When a CSV includes
+`source`, `session`, and `adjustmentBasis`, the builder checks them against the
+selected profile. `vendorExtendedHours` remains the default. It accepts rows
+with provider `databento`, session `all`, and adjustment basis `raw`, plus legacy
+extracts without complete provider metadata. Explicit `yahooRegularSession`
+local research accepts complete Yahoo identity with basis `unknown`, as written
+by `FetchYahoo.py`; it rejects `raw` and `splitAdjusted`. The builder does not
+verify Yahoo price adjustment or complete split coverage. Best-effort exported
+event observations are retained in the snapshot and Result warning. Do not relabel
+exports as raw. The hashed snapshot manifest and recorded Result warnings state
+research only, unknown/unverified split coverage, best-effort or unavailable events, no automatic
+split adjustment, later-split effects, and unverified calendar completeness. The manifest and every selection
+retain the profile name. The builder never relabels Yahoo rows as extended-hours
+data. See
+[Data Layer §2](Specs/DataLayer.md#2-source-roles) for the provenance and
+identity contract. A successful local snapshot build validates the declared
+source identity and exact file hashes. It does not verify Yahoo price adjustment
+or corporate-action completeness, and it does not make the developer snapshot
+suitable for redistribution.
+
+To prepare an isolated local Yahoo research snapshot after exporting complete
+provenance to `Output/YahooExport` (see [[../DataFetcher/README|DataFetcher]]):
+
+```bash
+# Empty-content hashes identify unavailable manifests, not verified no-split data.
+unavailable=$(python3 -c 'import hashlib; print(hashlib.sha256(b"").hexdigest())')
+Output/dev/Src/Backend/Data/bte_snapshot_builder \
+  --profile yahooRegularSession Output/YahooExport Output/YahooResearchData \
+  "$unavailable" "$unavailable" NVDA
+```
+
+The command prints only the snapshot ID to stdout and the research warning to
+stderr. Supply that ID and `Output/YahooResearchData` through the existing
+`BTE_DATA_SNAPSHOT_ID`/`BTE_DATA_STORE` pair below. This does not install Qt,
+validate the desktop UI, fetch split events, or satisfy public release gates.
 
 To use an already prepared snapshot, set both `BTE_DATA_STORE` and
 `BTE_DATA_SNAPSHOT_ID`. The launcher preserves that pair after validating the

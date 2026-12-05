@@ -323,6 +323,9 @@ export CC CXX
 cmake -E remove_directory Output/coverage
 coverage_arguments=(-DBTE_BUILD_QT_APP=ON)
 include_managed_python_runtime=0
+if [[ -n "${BTE_QUALITY_PYTHON:-}" ]]; then
+  coverage_arguments+=("-DPython3_EXECUTABLE=$(command -v "$quality_python")")
+fi
 if [[ "$operating_system" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
   runtime_artifacts_dir="${BTE_PYTHON_RUNTIME_ARTIFACTS_DIR:-${ROOT}/Output/PythonRuntimeArtifacts}"
   if "$quality_python" Tools/BuildPythonRuntime.py \

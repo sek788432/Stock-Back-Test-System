@@ -1472,6 +1472,489 @@ TEST(ReleaseSnapshotTest, exactReaderRejectsRangeAndHistoryOperations) {
 }
 
 TEST(ReleaseSnapshotTest,
+     buildRejectsYahooRegularSessionIdentityForExtendedHoursProfile) {
+  ScopedSnapshotFixture fixture{"yahoo-session-identity"};
+  writeFile(
+      fixture.source() / "SYN.csv",
+      "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+      "adjustmentBasis\n"
+      "SYN,2024-01-01 "
+      "23:00:00+00:00,100.125,102,99.5,101.25,1200,yahoo,ohlcv-1h,regular,raw\n"
+      "SYN,2024-01-02 "
+      "00:00:00+00:00,101.25,103.5,100,102.75,2300,yahoo,ohlcv-1h,regular,raw\n"
+      "SYN,2024-01-02 "
+      "01:00:00+00:00,102.75,104,101.5,103.125,3400,yahoo,ohlcv-1h,regular,"
+      "raw\n");
+
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_FALSE(built.ok());
+  EXPECT_EQ(built.error().code, bte::core::ErrorCode::schemaMismatch);
+  EXPECT_NE(built.error().message.find("Yahoo regular-session"),
+            std::string::npos);
+}
+
+TEST(ReleaseSnapshotTest,
+     yahooResearchReopensExactUnknownBasisWithoutAdjustment) {
+  ScopedSnapshotFixture fixture{"yahoo-regular-profile"};
+  const std::string csv =
+      "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+      "adjustmentBasis\n"
+      "SYN,2024-01-02 "
+      "14:30:00+00:00,100.125,102,99.5,101.25,1200,yahoo,ohlcv-1h,regular,"
+      "unknown\n"
+      "SYN,2024-01-02 "
+      "15:30:00+00:00,101.25,103.5,100,102.75,2300,yahoo,ohlcv-1h,regular,"
+      "unknown\n"
+      "SYN,2024-01-02 "
+      "16:30:00+00:00,102.75,104,101.5,103.125,3400,yahoo,ohlcv-1h,regular,"
+      "unknown\n";
+  writeFile(fixture.source() / "SYN.csv", csv);
+  writeSourceManifest(fixture.source(),
+                      "file=SYN.csv|ohlcv-1h|" + bte::core::sha256(csv) + "\n");
+
+  auto request = fixture.buildRequest();
+  request.profile = bte::data::SnapshotProfile::yahooRegularSession;
+  const auto built = bte::data::buildReleaseSnapshot(request);
+
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  const auto manifest =
+      readFile(fixture.store() / "Snapshots" / built.value().snapshotId /
+               "Manifest.btesnapshot");
+  EXPECT_NE(manifest.find("adjustmentBasis=unknown"), std::string::npos);
+  EXPECT_NE(manifest.find("generally already split-adjusted"),
+            std::string::npos);
+  EXPECT_NE(manifest.find("exceptions are possible"), std::string::npos);
+  EXPECT_NE(manifest.find("volume basis unverified"), std::string::npos);
+  EXPECT_EQ(built.value().snapshotId, bte::core::sha256(manifest));
+  EXPECT_NE(manifest.find("split events best-effort or unavailable"),
+            std::string::npos);
+  auto reader = bte::data::ReleaseSnapshotReader::open(
+      fixture.store(), built.value().snapshotId);
+  ASSERT_TRUE(reader.ok()) << reader.error().message;
+  const auto selected = reader.value()->select(
+      {.symbols = {"SYN"},
+       .range = {.start = timestamp("2024-01-02 14:30:00+00:00"),
+                 .end = timestamp("2024-01-02 16:30:00+00:00")},
+       .timeframe = "ohlcv-1h"});
+  ASSERT_TRUE(selected.ok()) << selected.error().message;
+  ASSERT_EQ(selected.value().bars.size(), 2U);
+  EXPECT_EQ(selected.value().bars.front().timestamp,
+            timestamp("2024-01-02 14:30:00+00:00"));
+  EXPECT_EQ(selected.value().bars.front().openNanodollars, 100'125'000'000);
+  EXPECT_EQ(selected.value().bars.front().volumeMicroshares, 1'200'000'000);
+  const auto identity = selected.value().identity;
+  EXPECT_EQ(identity.profile, "yahooRegularSession");
+  std::move(reader).value().reset();
+  auto reopened = bte::data::ReleaseSnapshotReader::open(
+      fixture.store(), built.value().snapshotId);
+  ASSERT_TRUE(reopened.ok()) << reopened.error().message;
+  const auto exact = reopened.value()->readExact(identity);
+  ASSERT_TRUE(exact.ok()) << exact.error().message;
+  EXPECT_EQ(exact.value().bars, selected.value().bars);
+  EXPECT_EQ(exact.value().identity, identity);
+  EXPECT_EQ(reopened.value()->summary().profile, "yahooRegularSession");
+  auto retention = bte::data::SegmentRetentionStore::open(fixture.store());
+  ASSERT_TRUE(retention.ok());
+  ASSERT_TRUE(
+      retention.value()->acquire("yahoo-result", built.value().segments).ok());
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(fixture.store(),
+                                               built.value().snapshotId)
+                  .ok());
+  auto archived =
+      bte::data::ReleaseSnapshotReader::openExact(fixture.store(), identity);
+  ASSERT_TRUE(archived.ok()) << archived.error().message;
+  EXPECT_EQ(archived.value()->summary().profile, "yahooRegularSession");
+  EXPECT_EQ(archived.value()->researchWarning(),
+            reopened.value()->researchWarning());
+  const auto archivedBars = archived.value()->readExact(identity);
+  ASSERT_TRUE(archivedBars.ok());
+  EXPECT_EQ(archivedBars.value().bars, selected.value().bars);
+  const auto rebuilt = bte::data::buildReleaseSnapshot(request);
+  ASSERT_TRUE(rebuilt.ok()) << rebuilt.error().message;
+  EXPECT_EQ(rebuilt.value().snapshotId, built.value().snapshotId);
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(fixture.store(),
+                                               built.value().snapshotId)
+                  .ok());
+  const auto released = retention.value()->release("yahoo-result");
+  ASSERT_TRUE(released.ok());
+  EXPECT_EQ(released.value().size(), built.value().segments.size());
+}
+
+TEST(ReleaseSnapshotTest,
+     yahooResearchDoesNotInferOrDoubleAdjustSplitLikeGaps) {
+  ScopedSnapshotFixture fixture{"yahoo-split-like-gap"};
+  writeFile(
+      fixture.source() / "SYN.csv",
+      "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+      "adjustmentBasis\n"
+      "SYN,2024-06-07 "
+      "19:30:00+00:00,1000,1010,990,1000,100,yahoo,ohlcv-1h,regular,unknown\n"
+      "SYN,2024-06-10 "
+      "13:30:00+00:00,100,101,99,100,1000,yahoo,ohlcv-1h,regular,unknown\n");
+  auto request = fixture.buildRequest();
+  request.profile = bte::data::SnapshotProfile::yahooRegularSession;
+  const auto built = bte::data::buildReleaseSnapshot(request);
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  auto reader = bte::data::ReleaseSnapshotReader::open(
+      fixture.store(), built.value().snapshotId);
+  ASSERT_TRUE(reader.ok()) << reader.error().message;
+  const auto selected = reader.value()->select(
+      {.symbols = {"SYN"},
+       .range = {.start = timestamp("2024-06-07 19:30:00+00:00"),
+                 .end = timestamp("2024-06-10 14:30:00+00:00")},
+       .timeframe = "ohlcv-1h"});
+  ASSERT_TRUE(selected.ok()) << selected.error().message;
+  ASSERT_EQ(selected.value().bars.size(), 2U);
+  EXPECT_EQ(selected.value().bars[0].closeNanodollars, 1'000'000'000'000);
+  EXPECT_EQ(selected.value().bars[1].closeNanodollars, 100'000'000'000);
+  EXPECT_EQ(selected.value().bars[0].volumeMicroshares, 100'000'000);
+  EXPECT_EQ(selected.value().bars[1].volumeMicroshares, 1'000'000'000);
+  auto forged = selected.value().identity;
+  forged.profile = "vendorExtendedHours";
+  EXPECT_FALSE(reader.value()->readExact(forged).ok());
+  auto manifest = readFile(fixture.store() / "Snapshots" /
+                           built.value().snapshotId / "Manifest.btesnapshot");
+  auto alteredWarning = manifest;
+  replaceFirst(alteredWarning, "split events best-effort or unavailable",
+               "split events verified absent");
+  const auto alteredId = publishManifest(fixture.store(), alteredWarning);
+  EXPECT_FALSE(
+      bte::data::ReleaseSnapshotReader::open(fixture.store(), alteredId).ok());
+  replaceFirst(manifest, "exceptions are possible", "no exceptions exist");
+  const auto forgedId = publishManifest(fixture.store(), manifest);
+  EXPECT_FALSE(
+      bte::data::ReleaseSnapshotReader::open(fixture.store(), forgedId).ok());
+}
+
+TEST(ReleaseSnapshotTest,
+     splitObservationsSurviveReopenWithoutCertifyingCoverageOrAdjustingBars) {
+  for (const auto *state :
+       {"known-unverified;event=2024-06-10T13:30:00+00:00;ratio=10",
+        "unavailable", "failed", "empty-unverified"}) {
+    ScopedSnapshotFixture fixture{"split-observations"};
+    const std::string observation =
+        std::string{"state="} + state + ";coverage=unverified";
+    const std::string csv =
+        "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+        "adjustmentBasis,splitEventInfo\n"
+        "SYN,2024-06-07T19:30:00Z,100,102,99,101,100,yahoo,ohlcv-1h,regular,"
+        "unknown," +
+        observation +
+        "\n"
+        "SYN,2024-06-10T13:30:00Z,10,11,9,10,1000,yahoo,ohlcv-1h,regular,"
+        "unknown," +
+        observation + "\n";
+    writeFile(fixture.source() / "SYN.csv", csv);
+    writeSourceManifest(fixture.source(), "file=SYN.csv|ohlcv-1h|" +
+                                              bte::core::sha256(csv) + "\n");
+    auto request = fixture.buildRequest();
+    request.profile = bte::data::SnapshotProfile::yahooRegularSession;
+    const auto built = bte::data::buildReleaseSnapshot(request);
+    ASSERT_TRUE(built.ok()) << built.error().message;
+    auto reader = bte::data::ReleaseSnapshotReader::open(
+        fixture.store(), built.value().snapshotId);
+    ASSERT_TRUE(reader.ok()) << reader.error().message;
+    EXPECT_NE(reader.value()->researchWarning().find(observation),
+              std::string::npos);
+    EXPECT_NE(
+        reader.value()->researchWarning().find("coverage unknown/unverified"),
+        std::string::npos);
+    const auto beforeEvent = reader.value()->select(
+        {.symbols = {"SYN"},
+         .range = {.start = timestamp("2024-06-07T19:30:00Z"),
+                   .end = timestamp("2024-06-10T13:30:00Z")},
+         .timeframe = "ohlcv-1h"});
+    ASSERT_TRUE(beforeEvent.ok()) << beforeEvent.error().message;
+    ASSERT_EQ(beforeEvent.value().bars.size(), 1U);
+    EXPECT_EQ(beforeEvent.value().bars.front().openNanodollars,
+              100'000'000'000);
+    EXPECT_EQ(beforeEvent.value().bars.front().volumeMicroshares, 100'000'000);
+    const auto atEvent = reader.value()->select(
+        {.symbols = {"SYN"},
+         .range = {.start = timestamp("2024-06-10T13:30:00Z"),
+                   .end = timestamp("2024-06-10T14:30:00Z")},
+         .timeframe = "ohlcv-1h"});
+    ASSERT_TRUE(atEvent.ok()) << atEvent.error().message;
+    ASSERT_EQ(atEvent.value().bars.size(), 1U);
+    EXPECT_EQ(atEvent.value().bars.front().openNanodollars, 10'000'000'000);
+    EXPECT_EQ(atEvent.value().bars.front().volumeMicroshares, 1'000'000'000);
+    const auto warning = reader.value()->researchWarning();
+    std::move(reader).value().reset();
+    const auto reopened = bte::data::ReleaseSnapshotReader::open(
+        fixture.store(), built.value().snapshotId);
+    ASSERT_TRUE(reopened.ok()) << reopened.error().message;
+    EXPECT_EQ(reopened.value()->researchWarning(), warning);
+    const auto exact =
+        reopened.value()->readExact(beforeEvent.value().identity);
+    ASSERT_TRUE(exact.ok()) << exact.error().message;
+    EXPECT_EQ(exact.value().bars, beforeEvent.value().bars);
+  }
+}
+
+TEST(ReleaseSnapshotTest,
+     malformedSplitObservationsFailBeforePublishingSnapshot) {
+  for (const auto *suffix :
+       {",splitEventInfo\nSYN,2024-01-02T14:30:00Z,100,102,99,101,100,yahoo,"
+        "ohlcv-1h,regular,unknown,\n",
+        ",splitEventInfo,splitEventInfo\nSYN,2024-01-02T14:30:00Z,100,102,99,"
+        "101,100,yahoo,ohlcv-1h,regular,unknown,state=failed,state=failed\n"}) {
+    ScopedSnapshotFixture fixture{"invalid-split-observation"};
+    writeFile(fixture.source() / "SYN.csv",
+              std::string{"symbol,ts,open,high,low,close,volume,source,"
+                          "schemaName,session,adjustmentBasis"} +
+                  suffix);
+    auto request = fixture.buildRequest();
+    request.profile = bte::data::SnapshotProfile::yahooRegularSession;
+    const auto built = bte::data::buildReleaseSnapshot(request);
+    ASSERT_FALSE(built.ok());
+    EXPECT_EQ(built.error().code, bte::core::ErrorCode::schemaMismatch);
+    EXPECT_FALSE(std::filesystem::exists(fixture.store() / "Snapshots"));
+  }
+}
+
+TEST(ReleaseSnapshotTest, oversizedSplitObservationIsRejectedDuringBuild) {
+  ScopedSnapshotFixture fixture{"oversized-split-build"};
+  const std::string observation =
+      "state=failed;coverage=unverified / "
+      "state=known-unverified;event=2024-06-10T13:30:00Z;ratio=" +
+      std::string(30000, '9') + ";coverage=unverified";
+  const std::string csv =
+      "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+      "adjustmentBasis,splitEventInfo\n"
+      "SYN,2024-01-02T14:30:00Z,100,102,99,101,100,yahoo,ohlcv-1h,regular,"
+      "unknown," +
+      observation + "\n";
+  writeFile(fixture.source() / "SYN.csv", csv);
+  writeSourceManifest(fixture.source(),
+                      "file=SYN.csv|ohlcv-1h|" + bte::core::sha256(csv) + "\n");
+  auto request = fixture.buildRequest();
+  request.profile = bte::data::SnapshotProfile::yahooRegularSession;
+  const auto built = bte::data::buildReleaseSnapshot(request);
+  ASSERT_FALSE(built.ok());
+  EXPECT_EQ(built.error().code, bte::core::ErrorCode::schemaMismatch);
+  EXPECT_EQ(built.error().message, "Invalid split event observation");
+  EXPECT_FALSE(std::filesystem::exists(fixture.store() / "Snapshots"));
+}
+
+TEST(ReleaseSnapshotTest, oversizedSplitObservationIsRejectedDuringReopen) {
+  ScopedSnapshotFixture fixture{"oversized-split-reopen"};
+  const std::string csv =
+      "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+      "adjustmentBasis,splitEventInfo\n"
+      "SYN,2024-01-02T14:30:00Z,100,102,99,101,100,yahoo,ohlcv-1h,regular,"
+      "unknown,state=unavailable;coverage=unverified\n";
+  writeFile(fixture.source() / "SYN.csv", csv);
+  writeSourceManifest(fixture.source(),
+                      "file=SYN.csv|ohlcv-1h|" + bte::core::sha256(csv) + "\n");
+  auto request = fixture.buildRequest();
+  request.profile = bte::data::SnapshotProfile::yahooRegularSession;
+  const auto built = bte::data::buildReleaseSnapshot(request);
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  auto manifest = readFile(fixture.store() / "Snapshots" /
+                           built.value().snapshotId / "Manifest.btesnapshot");
+  replaceFirst(manifest, "state=unavailable;coverage=unverified",
+               "state=failed;coverage=unverified / "
+               "state=known-unverified;event=2024-06-10T13:30:00Z;ratio=" +
+                   std::string(30000, '9') + ";coverage=unverified");
+  const auto forgedId = publishManifest(fixture.store(), manifest);
+  const auto opened =
+      bte::data::ReleaseSnapshotReader::open(fixture.store(), forgedId);
+  ASSERT_FALSE(opened.ok());
+  EXPECT_EQ(opened.error().code, bte::core::ErrorCode::dataSnapshotUnavailable);
+  EXPECT_EQ(opened.error().message, "Invalid split observation");
+}
+
+TEST(ReleaseSnapshotTest,
+     splitObservationLengthBoundaryIsEnforcedOnBuildAndOpen) {
+  const std::string prefix =
+      "state=known-unverified;event=2024-06-10T13:30:00Z;ratio=";
+  const std::string suffix = ";coverage=unverified";
+  for (const std::size_t length : {1023U, 1024U, 1025U}) {
+    ScopedSnapshotFixture fixture{"split-observation-length"};
+    const auto observation =
+        prefix + std::string(length - prefix.size() - suffix.size(), '9') +
+        suffix;
+    const std::string csv =
+        "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+        "adjustmentBasis,splitEventInfo\n"
+        "SYN,2024-01-02T14:30:00Z,100,102,99,101,100,yahoo,ohlcv-1h,regular,"
+        "unknown," +
+        observation + "\n";
+    writeFile(fixture.source() / "SYN.csv", csv);
+    writeSourceManifest(fixture.source(), "file=SYN.csv|ohlcv-1h|" +
+                                              bte::core::sha256(csv) + "\n");
+    auto request = fixture.buildRequest();
+    request.profile = bte::data::SnapshotProfile::yahooRegularSession;
+    const auto built = bte::data::buildReleaseSnapshot(request);
+    if (length > 1024) {
+      ASSERT_FALSE(built.ok());
+      EXPECT_EQ(built.error().code, bte::core::ErrorCode::schemaMismatch);
+      continue;
+    }
+    ASSERT_TRUE(built.ok()) << built.error().message;
+    const auto opened = bte::data::ReleaseSnapshotReader::open(
+        fixture.store(), built.value().snapshotId);
+    ASSERT_TRUE(opened.ok()) << opened.error().message;
+    EXPECT_NE(opened.value()->researchWarning().find(observation),
+              std::string::npos);
+    auto manifest = readFile(fixture.store() / "Snapshots" /
+                             built.value().snapshotId / "Manifest.btesnapshot");
+    const auto oversized =
+        prefix + std::string(1025 - prefix.size() - suffix.size(), '9') +
+        suffix;
+    replaceFirst(manifest, observation, oversized);
+    const auto oversizedId = publishManifest(fixture.store(), manifest);
+    const auto rejected =
+        bte::data::ReleaseSnapshotReader::open(fixture.store(), oversizedId);
+    ASSERT_FALSE(rejected.ok());
+    EXPECT_EQ(rejected.error().code,
+              bte::core::ErrorCode::dataSnapshotUnavailable);
+  }
+}
+
+TEST(ReleaseSnapshotTest, combinedSplitObservationLimitBuildAndReopen) {
+  const std::string prefix =
+      "state=known-unverified;event=2024-06-10T13:30:00Z;ratio=";
+  const std::string suffix = ";coverage=unverified";
+  const auto item =
+      prefix + std::string(1000 - prefix.size() - suffix.size(), '9') + suffix;
+  for (const std::size_t length : {65535U, 65536U, 65537U}) {
+    std::string observation = item;
+    while (observation.size() + 3 + item.size() + 3 + prefix.size() +
+               suffix.size() <
+           length) {
+      observation += " / " + item;
+    }
+    const auto remaining = length - observation.size() - 3;
+    observation += " / " + prefix +
+                   std::string(remaining - prefix.size() - suffix.size(), '9') +
+                   suffix;
+    ASSERT_EQ(observation.size(), length);
+    ScopedSnapshotFixture fixture{"combined-split-observation-limit"};
+    const std::string csv =
+        "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+        "adjustmentBasis,splitEventInfo\n"
+        "SYN,2024-01-02T14:30:00Z,100,102,99,101,100,yahoo,ohlcv-1h,regular,"
+        "unknown," +
+        observation + "\n";
+    writeFile(fixture.source() / "SYN.csv", csv);
+    writeSourceManifest(fixture.source(), "file=SYN.csv|ohlcv-1h|" +
+                                              bte::core::sha256(csv) + "\n");
+    auto request = fixture.buildRequest();
+    request.profile = bte::data::SnapshotProfile::yahooRegularSession;
+    const auto built = bte::data::buildReleaseSnapshot(request);
+    if (length > 65536) {
+      ASSERT_FALSE(built.ok());
+      EXPECT_EQ(built.error().message,
+                "Split event observations exceed 65536 bytes");
+      EXPECT_FALSE(std::filesystem::exists(fixture.store() / "Snapshots"));
+      continue;
+    }
+    ASSERT_TRUE(built.ok()) << built.error().message;
+    const auto opened = bte::data::ReleaseSnapshotReader::open(
+        fixture.store(), built.value().snapshotId);
+    ASSERT_TRUE(opened.ok()) << opened.error().message;
+    EXPECT_NE(opened.value()->researchWarning().find(observation),
+              std::string::npos);
+    auto manifest = readFile(fixture.store() / "Snapshots" /
+                             built.value().snapshotId / "Manifest.btesnapshot");
+    replaceFirst(manifest, observation, observation + " / " + item);
+    const auto forgedId = publishManifest(fixture.store(), manifest);
+    const auto rejected =
+        bte::data::ReleaseSnapshotReader::open(fixture.store(), forgedId);
+    ASSERT_FALSE(rejected.ok());
+    EXPECT_EQ(rejected.error().message,
+              "Split event observations exceed 65536 bytes");
+  }
+}
+
+TEST(ReleaseSnapshotTest, forgedSplitClaimsAreRejected) {
+  for (const auto *observation :
+       {"state=known;coverage=complete",
+        "state=failed;coverage=unverified;claim=complete",
+        "state=failed;coverage=unverified;coverage=complete",
+        "state=known-unverified;event=<script>;ratio=10;coverage=unverified"}) {
+    ScopedSnapshotFixture fixture{"forged-split-claims"};
+    const std::string csv =
+        "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+        "adjustmentBasis,splitEventInfo\n"
+        "SYN,2024-01-02T14:30:00Z,100,102,99,101,100,yahoo,ohlcv-1h,regular,"
+        "unknown," +
+        std::string{observation} + "\n";
+    writeFile(fixture.source() / "SYN.csv", csv);
+    writeSourceManifest(fixture.source(), "file=SYN.csv|ohlcv-1h|" +
+                                              bte::core::sha256(csv) + "\n");
+    auto request = fixture.buildRequest();
+    request.profile = bte::data::SnapshotProfile::yahooRegularSession;
+    EXPECT_FALSE(bte::data::buildReleaseSnapshot(request).ok()) << observation;
+  }
+}
+
+TEST(ReleaseSnapshotTest, buildRejectsCaseInsensitiveFilenameAliases) {
+  ScopedSnapshotFixture fixture{"case-alias"};
+  const auto built =
+      bte::data::buildReleaseSnapshot(fixture.buildRequest({"SYN", "syn"}));
+  ASSERT_FALSE(built.ok());
+  EXPECT_EQ(built.error().code, bte::core::ErrorCode::invalidArgument);
+}
+
+TEST(ReleaseSnapshotTest, openRejectsExistingYahooSnapshotWithoutEvidence) {
+  ScopedSnapshotFixture fixture{"yahoo-existing-profile"};
+  fixture.writeExtractedSymbol("SYN", threeExtractedHourlyRows);
+  auto request = fixture.buildRequest();
+  const auto csvBytes = readFile(fixture.source() / "SYN.csv");
+  writeSourceManifest(fixture.source(), "file=SYN.csv|ohlcv-1h|" +
+                                            bte::core::sha256(csvBytes) + "\n");
+  const auto built = bte::data::buildReleaseSnapshot(request);
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  auto manifest = readFile(fixture.store() / "Snapshots" /
+                           built.value().snapshotId / "Manifest.btesnapshot");
+  replaceFirst(manifest, "profile=vendorExtendedHours",
+               "profile=yahooRegularSession");
+  const auto yahooId = publishManifest(fixture.store(), manifest);
+  const auto opened =
+      bte::data::ReleaseSnapshotReader::open(fixture.store(), yahooId);
+  ASSERT_FALSE(opened.ok());
+  EXPECT_EQ(opened.error().code, bte::core::ErrorCode::dataSnapshotUnavailable);
+  EXPECT_NE(opened.error().message.find("split-event"), std::string::npos);
+}
+
+TEST(ReleaseSnapshotTest,
+     yahooRegularSessionProfileRequiresCompleteSourceIdentity) {
+  ScopedSnapshotFixture fixture{"yahoo-regular-missing-identity"};
+  fixture.writeExtractedSymbol("SYN", threeExtractedHourlyRows);
+  const auto csvBytes = readFile(fixture.source() / "SYN.csv");
+  writeSourceManifest(fixture.source(), "file=SYN.csv|ohlcv-1h|" +
+                                            bte::core::sha256(csvBytes) + "\n");
+  auto request = fixture.buildRequest();
+  request.profile = bte::data::SnapshotProfile::yahooRegularSession;
+
+  const auto built = bte::data::buildReleaseSnapshot(request);
+
+  ASSERT_FALSE(built.ok());
+  EXPECT_EQ(built.error().code, bte::core::ErrorCode::schemaMismatch);
+}
+
+TEST(ReleaseSnapshotTest, buildAcceptsDatabentoAllSessionRawIdentity) {
+  ScopedSnapshotFixture fixture{"databento-source-identity"};
+  writeFile(
+      fixture.source() / "SYN.csv",
+      "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+      "adjustmentBasis\n"
+      "SYN,2024-01-01 "
+      "23:00:00+00:00,100.125,102,99.5,101.25,1200,databento,ohlcv-1h,all,raw\n"
+      "SYN,2024-01-02 "
+      "00:00:00+00:00,101.25,103.5,100,102.75,2300,databento,ohlcv-1h,all,raw\n"
+      "SYN,2024-01-02 "
+      "01:00:00+00:00,102.75,104,101.5,103.125,3400,databento,ohlcv-1h,all,"
+      "raw\n");
+
+  const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  EXPECT_EQ(built.value().barCount, 3);
+}
+
+TEST(ReleaseSnapshotTest,
      buildAndSelect_preservesFixedPointBarsAndExactHalfOpenRowSpans) {
   ScopedSnapshotFixture fixture{"selection"};
   fixture.writeSymbol("SYN", threeHourlyRows);

@@ -15,7 +15,7 @@ This spec owns market-data provenance, release snapshots, chronology-safe access
   Limited immutable snapshot construction accepts seven-column extracts only
   when a hash-bound source manifest declares their timeframe, and also accepts
   the explicit `schemaName` form among trailing metadata columns, including
-  `GetFromDb.py --include-provenance` output. Other trailing columns are ignored. The
+  `GetFromDb.py --include-provenance` output. Other trailing columns are ignored except the provider identity and split observations described below. The
   builder verifies exact-byte SHA-256 against each selected CSV's source
   manifest declaration. Legacy CSVs without a sidecar must carry an explicit
   `schemaName` column; their bytes are not hash-bound. Snapshot construction
@@ -23,6 +23,15 @@ This spec owns market-data provenance, release snapshots, chronology-safe access
   direct Replay loader accepts declared hourly and daily sources. Hourly sources can be
   aggregated to daily output; daily sources remain daily and cannot be read as
   hourly data. Other declared source timeframes return a typed schema error.
+- **Implemented:** Explicit `yahooRegularSession` local research snapshots accept
+  only complete Yahoo regular-session hourly identity with `unknown` adjustment
+  basis. A hash-bound readable research warning is required on open; older Yahoo
+  manifests without it remain rejected. A caller's split hash is not coverage
+  evidence. Recorded Yahoo backtests persist the same limitation as a warning.
+  When `source`, `session`, and `adjustmentBasis` are present, the default
+  `vendorExtendedHours` profile accepts only `(databento, all, raw)`.
+  `yahooRegularSession` requires complete `(yahoo, regular, unknown)` identity;
+  `raw` and `splitAdjusted` are rejected. Manifest and selection retain the profile.
   Segment reading, selection identity, and result reference retention also
   exist for the single-symbol Backtest path.
 - **Planned:** complete release snapshot pipeline,
@@ -50,43 +59,57 @@ The handoff between them is the reviewed CSV set under
 `StockData/Extracted/`; DuckDB is not a V1 runtime dependency.
 
 ```text
-Databento Historical API
-        |
-        |  DataFetcher/FetchDatabento.py
-        v
-StockData/MarketData.duckdb
-  mutable developer ingestion and verification store
-        |
-        |  DataFetcher/GetFromDb.py
-        v
-StockData/Extracted/<FILE-STEM>.csv
-  reviewed V1 data input
-        |
-        +--> current implementation: CsvBarStream reads CSV directly
-        |
-        `--> accepted release V1: release CI builds an immutable Release Snapshot
+Databento Historical API                 Yahoo Finance (yfinance)
+        | FetchDatabento.py                       | FetchYahoo.py
+        +-------------------+----------------------+
+                            v
+                 StockData/MarketData.duckdb
+                   mutable developer store
+                            |
+                     GetFromDb.py
+              one named identity per export
+                            v
+                   per-symbol CSV files
+      Databento: default vendorExtendedHours snapshot profile
+      Yahoo: explicit yahooRegularSession research profile, unknown split basis
 ```
 
 The boundary has these consequences:
 
-1. `FetchDatabento.py` acquires Databento bars and validates/upserts them into
-   `StockData/MarketData.duckdb` for developer use.
-2. `GetFromDb.py` exports the selected DuckDB rows to one CSV per symbol under
-   `StockData/Extracted/`. Its current filename mapping replaces `.` with `_`,
-   so `BRK.B` is written to `BRK_B.csv`; the row retains canonical symbol
-   `BRK.B`.
-3. The C++ implementation reads CSV through `CsvBarStream`. With a sidecar, it
+1. `FetchDatabento.py` acquires Databento bars and stores them with the
+   identity `(databento, schemaName, all, raw)`.
+2. `FetchYahoo.py` independently acquires Yahoo Finance `1h` history for the
+   regular US equity session. It requests `auto_adjust=False`, but that disables
+   yfinance's local auto-adjust step; it does not establish Yahoo's split basis.
+   The adapter keeps the provider's half-hour session labels, converts
+   timezone-aware labels to UTC, and stores returned OHLC rather than `Adj
+   Close`. Its identity is `(yahoo, ohlcv-1h, regular, unknown)`. This is a
+   historical developer source, not a real-time feed or permission to
+   redistribute the data.
+3. `GetFromDb.py` exports one resolved identity per run. An export that matches
+   multiple providers, schemas, sessions, or price bases fails rather than
+   combining rows. Yahoo exports require `--include-provenance` and a separate
+   local output directory; the exporter rejects `StockData/Extracted` because
+   the V1 source manifest cannot record Yahoo's full identity.
+4. The C++ implementation reads CSV through `CsvBarStream`. With a sidecar, it
    resolves the declared filename, checks the declared source timeframe,
    requires every row's symbol to equal the requested canonical symbol, and
    verifies the file hash. This supports dotted symbols such as `BF.B` and
    `BRK.B` exported as `BF_B.csv` and `BRK_B.csv`. The Replay picker uses the
    symbol list intersected with these declarations; unsupported declarations
    remain unavailable for preview.
-4. The accepted release V1 also starts from the reviewed extracted CSV files,
-   but release CI converts them into the immutable, content-addressed Release
-   Snapshot described below. The packaged application reads that snapshot, not
-   the mutable developer DuckDB file.
-5. Updating DuckDB alone cannot change application or release inputs. A change
+5. Release CI builds the default `vendorExtendedHours` profile from reviewed
+   Databento extracts. Explicit `yahooRegularSession` research snapshots persist
+   a required readable warning in their hashed manifest, and recorded results
+   carry that warning through reopen and Results presentation. The current
+   fetcher retains best-effort known split timestamps/ratios and distinct empty,
+   failed, or unavailable query states. The builder retains these observations
+   in the hashed manifest and Result warning, never as complete coverage. An arbitrary split
+   hash is not proof of coverage. Yahoo
+   prices have unknown adjustment basis, and a later split may affect historic
+   prices even when no split occurs in the backtest window. Local research does
+   not grant redistribution rights.
+6. Updating DuckDB alone cannot change application or release inputs. A change
    becomes a candidate V1 input only after re-extraction, validation, review,
    and inclusion of the resulting CSV revision.
 
@@ -102,6 +125,7 @@ requested symbols that resolve to one CSV and rejects row-symbol mismatches.
 | Source | Role | Release runtime authority |
 |---|---|---|
 | Databento | Upstream developer acquisition source | No |
+| Yahoo Finance via `yfinance` | Developer-only regular-session hourly history source | No |
 | `DataFetcher/` | Developer-only ingestion, validation, and extraction pipeline | No |
 | `StockData/MarketData.duckdb` | Mutable developer store owned by Python | No |
 | `StockData/Extracted` | Tracked input to the release snapshot build | Build input only |
@@ -118,7 +142,10 @@ by filename, filenames are unique, and SHA-256 is lowercase hexadecimal over
 the exact CSV bytes on disk. The extractor resolves one `schemaName` per CSV;
 it rejects mixed-schema exports rather than assigning one timeframe to mixed
 rows. Existing unrequested CSVs are retained in the new manifest only when an
-earlier declaration exists and its hash still matches.
+earlier declaration exists and its hash still matches. Dot/underscore filename
+aliases and duplicate requested symbols are rejected before writes. The legacy Python export helper uses an inclusive
+`endTs`; Yahoo acquisition and snapshot reads use half-open ranges. The export
+CLI itself has no time-window options.
 
 The extractor stages the complete generation and atomically exchanges it with
 the published directory on supported macOS and Linux filesystems. It rejects
@@ -138,6 +165,55 @@ The sidecar validates
 build provenance; immutable segment bytes and the snapshot manifest continue
 to define runtime data identity.
 
+The V1 source manifest records only the timeframe and exact CSV SHA-256. It
+contains no provider, session, or adjustment-basis fields. The extractor's
+`--include-provenance` CSV columns carry those fields when requested, but that
+does not upgrade the V1 manifest. A seven-column CSV plus V1 manifest therefore
+cannot prove its provider identity; callers must not infer one from the
+manifest.
+
+### 2.2 Provider and bar identity
+
+Each stored bar is identified by `(provider, schemaName, session,
+adjustmentBasis)` in addition to `(symbol, ts)`. Databento rows use `all` session
+and `raw` prices. Yahoo history uses `ohlcv-1h`, `regular` US-market session,
+and `unknown` split-adjustment basis. The Yahoo adapter requests `prepost=False`
+and `auto_adjust=False`, does not use `Adj Close`, and keeps the provider's
+hourly bar labels when converting timezone-aware timestamps to UTC. This does
+not prove Yahoo returned unsplit prices. Historical Yahoo prices are generally
+already split-adjusted, but exceptions are possible; neither an individual
+series' price basis nor its volume basis is verified by this integration.
+
+The yfinance [price-repair documentation](https://ranaroussi.github.io/yfinance/advanced/price_repair.html)
+describes missing split adjustments in Yahoo history, and its
+[split-repair tests](https://github.com/ranaroussi/yfinance/blob/main/tests/test_price_repair.py)
+include a pre-split case. This repair path is separate from `auto_adjust`; the
+fetcher sets `repair=False`. Netflix's [10-for-1 split announcement](https://ir.netflix.net/investor-news-and-events/financial-releases/press-release-details/2025/Netflix-Announces-Ten-For-One-Stock-Split/)
+states that split-adjusted trading began on 2025-11-17. A live yfinance 1.8.0
+probe covering 2025-11-13 through 2025-11-19 returned NFLX hourly prices near
+$110 to $115 on both sides of the provider-reported split. The pre-split prices
+being on the post-split scale is an inference from that observation and the
+announced ratio, not a guarantee about other symbols or dates. The adapter
+therefore records Yahoo basis as `unknown`, not `raw` or `splitAdjusted`.
+
+An export must resolve to one full identity. `GetFromDb.py` rejects mixed
+identities, requires `--include-provenance` for Yahoo, and refuses to write Yahoo
+CSVs under the tracked `StockData/Extracted` snapshot input. The default
+`vendorExtendedHours` profile accepts provider `databento`, session `all`, and
+adjustment basis `raw` when all three identity fields appear. Legacy explicit
+Databento CSVs without complete provenance remain supported. The explicit
+`yahooRegularSession` profile requires `yahoo`, `regular`, and `unknown`.
+Its split-manifest hash does not certify coverage. Best-effort Yahoo event
+observations from `splitEventInfo` CSV metadata are retained separately; absent
+metadata explicitly records unavailable/not checked. Do not manually relabel Yahoo exports as raw. The supported
+local research path preserves source OHLCV unchanged and never automatically
+adjusts prices, volumes, or holdings for splits. Its warning explicitly states
+unknown/unverified split coverage, best-effort or unavailable events, unverified calendar
+completeness, and possible later-split effects outside the selected window.
+A smooth series does not prove no split, and a discontinuity is not proof of one.
+Yahoo data is for local research only;
+this integration does not grant permission to redistribute it.
+
 ## 3. Release snapshot build
 
 Release CI, not the application runtime, builds the snapshot:
@@ -152,7 +228,32 @@ Release CI, not the application runtime, builds the snapshot:
 6. Write a manifest containing schema version, source revision, timeframe/profile, ranges, counts, segment hashes, calendar hash, split-manifest hash, and snapshot ID.
 7. Re-read and verify every artifact before packaging.
 
-The snapshot profile is `vendorExtendedHours`: every actual hourly row is eligible, including pre-market and after-hours rows. The product must not label this regular-session-only data.
+These are the release-pipeline requirements. The current local snapshot builder
+records a split-manifest hash and best-effort informational split observations,
+but does not validate complete corporate-action coverage or implement step 4.
+
+`vendorExtendedHours` remains the default snapshot profile. It accepts rows with
+provider `databento` and session `all`, including pre-market and after-hours
+bars. The explicit `yahooRegularSession` research profile accepts unknown-basis
+bars with complete identity. Its manifest adds `researchWarning=` immediately
+after `splitManifestHash`; the reader requires the exact supported warning.
+Optional `splitObservation=` lines before the segments preserve per-symbol
+provider timestamps, ratios, query scope and state from the `splitEventInfo`
+CSV column. Each individual observation is limited to 1,024 bytes and the
+combined per-row field to 65,536 bytes; larger fields fail explicitly rather
+than dropping observations. The same limits are validated when reopening the
+manifest. Without that column each symbol receives an explicit
+`state=unavailable;coverage=unverified;reason=not-checked` observation. The
+fetcher keeps action columns and best-effort `get_splits()` observations in
+`yahooSplitObservations`; export retains all prior observations for each symbol,
+including events outside the fetched/selected window. These records do not
+certify coverage, adjustment basis, or future split safety and never trigger
+price, volume, or holding adjustments. The same full warning is printed by the
+builder and persisted by recorded backtests. CSV observations are read from the
+same bytes validated against the source hash; segment OHLCV bytes are unchanged.
+The builder also prints it to stderr, leaving the snapshot ID alone on stdout.
+A declared `raw` value is rejected: it is not proof of adjustment or coverage.
+Yahoo snapshots remain unsuitable for public redistribution.
 
 When no existing `BTE_DATA_STORE`/`BTE_DATA_SNAPSHOT_ID` pair is supplied, the
 root `Launch.sh` developer workflow invokes `bte_snapshot_builder` before
@@ -161,7 +262,9 @@ configuration. This is a separate build-time process, not runtime CSV fallback:
 the application remains read-only with respect to market data. That generated
 local snapshot is limited to the three symbols currently offered by the UI and
 uses the SHA-256 digest of empty content to state that calendar and split
-manifests are unavailable. If both variables identify a valid existing
+manifests are unavailable. Such a snapshot does not satisfy corporate-action
+requirements for a corporate-action-safe Yahoo backtest; explicit warned
+research remains possible without claiming that safety. If both variables identify a valid existing
 snapshot, the launcher uses it without rebuilding. The generated local
 snapshot is not redistribution-cleared release data and cannot satisfy the
 release gates below.
