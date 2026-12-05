@@ -3177,12 +3177,8 @@ ResultStore::begin(const RunDescriptor &descriptor) const {
   if (!validated.ok()) {
     return validated.error();
   }
-  auto exact = validateDataSelection(dataStore_, descriptor.dataSelection);
-  if (!exact.ok()) {
-    return exact.error();
-  }
-  auto reader = data::ReleaseSnapshotReader::open(
-      dataStore_, descriptor.dataSelection.snapshotId);
+  auto reader = data::ReleaseSnapshotReader::openExact(
+      dataStore_, descriptor.dataSelection);
   if (!reader.ok()) {
     return reader.error();
   }
