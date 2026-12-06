@@ -1,7 +1,27 @@
 # Release Process
 
-> **Status:** Target process. Release packaging, signing, managed-runtime
-> assembly, and manual publication are not implemented yet.
+> **Status:** Target process. The locked managed Python runtime builder,
+> artifact-lock verification, and macOS Apple Silicon `.app` integration are
+> implemented locally and exercised by the runtime and bundle test workflows.
+> Signed full installers, clean-machine release acceptance, and manual
+> publication are not implemented yet.
+
+## Implemented local runtime assembly
+
+The macOS Apple Silicon developer workflow can download or verify the exact
+locked runtime artifacts, assemble the managed profile, and include it in the
+application bundle. `Tools/BuildPythonRuntime.py` owns artifact verification,
+profile assembly, the integrity manifest, and the SPDX SBOM. `Launch.sh` and
+`Src/App/CMakeLists.txt` connect that profile to the `.app` bundle. The exact
+commands are in [`BUILD.md`](BUILD.md#bundled-python-strategy-runtime-macos-apple-silicon).
+
+The builder is covered by
+[`UnitTest_PythonRuntimeBuilder.py`](../Tests/Unit/Tools/UnitTest_PythonRuntimeBuilder.py).
+With the managed profile enabled, CTest verifies the assembled app bundle and
+runs the managed worker workflow; the macOS coverage job downloads and
+verifies the locked artifacts before enabling that profile. These checks
+verify the local runtime integration, not a signed installer or clean-machine
+release installation.
 
 ## Versioning
 
@@ -20,7 +40,10 @@
   dataset, the source and terms for a verified, redistribution-cleared split
   manifest, and the exact snapshot hashes.
 - The data snapshot has a validated, content-addressed manifest.
-- The bundled Python runtime and packages pass compatibility tests.
+- The local macOS Apple Silicon bundle workflow assembles the locked Python
+  runtime and runs bundle and worker verification. Signed-installer,
+  clean-machine install/upgrade/uninstall, and publication checks remain release
+  gates.
 - Install, launch, sample backtest, saved result, replay, and uninstall pass on each supported platform.
 
 ## Cut and publish
@@ -40,7 +63,6 @@ There is no emergency bypass. A bad release is withdrawn or followed by a tested
 - Windows CI and complete supported-platform release matrix.
 - Installer generation and clean-machine smoke automation.
 - Code signing, notarization, and signed manifest flow.
-- Managed Python-runtime assembly and package lock validation.
 - Managed-data licensing and release validation gates.
 - Manual artifact publication and withdrawal procedure.
 
