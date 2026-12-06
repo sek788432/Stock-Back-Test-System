@@ -379,7 +379,13 @@ case "$coverage_format" in
     llvm_coverage_binaries=()
     while IFS= read -r coverage_binary; do
       [[ -n "$coverage_binary" ]] || continue
-      llvm_coverage_binaries+=(--llvm-cov-binary "$coverage_binary")
+      if [[ "${#llvm_coverage_binaries[@]}" -eq 0 ]]; then
+        llvm_coverage_binaries+=(--llvm-cov-binary "$coverage_binary")
+      else
+        # gcovr forwards these verbatim to llvm-cov export; bare positional
+        # paths after the first binary are source filters, not extra objects.
+        llvm_coverage_binaries+=("--llvm-cov-binary=--object=$coverage_binary")
+      fi
     done < "$coverage_binaries_file"
     if [[ "${#llvm_coverage_binaries[@]}" -eq 0 ]]; then
       echo "No instrumented test binaries were collected for LLVM coverage." >&2

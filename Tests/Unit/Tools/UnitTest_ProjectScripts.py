@@ -901,6 +901,10 @@ fi
         )
         self.assertIn("/tmp/coverage-binary", export)
         self.assertIn("--object /tmp/coverage-binary-2", export)
+        gcovr = next(command for command in self.logged_commands() if "-m gcovr" in command)
+        self.assertIn("--llvm-cov-binary /tmp/coverage-binary", gcovr)
+        self.assertIn("--llvm-cov-binary=--object=/tmp/coverage-binary-2", gcovr)
+        self.assertNotIn("--llvm-cov-binary /tmp/coverage-binary-2", gcovr)
 
     def test_run_quality_gcovr_reads_the_merged_llvm_profile_once(self) -> None:
         script = self.copy_script("RunQuality.sh")
