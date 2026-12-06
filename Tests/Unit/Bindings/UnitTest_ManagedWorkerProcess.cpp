@@ -1328,8 +1328,10 @@ TEST(ManagedWorkerProcessTest,
 TEST(ManagedWorkerProcessTest,
      continuesProtocolAfterDiagnosticPipeReadFailure) {
 #if defined(__unix__) || defined(__APPLE__)
+  // Keep stdout larger than the pipe buffer so the injected failure
+  // occurs mid-write.
   auto started = ManagedWorkerProcess::start(WorkerProcessLaunch{
-      .executable = fixturePath(), .arguments = {"echo", "0"}});
+      .executable = fixturePath(), .arguments = {"echo", "131072"}});
   ASSERT_TRUE(started.ok()) << started.error().message;
   auto worker = std::move(started).value();
   ASSERT_TRUE(worker
