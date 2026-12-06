@@ -349,6 +349,32 @@ if(BTE_BUILD_QT_APP)
       WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
   add_executable(
+    bte_python_source_editor_tests
+    Unit/Frontend/UnitTest_PythonSourceEditor.cpp
+    ${PROJECT_SOURCE_DIR}/Src/Frontend/Strategies/PythonSourceEditor.cpp)
+
+  set_target_properties(bte_python_source_editor_tests PROPERTIES AUTOMOC ON)
+
+  target_link_libraries(
+    bte_python_source_editor_tests
+    PRIVATE
+      Qt6::Test
+      Qt6::Widgets)
+
+  target_include_directories(
+    bte_python_source_editor_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/Src/Frontend/Strategies")
+
+  add_test(
+    NAME bte_python_source_editor_tests
+    COMMAND bte_python_source_editor_tests -platform offscreen)
+  set_tests_properties(
+    bte_python_source_editor_tests
+    PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+
+  add_executable(
     bte_app_shell_tests
     Unit/Frontend/UnitTest_MainWindow.cpp
     ${CMAKE_SOURCE_DIR}/Src/App/MainWindow.cpp)

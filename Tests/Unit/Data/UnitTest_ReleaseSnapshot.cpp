@@ -2726,8 +2726,8 @@ TEST(ReleaseSnapshotTest,
 }
 
 TEST(ReleaseSnapshotTest, rejectsMalformedDecimalsWithoutPublishingSnapshot) {
-  const std::vector<std::string> values{"100.-1", "100.+1", "100.1-1",
-                                        "100.",   ".5",     "100..1"};
+  const std::vector<std::string> values{
+      "100.-1", "100.+1", "100.1-1", "100.", ".5", "100..1", "100.0000000001"};
   for (std::size_t index = 0; index < values.size(); ++index) {
     ScopedSnapshotFixture fixture{"fraction-sign-" + std::to_string(index)};
     fixture.writeSymbol("SYN", "SYN,2024-01-01 00:00:00+00:00," +
@@ -2736,6 +2736,73 @@ TEST(ReleaseSnapshotTest, rejectsMalformedDecimalsWithoutPublishingSnapshot) {
     ASSERT_FALSE(built.ok()) << values[index];
     EXPECT_EQ(built.error().code, bte::core::ErrorCode::invalidArgument);
     EXPECT_FALSE(std::filesystem::exists(fixture.store() / "Snapshots"));
+  }
+
+  const std::vector<std::string> volumeValues{"1.-1", "1.0000001", "1.", ".1"};
+  for (std::size_t index = 0; index < volumeValues.size(); ++index) {
+    ScopedSnapshotFixture fixture{"volume-fraction-" + std::to_string(index)};
+    fixture.writeSymbol("SYN", "SYN,2024-01-01 00:00:00+00:00,1,2,1,1," +
+                                   volumeValues[index] + ",ohlcv-1h\n");
+    const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+    ASSERT_FALSE(built.ok()) << volumeValues[index];
+    EXPECT_EQ(built.error().code, bte::core::ErrorCode::invalidArgument)
+        << volumeValues[index];
+    EXPECT_FALSE(std::filesystem::exists(fixture.store() / "Snapshots"))
+        << volumeValues[index];
+  }
+}
+
+TEST(ReleaseSnapshotTest,
+     acceptsFixedPointMaximumAndRejectsOneUnitOverflowWithoutPublishing) {
+  constexpr auto maximumPrice = "9223372036.854775807";
+  constexpr auto maximumVolume = "9223372036854.775807";
+  ScopedSnapshotFixture maximum{"fixed-point-maximum"};
+  maximum.writeSymbol(
+      "SYN", "SYN,2024-01-01 00:00:00+00:00," + std::string{maximumPrice} +
+                 "," + maximumPrice + "," + maximumPrice + "," + maximumPrice +
+                 "," + maximumVolume + ",ohlcv-1h\n");
+  const auto built = bte::data::buildReleaseSnapshot(maximum.buildRequest());
+  ASSERT_TRUE(built.ok()) << built.error().message;
+
+  auto reader = bte::data::ReleaseSnapshotReader::open(
+      maximum.store(), built.value().snapshotId);
+  ASSERT_TRUE(reader.ok()) << reader.error().message;
+  const auto selected = reader.value()->select({
+      .symbols = {"SYN"},
+      .range = {.start = timestamp("2024-01-01 00:00:00+00:00"),
+                .end = timestamp("2024-01-02 00:00:00+00:00")},
+      .timeframe = "ohlcv-1h",
+  });
+  ASSERT_TRUE(selected.ok()) << selected.error().message;
+  ASSERT_EQ(selected.value().bars.size(), 1U);
+  EXPECT_EQ(selected.value().bars.front().openNanodollars,
+            9'223'372'036'854'775'807LL);
+  EXPECT_EQ(selected.value().bars.front().highNanodollars,
+            9'223'372'036'854'775'807LL);
+  EXPECT_EQ(selected.value().bars.front().lowNanodollars,
+            9'223'372'036'854'775'807LL);
+  EXPECT_EQ(selected.value().bars.front().closeNanodollars,
+            9'223'372'036'854'775'807LL);
+  EXPECT_EQ(selected.value().bars.front().volumeMicroshares,
+            9'223'372'036'854'775'807LL);
+
+  const std::vector<std::pair<std::string, std::string>> overflowRows{
+      {"price", "SYN,2024-01-01 00:00:00+00:00,9223372036.854775808,"
+                "9223372036.854775808,9223372036.854775808,"
+                "9223372036.854775808,1,ohlcv-1h\n"},
+      {"volume", "SYN,2024-01-01 00:00:00+00:00,1,2,1,1,"
+                 "9223372036854.775808,ohlcv-1h\n"},
+  };
+  for (const auto &[field, row] : overflowRows) {
+    ScopedSnapshotFixture fixture{"fixed-point-overflow-" + field};
+    fixture.writeSymbol("SYN", row);
+    const auto rejected =
+        bte::data::buildReleaseSnapshot(fixture.buildRequest());
+    ASSERT_FALSE(rejected.ok()) << field;
+    EXPECT_EQ(rejected.error().code, bte::core::ErrorCode::invalidArgument)
+        << field;
+    EXPECT_FALSE(std::filesystem::exists(fixture.store() / "Snapshots"))
+        << field;
   }
 }
 
