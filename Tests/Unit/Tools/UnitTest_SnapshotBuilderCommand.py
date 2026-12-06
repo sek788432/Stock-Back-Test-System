@@ -283,6 +283,19 @@ class SnapshotBuilderCommandTest(unittest.TestCase):
             self.assertEqual(rejected.returncode, 1)
             self.assertFalse((store / "Snapshots").exists())
 
+    def test_profile_option_without_value_or_required_arguments_reports_usage(self) -> None:
+        for args in (["--profile"], ["--profile", "yahooRegularSession"]):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [str(self.executable), *args],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Usage:", result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_unknown_snapshot_profile_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory(prefix="bte-snapshot-command-") as temporary:
             root = Path(temporary)
