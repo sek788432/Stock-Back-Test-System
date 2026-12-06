@@ -229,13 +229,17 @@ jobs:
 
       - name: Install coverage tools
         run: |
-          python3 -m pip install \
+          python3 -m venv "$RUNNER_TEMP/quality-venv"
+          "$RUNNER_TEMP/quality-venv/bin/python" -m pip install \
             --disable-pip-version-check \
             --only-binary=:all: \
             --require-hashes \
             --requirement Tools/CoverageRequirements.txt
-          python3 -m gcovr --version
-          diff-cover --version
+          "$RUNNER_TEMP/quality-venv/bin/python" -m pip install \
+            --disable-pip-version-check \
+            --requirement DataFetcher/requirements.txt
+          "$RUNNER_TEMP/quality-venv/bin/python" -m gcovr --version
+          "$RUNNER_TEMP/quality-venv/bin/diff-cover" --version
 
       - name: Run Clang source-based coverage and changed-code gates
         env:
@@ -243,8 +247,9 @@ jobs:
           CC: clang
           CXX: clang++
           VCPKG_ROOT: ${{ runner.temp }}/vcpkg
-          BTE_QUALITY_PYTHON: python3
-          BTE_QUALITY_DIFF_COVER: diff-cover
+          BTE_QUALITY_PYTHON: ${{ runner.temp }}/quality-venv/bin/python
+          BTE_QUALITY_DIFF_COVER: ${{ runner.temp }}/quality-venv/bin/diff-cover
+          BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
         run: ./RunQuality.sh --coverage-only --base "$BASE_SHA" --head "$GITHUB_SHA"
 
       - name: Upload coverage reports
@@ -277,6 +282,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned DataFetcher test dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/datafetcher-test-venv"
+          "$RUNNER_TEMP/datafetcher-test-venv/bin/python" -m pip install \
+            --disable-pip-version-check \
+            --requirement DataFetcher/requirements.txt
+
       - name: Bootstrap pinned vcpkg registry
         run: |
           git clone --branch 2026.07.29 --depth 1 https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
@@ -300,6 +317,7 @@ jobs:
         run: >-
           cmake --preset "${{ matrix.preset }}"
           -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          -DPython3_EXECUTABLE="$RUNNER_TEMP/datafetcher-test-venv/bin/python"
           -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 
       - name: Build sanitizer tests
@@ -310,6 +328,7 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
           TSAN_OPTIONS: halt_on_error=1
+          BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
         run: ctest --preset "${{ matrix.preset }}" --no-tests=error --output-on-failure
 
   merge-gate:

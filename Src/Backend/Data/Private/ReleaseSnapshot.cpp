@@ -185,15 +185,15 @@ constexpr std::array snapshotProfiles{
 
 const SnapshotProfileDefinition *
 profileDefinition(const SnapshotProfile profile) noexcept {
-  const auto found = std::ranges::find(snapshotProfiles, profile,
-                                       &SnapshotProfileDefinition::profile);
+  const auto *const found = std::ranges::find(
+      snapshotProfiles, profile, &SnapshotProfileDefinition::profile);
   return found == snapshotProfiles.end() ? nullptr : &*found;
 }
 
 const SnapshotProfileDefinition *
 profileDefinition(const std::string_view name) noexcept {
-  const auto found = std::ranges::find(snapshotProfiles, name,
-                                       &SnapshotProfileDefinition::name);
+  const auto *const found = std::ranges::find(snapshotProfiles, name,
+                                              &SnapshotProfileDefinition::name);
   return found == snapshotProfiles.end() ? nullptr : &*found;
 }
 
@@ -592,7 +592,7 @@ struct SourceBars final {
   std::vector<std::string> observations;
 };
 
-constexpr std::size_t maxCombinedObservationBytes = 64 * 1024;
+constexpr std::size_t maxCombinedObservationBytes = std::size_t{64} * 1024;
 
 bool validSplitObservation(const std::string &value) {
   // Limit the combined field independently from each regex match. The exporter
@@ -622,8 +622,7 @@ bool validSplitObservation(const std::string &value) {
 }
 
 core::Result<std::vector<std::string>>
-readSplitObservations(const std::string &sourceBytes,
-                      const std::string &symbol);
+readSplitObservations(std::istringstream &input, const std::string &symbol);
 
 core::Result<SourceBars>
 readSourceBars(const std::filesystem::path &path, const std::string &symbol,
@@ -662,7 +661,8 @@ readSourceBars(const std::filesystem::path &path, const std::string &symbol,
   }
   std::vector<std::string> observations;
   if (profile.profile == SnapshotProfile::yahooRegularSession) {
-    auto observed = readSplitObservations(sourceBytes.value(), symbol);
+    std::istringstream observationInput{sourceBytes.value()};
+    auto observed = readSplitObservations(observationInput, symbol);
     if (!observed.ok()) {
       return observed.error();
     }
@@ -869,9 +869,7 @@ decodeSegment(const std::span<const std::byte> bytes,
 }
 
 core::Result<std::vector<std::string>>
-readSplitObservations(const std::string &sourceBytes,
-                      const std::string &symbol) {
-  std::istringstream input{sourceBytes};
+readSplitObservations(std::istringstream &input, const std::string &symbol) {
   std::string line;
   std::getline(input, line);
   const auto header = split(line, ',');
@@ -944,6 +942,37 @@ struct ParsedManifest final {
   std::vector<SegmentMetadata> segments;
 };
 
+std::string researchWarningFor(const ParsedManifest &metadata) {
+  if (metadata.profile != SnapshotProfile::yahooRegularSession) {
+    return {};
+  }
+  std::string warning{yahooResearchWarning};
+  for (const auto &observation : metadata.observations) {
+    warning += "; provider observation (unverified): " + observation;
+  }
+  return warning;
+}
+
+core::Result<std::string> parseManifestObservation(const std::string &line) {
+  const auto observation = line.substr(std::string{"splitObservation="}.size());
+  const auto separator = observation.find(';');
+  if (separator != std::string::npos &&
+      observation.size() - separator - 1 > maxCombinedObservationBytes) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Split event observations exceed 65536 bytes");
+  }
+  if (separator == std::string::npos || separator == 0 ||
+      observation.substr(0, separator)
+              .find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmno"
+                                 "pqrstuvwxyz0123456789._-") !=
+          std::string::npos ||
+      !validSplitObservation(observation.substr(separator + 1))) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Invalid split observation");
+  }
+  return observation;
+}
+
 core::Result<ParsedManifest> parseManifest(const std::string &manifest) {
   std::istringstream input{manifest};
   std::string line;
@@ -988,24 +1017,11 @@ core::Result<ParsedManifest> parseManifest(const std::string &manifest) {
   while (std::getline(input, line)) {
     if (parsed.profile == SnapshotProfile::yahooRegularSession &&
         line.starts_with("splitObservation=") && parsed.segments.empty()) {
-      const auto observation =
-          line.substr(std::string{"splitObservation="}.size());
-      const auto separator = observation.find(';');
-      if (separator != std::string::npos &&
-          observation.size() - separator - 1 > maxCombinedObservationBytes) {
-        return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                               "Split event observations exceed 65536 bytes");
+      auto observation = parseManifestObservation(line);
+      if (!observation.ok()) {
+        return observation.error();
       }
-      if (separator == std::string::npos || separator == 0 ||
-          observation.substr(0, separator)
-                  .find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmno"
-                                     "pqrstuvwxyz0123456789._-") !=
-              std::string::npos ||
-          !validSplitObservation(observation.substr(separator + 1))) {
-        return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                               "Invalid split observation");
-      }
-      parsed.observations.push_back(observation);
+      parsed.observations.push_back(std::move(observation).value());
       continue;
     }
     if (!line.starts_with("segment=")) {
@@ -1060,9 +1076,12 @@ resolveSourceCsvFiles(const std::filesystem::path &sourceDirectory,
       return sourcePath.error();
     }
     auto filename = sourcePath.value().filename().string();
-    std::ranges::transform(filename, filename.begin(), [](const char c) {
-      return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-    });
+    std::ranges::transform(
+        filename, filename.begin(), [](const char character) {
+          return character >= 'A' && character <= 'Z'
+                     ? static_cast<char>(character - 'A' + 'a')
+                     : character;
+        });
     if (!sourceFilenames.emplace(filename).second) {
       return core::makeError(
           core::ErrorCode::invalidArgument,
@@ -1839,13 +1858,7 @@ ReleaseSnapshotReader::openImpl(const std::filesystem::path &storeDirectory,
   impl->profile = metadata.value().profile;
   impl->calendarHash = metadata.value().calendarHash;
   impl->splitManifestHash = metadata.value().splitManifestHash;
-  if (impl->profile == SnapshotProfile::yahooRegularSession) {
-    impl->researchWarning = yahooResearchWarning;
-    for (const auto &observation : metadata.value().observations) {
-      impl->researchWarning +=
-          "; provider observation (unverified): " + observation;
-    }
-  }
+  impl->researchWarning = researchWarningFor(metadata.value());
 
   std::optional<std::pair<std::string, core::Timestamp>> previous;
   for (const auto &segment : metadata.value().segments) {
