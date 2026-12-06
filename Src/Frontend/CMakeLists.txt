@@ -16,6 +16,8 @@ add_library(
     Replay/ReplayTabSections.cpp
     Replay/ReplayTabStyle.cpp
     Results/ResultsTab.cpp
+    Strategies/PythonSourceEditor.h
+    Strategies/PythonSourceEditor.cpp
     Strategies/StrategyTab.cpp
     Results/ResultRecoveryNoticeLabel.h)
 
