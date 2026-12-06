@@ -117,7 +117,7 @@ void writeAll(const int descriptor, const std::string_view bytes) {
 }
 
 [[nodiscard]] int runFixture(const int argc, char **argv) {
-  // CPython ignores SIGPIPE, so a closed diagnostics pipe cannot end the worker.
+  // Match CPython, which ignores SIGPIPE.
   if (!ignoreSigpipe()) {
     return 23;
   }
