@@ -24,6 +24,13 @@
 namespace {
 
 #if defined(__unix__) || defined(__APPLE__)
+[[nodiscard]] bool ignoreSigpipe() {
+  struct sigaction action {};
+  action.sa_handler = SIG_IGN;
+  return sigemptyset(&action.sa_mask) == 0 &&
+         ::sigaction(SIGPIPE, &action, nullptr) == 0;
+}
+
 [[nodiscard]] bte::core::Result<std::size_t>
 readSome(const std::span<std::byte> bytes) {
   const auto count = ::read(STDIN_FILENO, bytes.data(), bytes.size());
@@ -110,6 +117,11 @@ void writeAll(const int descriptor, const std::string_view bytes) {
 }
 
 [[nodiscard]] int runFixture(const int argc, char **argv) {
+  // Match CPython, which ignores SIGPIPE.
+  if (!ignoreSigpipe()) {
+    return 23;
+  }
+
   const std::string_view mode = argc > 1 ? argv[1] : "";
   if (mode == "hang") {
     while (true) {

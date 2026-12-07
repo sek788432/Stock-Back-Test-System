@@ -206,9 +206,9 @@ void ResultsTabTest::detailsScrollVerticallyAndRemainsKeyboardAccessible() {
             index));
   }
   details->setText(lines.join('\n'));
-  QApplication::processEvents();
   auto *verticalScrollBar = scrollArea->verticalScrollBar();
-  QVERIFY(verticalScrollBar->maximum() > 0);
+  QVERIFY(bte::test::waitUntil(
+      [verticalScrollBar] { return verticalScrollBar->maximum() > 0; }));
 
   scrollArea->setFocus();
   QCOMPARE(QApplication::focusWidget(), scrollArea);
