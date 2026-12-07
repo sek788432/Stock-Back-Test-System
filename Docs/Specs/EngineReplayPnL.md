@@ -101,7 +101,26 @@ At each UTC timestamp the engine creates one synchronized `MarketSlice` containi
 
 A strategy can never fill an order against the slice it used to decide that order. Missing bars remain absent; strategies and indicators never receive forward-filled bars. Portfolio marks may retain a stale last actual price, explicitly flagged with its timestamp.
 
-V1 executes every hourly row in the immutable release snapshot, including pre-market and after-hours rows, under the named profile `vendorExtendedHours`. A versioned US-equities calendar in `America/New_York` defines exchange dates, regular/extended boundaries, holidays, early closes, and DAY expiry; event timestamps remain UTC.
+Backtest executes every hourly row in the selected immutable snapshot. It does
+not add missing bars. The default `vendorExtendedHours` profile accepts
+Databento all-session raw rows, including pre-market and after-hours bars. The
+explicit `yahooRegularSession` profile supports local research only with
+`unknown` basis, never raw or certified split-adjusted labels. The snapshot
+builder does not verify price basis or complete split coverage. It retains
+best-effort event observations (timestamps/ratios and query state) as warnings,
+not adjustment instructions. It preserves
+provider OHLCV unchanged, and the recorded Engine persists a readable warning
+alongside the dividend warning: research only, best-effort or unavailable split events,
+coverage unknown/unverified, historical Yahoo prices generally already
+split-adjusted with possible exceptions, individual price and volume basis
+unverified, no automatic split adjustment, possible later-split
+effects, and unverified calendar completeness. Explicit cancellation before
+the first bar also finalizes these warnings in the terminal Result. Results renders persisted
+warning records on reopen; replay does not rerun or repair the data.
+Both profile names remain in snapshot and result data-selection identity.
+A versioned US-equities calendar in `America/New_York` defines exchange dates,
+regular and extended boundaries, holidays, early closes, and DAY expiry. Event
+timestamps remain UTC.
 
 ## 3. Market data and corporate actions
 
@@ -109,6 +128,10 @@ V1 executes every hourly row in the immutable release snapshot, including pre-ma
 - Release CI creates a manifest, hashes, `snapshotId`, content-addressed data segments, and calendar version. Runtime access is read-only.
 - Results reference retained segments instead of duplicating OHLCV.
 - Verified split events are applied before the first executable slice on the effective exchange date; if that symbol has no bar, before its next actual bar.
+- This replay requirement depends on verified split-event records in the
+  snapshot. The current local snapshot builder records only a split-manifest
+  hash and does not load those records, so its local snapshots do not satisfy
+  this requirement.
 - Split metadata is never inferred from a price gap. Positions, average cost, active orders, reservations, margin, and relevant indicator history adjust together. Python receives `on_corporate_action` before `on_market`.
 - Quantity remainders round toward zero to microshares and create a signed `SplitRoundingAdjustment` cash entry at the theoretical post-split reference price. Adjusted order prices never become more aggressive; zero-quantity orders cancel.
 - Dividends are not modelled. Every result records `dividendAccounting: excluded` and warns that long returns may be understated and short returns overstated. Results are price-return, not total-return.

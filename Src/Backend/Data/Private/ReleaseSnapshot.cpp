@@ -30,6 +30,7 @@
 #include <mutex>
 #include <optional>
 #include <ranges> // IWYU pragma: keep
+#include <regex>
 #include <span>
 #include <sstream>
 #include <string>
@@ -153,7 +154,48 @@ bool cancellationRequested(
 constexpr std::string_view segmentMagic = "BTEDATA1";
 constexpr std::string_view manifestMagic = "BTE-SNAPSHOT-MANIFEST-V1";
 constexpr std::string_view hourlyTimeframe = "ohlcv-1h";
-constexpr std::string_view snapshotProfile = "vendorExtendedHours";
+
+struct SnapshotProfileDefinition final {
+  SnapshotProfile profile;
+  std::string_view name;
+  std::string_view provider;
+  std::string_view session;
+  std::string_view adjustmentBasis;
+  bool requiresCompleteIdentity;
+};
+
+constexpr std::array snapshotProfiles{
+    SnapshotProfileDefinition{
+        .profile = SnapshotProfile::vendorExtendedHours,
+        .name = "vendorExtendedHours",
+        .provider = "databento",
+        .session = "all",
+        .adjustmentBasis = "raw",
+        .requiresCompleteIdentity = false,
+    },
+    SnapshotProfileDefinition{
+        .profile = SnapshotProfile::yahooRegularSession,
+        .name = "yahooRegularSession",
+        .provider = "yahoo",
+        .session = "regular",
+        .adjustmentBasis = "unknown",
+        .requiresCompleteIdentity = true,
+    },
+};
+
+const SnapshotProfileDefinition *
+profileDefinition(const SnapshotProfile profile) noexcept {
+  const auto *const found = std::ranges::find(
+      snapshotProfiles, profile, &SnapshotProfileDefinition::profile);
+  return found == snapshotProfiles.end() ? nullptr : &*found;
+}
+
+const SnapshotProfileDefinition *
+profileDefinition(const std::string_view name) noexcept {
+  const auto *const found = std::ranges::find(snapshotProfiles, name,
+                                              &SnapshotProfileDefinition::name);
+  return found == snapshotProfiles.end() ? nullptr : &*found;
+}
 
 struct SegmentMetadata {
   std::size_t ordinal = 0;
@@ -267,6 +309,9 @@ core::Result<std::int64_t> parseScaled(std::string_view text,
 struct SourceLayout final {
   std::size_t columnCount = 0;
   std::size_t schemaColumnIndex = 0;
+  std::optional<std::size_t> sourceColumnIndex;
+  std::optional<std::size_t> sessionColumnIndex;
+  std::optional<std::size_t> adjustmentBasisColumnIndex;
   bool hasSchemaColumn = false;
 };
 
@@ -287,20 +332,57 @@ parseSourceLayout(const std::span<const std::string> header) {
   if (extractedHeader && header.size() == extractedColumns.size()) {
     return SourceLayout{.columnCount = header.size(),
                         .schemaColumnIndex = 0,
+                        .sourceColumnIndex = std::nullopt,
+                        .sessionColumnIndex = std::nullopt,
+                        .adjustmentBasisColumnIndex = std::nullopt,
                         .hasSchemaColumn = false};
   }
   if (extractedHeader && header.size() > extractedColumns.size()) {
     const auto trailingColumns = header.subspan(extractedColumns.size());
     const auto schemaColumn = std::ranges::find(trailingColumns, "schemaName");
-    if (schemaColumn != trailingColumns.end() &&
-        std::ranges::count(trailingColumns, "schemaName") == 1) {
-      return SourceLayout{
-          .columnCount = header.size(),
-          .schemaColumnIndex = static_cast<std::size_t>(
-              std::distance(header.begin(), schemaColumn)),
-          .hasSchemaColumn = true,
-      };
+    const auto sourceColumn = std::ranges::find(trailingColumns, "source");
+    const auto sessionColumn = std::ranges::find(trailingColumns, "session");
+    const auto adjustmentBasisColumn =
+        std::ranges::find(trailingColumns, "adjustmentBasis");
+    if (schemaColumn == trailingColumns.end() ||
+        std::ranges::count(trailingColumns, "schemaName") != 1 ||
+        std::ranges::count(trailingColumns, "source") > 1 ||
+        std::ranges::count(trailingColumns, "session") > 1 ||
+        std::ranges::count(trailingColumns, "adjustmentBasis") > 1) {
+      return core::makeError(
+          core::ErrorCode::schemaMismatch,
+          "Snapshot source has unsupported identity columns");
     }
+    const auto hasSession = sessionColumn != trailingColumns.end();
+    const auto hasAdjustmentBasis =
+        adjustmentBasisColumn != trailingColumns.end();
+    if (hasSession != hasAdjustmentBasis ||
+        ((hasSession || hasAdjustmentBasis) &&
+         sourceColumn == trailingColumns.end())) {
+      return core::makeError(
+          core::ErrorCode::schemaMismatch,
+          "Snapshot source has incomplete data identity metadata");
+    }
+    return SourceLayout{
+        .columnCount = header.size(),
+        .schemaColumnIndex = static_cast<std::size_t>(
+            std::distance(header.begin(), schemaColumn)),
+        .sourceColumnIndex =
+            sourceColumn == trailingColumns.end()
+                ? std::nullopt
+                : std::optional<std::size_t>{static_cast<std::size_t>(
+                      std::distance(header.begin(), sourceColumn))},
+        .sessionColumnIndex =
+            hasSession ? std::optional<std::size_t>{static_cast<std::size_t>(
+                             std::distance(header.begin(), sessionColumn))}
+                       : std::nullopt,
+        .adjustmentBasisColumnIndex =
+            hasAdjustmentBasis
+                ? std::optional<std::size_t>{static_cast<std::size_t>(
+                      std::distance(header.begin(), adjustmentBasisColumn))}
+                : std::nullopt,
+        .hasSchemaColumn = true,
+    };
   }
   return core::makeError(core::ErrorCode::schemaMismatch,
                          "Snapshot source has unsupported columns");
@@ -397,7 +479,8 @@ bool validOhlcv(const SnapshotBar &bar) {
 core::Result<SnapshotBar>
 parseSourceRow(const std::span<const std::string> fields,
                const std::string &symbol, const SourceLayout &layout,
-               const std::string &timeframe) {
+               const std::string &timeframe,
+               const SnapshotProfileDefinition &profile) {
   if (fields.size() != layout.columnCount || fields[0] != symbol) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Snapshot row identity does not match request");
@@ -405,6 +488,43 @@ parseSourceRow(const std::span<const std::string> fields,
   if (layout.hasSchemaColumn && fields[layout.schemaColumnIndex] != timeframe) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Snapshot row identity does not match request");
+  }
+  if (profile.requiresCompleteIdentity &&
+      (!layout.sourceColumnIndex.has_value() ||
+       !layout.sessionColumnIndex.has_value() ||
+       !layout.adjustmentBasisColumnIndex.has_value())) {
+    return core::makeError(
+        core::ErrorCode::schemaMismatch,
+        "Yahoo regular-session snapshot profile requires complete source "
+        "identity metadata");
+  }
+  if (layout.sourceColumnIndex.has_value()) {
+    const auto &provider = fields[layout.sourceColumnIndex.value()];
+    if (profile.profile == SnapshotProfile::vendorExtendedHours &&
+        provider == "yahoo") {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Yahoo regular-session bars cannot feed the "
+                             "vendorExtendedHours snapshot profile");
+    }
+    if (provider != profile.provider) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Snapshot source provider is not supported by " +
+                                 std::string{profile.name} + ": " + provider);
+    }
+    if (layout.sessionColumnIndex.has_value() &&
+        fields[layout.sessionColumnIndex.value()] != profile.session) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Snapshot source session is not supported by " +
+                                 std::string{profile.name});
+    }
+    if (layout.adjustmentBasisColumnIndex.has_value() &&
+        fields[layout.adjustmentBasisColumnIndex.value()] !=
+            profile.adjustmentBasis) {
+      return core::makeError(
+          core::ErrorCode::schemaMismatch,
+          "Snapshot source adjustment basis is not supported by " +
+              std::string{profile.name});
+    }
   }
 
   auto parsedTimestamp = core::time::parseIso8601(fields[1]);
@@ -440,6 +560,7 @@ parseSourceRow(const std::span<const std::string> fields,
 core::Result<std::vector<SnapshotBar>>
 parseSourceRows(std::istream &input, const std::string &symbol,
                 const SourceLayout &layout, const std::string &timeframe,
+                const SnapshotProfileDefinition &profile,
                 const core::CancellationToken &cancellation) {
   std::vector<SnapshotBar> bars;
   std::string line;
@@ -453,7 +574,7 @@ parseSourceRows(std::istream &input, const std::string &symbol,
       continue;
     }
     const auto fields = split(line, ',');
-    auto bar = parseSourceRow(fields, symbol, layout, timeframe);
+    auto bar = parseSourceRow(fields, symbol, layout, timeframe, profile);
     if (!bar.ok()) {
       return bar.error();
     }
@@ -466,9 +587,47 @@ parseSourceRows(std::istream &input, const std::string &symbol,
   return bars;
 }
 
-core::Result<std::vector<SnapshotBar>>
+struct SourceBars final {
+  std::vector<SnapshotBar> bars;
+  std::vector<std::string> observations;
+};
+
+constexpr std::size_t maxCombinedObservationBytes = std::size_t{64} * 1024;
+
+bool validSplitObservation(const std::string &value) {
+  // Limit the combined field independently from each regex match. The exporter
+  // retains multiple observations, so bounding the whole field to one item
+  // loses ordinary histories; individual bounds still prevent regex stack
+  // exhaustion.
+  constexpr std::size_t maxObservationBytes = 1024;
+  if (value.size() > maxCombinedObservationBytes) {
+    return false;
+  }
+  // Only known producer fields are allowed; no free-form claims reach warnings.
+  static const std::regex item{
+      R"(state=(known-unverified|empty-unverified|unavailable|failed)(;source=yahoo;query=get_splits;queryPeriod=max;queryState=(known-unverified|empty-unverified|unavailable|failed);historyState=(known-unverified|empty-unverified|unavailable|failed);barWindow=\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|\+00:00) to [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|\+00:00)\);eventScope=provider-returned-history-including-outside-bar-window)?(;event=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|\+00:00);ratio=[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?)*;coverage=unverified(;reason=not-checked)?(;event=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|\+00:00);ratio=[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?)*)"};
+  std::size_t start = 0;
+  while (true) {
+    const auto end = value.find(" / ", start);
+    if ((end == std::string::npos ? value.size() - start : end - start) >
+            maxObservationBytes ||
+        !std::regex_match(value.substr(start, end - start), item)) {
+      return false;
+    }
+    if (end == std::string::npos) {
+      return true;
+    }
+    start = end + 3;
+  }
+}
+
+core::Result<std::vector<std::string>>
+readSplitObservations(std::istringstream &input, const std::string &symbol);
+
+core::Result<SourceBars>
 readSourceBars(const std::filesystem::path &path, const std::string &symbol,
                const SourceManifest &sourceManifest,
+               const SnapshotProfileDefinition &profile,
                const core::CancellationToken &cancellation) {
   auto sourceBytes = readSourceBytes(path, cancellation);
   if (!sourceBytes.ok()) {
@@ -495,8 +654,22 @@ readSourceBars(const std::filesystem::path &path, const std::string &symbol,
   if (!timeframe.ok()) {
     return timeframe.error();
   }
-  return parseSourceRows(input, symbol, layout.value(), timeframe.value(),
-                         cancellation);
+  auto bars = parseSourceRows(input, symbol, layout.value(), timeframe.value(),
+                              profile, cancellation);
+  if (!bars.ok()) {
+    return bars.error();
+  }
+  std::vector<std::string> observations;
+  if (profile.profile == SnapshotProfile::yahooRegularSession) {
+    std::istringstream observationInput{sourceBytes.value()};
+    auto observed = readSplitObservations(observationInput, symbol);
+    if (!observed.ok()) {
+      return observed.error();
+    }
+    observations = std::move(observed).value();
+  }
+  return SourceBars{.bars = std::move(bars).value(),
+                    .observations = std::move(observations)};
 }
 
 void appendU64(std::vector<std::byte> &bytes, const std::uint64_t value) {
@@ -695,14 +868,63 @@ decodeSegment(const std::span<const std::byte> bytes,
   return bars;
 }
 
+core::Result<std::vector<std::string>>
+readSplitObservations(std::istringstream &input, const std::string &symbol) {
+  std::string line;
+  std::getline(input, line);
+  const auto header = split(line, ',');
+  const auto column = std::ranges::find(header, "splitEventInfo");
+  if (std::ranges::count(header, "splitEventInfo") > 1) {
+    return core::makeError(core::ErrorCode::schemaMismatch,
+                           "Duplicate split event observation column");
+  }
+  if (column == header.end()) {
+    return std::vector<std::string>{
+        symbol + ";state=unavailable;coverage=unverified;reason=not-checked"};
+  }
+  const auto index =
+      static_cast<std::size_t>(std::distance(header.begin(), column));
+  std::vector<std::string> observations;
+  while (std::getline(input, line)) {
+    if (trim(line).empty()) {
+      continue;
+    }
+    const auto fields = split(line, ',');
+    if (index < fields.size() &&
+        fields[index].size() > maxCombinedObservationBytes) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Split event observations exceed 65536 bytes");
+    }
+    if (index >= fields.size() || !validSplitObservation(fields[index]) ||
+        std::ranges::any_of(fields[index], [](const unsigned char value) {
+          return value < 32 || value > 126 || value == '"';
+        })) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Invalid split event observation");
+    }
+    observations.push_back(symbol + ";" + fields[index]);
+  }
+  std::ranges::sort(observations);
+  observations.erase(std::unique(observations.begin(), observations.end()),
+                     observations.end());
+  return observations;
+}
+
 std::string makeManifest(const SnapshotBuildRequest &request,
-                         const std::vector<SegmentMetadata> &segments) {
+                         const std::vector<SegmentMetadata> &segments,
+                         const std::vector<std::string> &observations) {
   std::ostringstream manifest;
   manifest << manifestMagic << '\n';
-  manifest << "profile=" << snapshotProfile << '\n';
+  manifest << "profile=" << snapshotProfileName(request.profile) << '\n';
   manifest << "timeframe=" << hourlyTimeframe << '\n';
   manifest << "calendarHash=" << request.calendarHash << '\n';
   manifest << "splitManifestHash=" << request.splitManifestHash << '\n';
+  if (request.profile == SnapshotProfile::yahooRegularSession) {
+    manifest << "researchWarning=" << yahooResearchWarning << '\n';
+    for (const auto &observation : observations) {
+      manifest << "splitObservation=" << observation << '\n';
+    }
+  }
   for (const auto &segment : segments) {
     manifest << "segment=" << segment.ordinal << '|' << segment.symbol << '|'
              << segment.id << '|' << segment.rowCount << '|'
@@ -712,12 +934,46 @@ std::string makeManifest(const SnapshotBuildRequest &request,
   return manifest.str();
 }
 
-// clang-format off
-core::Result<std::vector<SegmentMetadata>> parseManifest(
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): manifest fields
-    const std::string &manifest, std::string &calendarHash,
-    std::string &splitManifestHash) {
-  // clang-format on
+struct ParsedManifest final {
+  SnapshotProfile profile = SnapshotProfile::vendorExtendedHours;
+  std::string calendarHash;
+  std::string splitManifestHash;
+  std::vector<std::string> observations;
+  std::vector<SegmentMetadata> segments;
+};
+
+std::string researchWarningFor(const ParsedManifest &metadata) {
+  if (metadata.profile != SnapshotProfile::yahooRegularSession) {
+    return {};
+  }
+  std::string warning{yahooResearchWarning};
+  for (const auto &observation : metadata.observations) {
+    warning += "; provider observation (unverified): " + observation;
+  }
+  return warning;
+}
+
+core::Result<std::string> parseManifestObservation(const std::string &line) {
+  const auto observation = line.substr(std::string{"splitObservation="}.size());
+  const auto separator = observation.find(';');
+  if (separator != std::string::npos &&
+      observation.size() - separator - 1 > maxCombinedObservationBytes) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Split event observations exceed 65536 bytes");
+  }
+  if (separator == std::string::npos || separator == 0 ||
+      observation.substr(0, separator)
+              .find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmno"
+                                 "pqrstuvwxyz0123456789._-") !=
+          std::string::npos ||
+      !validSplitObservation(observation.substr(separator + 1))) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Invalid split observation");
+  }
+  return observation;
+}
+
+core::Result<ParsedManifest> parseManifest(const std::string &manifest) {
   std::istringstream input{manifest};
   std::string line;
   if (!std::getline(input, line) || line != manifestMagic) {
@@ -731,18 +987,43 @@ core::Result<std::vector<SegmentMetadata>> parseManifest(
                              "Snapshot manifest is truncated");
     }
   }
-  if (fixed[0] != "profile=vendorExtendedHours" ||
-      fixed[1] != "timeframe=ohlcv-1h" ||
+  constexpr std::string_view profilePrefix = "profile=";
+  const auto profile =
+      fixed[0].starts_with(profilePrefix)
+          ? parseSnapshotProfile(
+                std::string_view{fixed[0]}.substr(profilePrefix.size()))
+          : std::nullopt;
+  if (!profile.has_value() || fixed[1] != "timeframe=ohlcv-1h" ||
       !fixed[2].starts_with("calendarHash=") ||
       !fixed[3].starts_with("splitManifestHash=")) {
     return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
                            "Snapshot manifest profile is invalid");
   }
-  calendarHash = fixed[2].substr(std::string{"calendarHash="}.size());
-  splitManifestHash = fixed[3].substr(std::string{"splitManifestHash="}.size());
-
-  std::vector<SegmentMetadata> segments;
+  ParsedManifest parsed{
+      .profile = profile.value(),
+      .calendarHash = fixed[2].substr(std::string{"calendarHash="}.size()),
+      .splitManifestHash =
+          fixed[3].substr(std::string{"splitManifestHash="}.size()),
+      .observations = {},
+      .segments = {},
+  };
+  if (parsed.profile == SnapshotProfile::yahooRegularSession &&
+      (!std::getline(input, line) ||
+       line != "researchWarning=" + std::string{yahooResearchWarning})) {
+    return core::makeError(
+        core::ErrorCode::dataSnapshotUnavailable,
+        "Yahoo split-event research warning is missing or invalid");
+  }
   while (std::getline(input, line)) {
+    if (parsed.profile == SnapshotProfile::yahooRegularSession &&
+        line.starts_with("splitObservation=") && parsed.segments.empty()) {
+      auto observation = parseManifestObservation(line);
+      if (!observation.ok()) {
+        return observation.error();
+      }
+      parsed.observations.push_back(std::move(observation).value());
+      continue;
+    }
     if (!line.starts_with("segment=")) {
       return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
                              "Snapshot manifest record is invalid");
@@ -757,12 +1038,12 @@ core::Result<std::vector<SegmentMetadata>> parseManifest(
     auto first = parseInteger(fields[4], "segment first timestamp");
     auto last = parseInteger(fields[5], "segment last timestamp");
     if (!ordinal.ok() || !rowCount.ok() || !first.ok() || !last.ok() ||
-        ordinal.value() != static_cast<std::int64_t>(segments.size()) ||
+        ordinal.value() != static_cast<std::int64_t>(parsed.segments.size()) ||
         rowCount.value() <= 0 || fields[1].empty() || fields[2].size() != 64) {
       return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
                              "Snapshot segment metadata is invalid");
     }
-    segments.push_back(SegmentMetadata{
+    parsed.segments.push_back(SegmentMetadata{
         .ordinal = static_cast<std::size_t>(ordinal.value()),
         .symbol = fields[1],
         .id = fields[2],
@@ -771,7 +1052,7 @@ core::Result<std::vector<SegmentMetadata>> parseManifest(
         .lastTimestamp = core::time::fromUnixMillis(last.value()),
     });
   }
-  return segments;
+  return parsed;
 }
 
 core::Result<std::vector<std::pair<std::string, std::filesystem::path>>>
@@ -794,8 +1075,14 @@ resolveSourceCsvFiles(const std::filesystem::path &sourceDirectory,
       }
       return sourcePath.error();
     }
-    if (!sourceFilenames.emplace(sourcePath.value().filename().string())
-             .second) {
+    auto filename = sourcePath.value().filename().string();
+    std::ranges::transform(
+        filename, filename.begin(), [](const char character) {
+          return character >= 'A' && character <= 'Z'
+                     ? static_cast<char>(character - 'A' + 'a')
+                     : character;
+        });
+    if (!sourceFilenames.emplace(filename).second) {
       return core::makeError(
           core::ErrorCode::invalidArgument,
           "Snapshot symbols map to the same extracted CSV filename");
@@ -821,12 +1108,14 @@ struct EncodedSegment final {
 struct EncodedSnapshot final {
   std::vector<EncodedSegment> segments;
   std::size_t barCount = 0;
+  std::vector<std::string> observations;
 };
 
 core::Result<EncodedSnapshot>
 encodeSnapshotSegments(const SnapshotBuildRequest &request,
                        const std::vector<std::string> &symbols,
                        const detail::SourceManifest &sourceManifest,
+                       const SnapshotProfileDefinition &profile,
                        const core::CancellationToken &cancellation) {
   auto sourceFiles =
       resolveSourceCsvFiles(request.sourceDirectory, symbols, sourceManifest);
@@ -836,18 +1125,22 @@ encodeSnapshotSegments(const SnapshotBuildRequest &request,
 
   EncodedSnapshot snapshot;
   for (const auto &[symbol, sourcePath] : sourceFiles.value()) {
-    auto bars =
-        readSourceBars(sourcePath, symbol, sourceManifest, cancellation);
+    auto bars = readSourceBars(sourcePath, symbol, sourceManifest, profile,
+                               cancellation);
     if (!bars.ok()) {
       return bars.error();
     }
-    snapshot.barCount += bars.value().size();
-    for (std::size_t offset = 0; offset < bars.value().size();
+    snapshot.observations.insert(snapshot.observations.end(),
+                                 bars.value().observations.begin(),
+                                 bars.value().observations.end());
+    snapshot.barCount += bars.value().bars.size();
+    for (std::size_t offset = 0; offset < bars.value().bars.size();
          offset += request.rowsPerSegment) {
       const auto count =
-          std::min(request.rowsPerSegment, bars.value().size() - offset);
+          std::min(request.rowsPerSegment, bars.value().bars.size() - offset);
       const auto window =
-          std::span<const SnapshotBar>{bars.value()}.subspan(offset, count);
+          std::span<const SnapshotBar>{bars.value().bars}.subspan(offset,
+                                                                  count);
       auto bytes = encodeSegment(symbol, window);
       const auto segmentId = core::sha256(bytes);
       snapshot.segments.push_back(EncodedSegment{
@@ -1141,14 +1434,12 @@ readValidatedSnapshotManifest(const std::filesystem::path &directory,
 
 core::Result<std::vector<std::string>>
 snapshotSegmentIds(const std::string &manifest) {
-  std::string calendarHash;
-  std::string splitHash;
-  auto metadata = parseManifest(manifest, calendarHash, splitHash);
+  auto metadata = parseManifest(manifest);
   if (!metadata.ok()) {
     return metadata.error();
   }
   std::vector<std::string> segmentIds;
-  for (const auto &segment : metadata.value()) {
+  for (const auto &segment : metadata.value().segments) {
     segmentIds.push_back(segment.id);
   }
   std::ranges::sort(segmentIds);
@@ -1309,13 +1600,11 @@ publishedSnapshotSegments(const std::filesystem::path &storeDirectory) {
       return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
                              "Published snapshot manifest hash is invalid");
     }
-    std::string calendarHash;
-    std::string splitHash;
-    const auto parsed = parseManifest(manifest, calendarHash, splitHash);
+    const auto parsed = parseManifest(manifest);
     if (!parsed.ok()) {
       return parsed.error();
     }
-    for (const auto &segment : parsed.value()) {
+    for (const auto &segment : parsed.value().segments) {
       if (!validHash(segment.id)) {
         return core::makeError(
             core::ErrorCode::dataSnapshotUnavailable,
@@ -1330,6 +1619,19 @@ publishedSnapshotSegments(const std::filesystem::path &storeDirectory) {
                                error.message());
   }
   return segments;
+}
+
+std::string_view snapshotProfileName(const SnapshotProfile profile) noexcept {
+  const auto *definition = profileDefinition(profile);
+  return definition == nullptr ? std::string_view{} : definition->name;
+}
+
+std::optional<SnapshotProfile>
+parseSnapshotProfile(const std::string_view name) noexcept {
+  const auto *definition = profileDefinition(name);
+  return definition == nullptr
+             ? std::nullopt
+             : std::optional<SnapshotProfile>{definition->profile};
 }
 
 #if defined(BTE_ENABLE_TEST_HOOKS)
@@ -1356,11 +1658,17 @@ std::size_t snapshotSegmentReadCount() noexcept {
 
 struct ReleaseSnapshotReader::Impl {
   std::string snapshotId;
+  SnapshotProfile profile = SnapshotProfile::vendorExtendedHours;
   std::string calendarHash;
   std::string splitManifestHash;
+  std::string researchWarning;
   std::vector<LoadedSegment> segments;
   bool exactOnly = false;
 };
+
+std::string ReleaseSnapshotReader::researchWarning() const {
+  return impl_->researchWarning;
+}
 
 core::Result<std::vector<std::string>>
 validatedSnapshotSymbols(const SnapshotBuildRequest &request,
@@ -1393,18 +1701,24 @@ buildReleaseSnapshot(const SnapshotBuildRequest &request,
   if (!symbols.ok()) {
     return symbols.error();
   }
+  const auto *profile = profileDefinition(request.profile);
+  if (profile == nullptr) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Snapshot build profile is invalid");
+  }
   auto sourceManifest = readSourceManifest(request.sourceDirectory);
   if (!sourceManifest.ok()) {
     return sourceManifest.error();
   }
 
-  auto encoded = encodeSnapshotSegments(request, symbols.value(),
-                                        sourceManifest.value(), cancellation);
+  auto encoded = encodeSnapshotSegments(
+      request, symbols.value(), sourceManifest.value(), *profile, cancellation);
   if (!encoded.ok()) {
     return encoded.error();
   }
   const auto metadata = snapshotSegmentMetadata(encoded.value().segments);
-  const auto manifest = makeManifest(request, metadata);
+  const auto manifest =
+      makeManifest(request, metadata, encoded.value().observations);
   const auto snapshotId = core::sha256(manifest);
   auto published =
       publishSnapshot(request, snapshotId, manifest, encoded.value().segments);
@@ -1537,14 +1851,17 @@ ReleaseSnapshotReader::openImpl(const std::filesystem::path &storeDirectory,
   auto impl = std::make_unique<Impl>();
   impl->snapshotId = snapshotId;
   impl->exactOnly = identity != nullptr;
-  auto metadata =
-      parseManifest(manifest, impl->calendarHash, impl->splitManifestHash);
+  auto metadata = parseManifest(manifest);
   if (!metadata.ok()) {
     return metadata.error();
   }
+  impl->profile = metadata.value().profile;
+  impl->calendarHash = metadata.value().calendarHash;
+  impl->splitManifestHash = metadata.value().splitManifestHash;
+  impl->researchWarning = researchWarningFor(metadata.value());
 
   std::optional<std::pair<std::string, core::Timestamp>> previous;
-  for (const auto &segment : metadata.value()) {
+  for (const auto &segment : metadata.value().segments) {
     if (cancellationRequested(
             cancellation, testing::SnapshotFailurePoint::openCancellation)) {
       return core::makeError(core::ErrorCode::cancelled,
@@ -1619,7 +1936,7 @@ core::Result<SnapshotSelection> ReleaseSnapshotReader::select(
                    .calendarHash = impl_->calendarHash,
                    .splitManifestHash = impl_->splitManifestHash,
                    .timeframe = std::string{hourlyTimeframe},
-                   .profile = std::string{snapshotProfile},
+                   .profile = std::string{snapshotProfileName(impl_->profile)},
                    .spans = {}},
       .preRangeDataDayClose = std::nullopt,
       .preRangeDataDays = {},
@@ -1831,7 +2148,8 @@ core::Result<void> ReleaseSnapshotReader::validateExact(
       identity.calendarHash != impl_->calendarHash ||
       identity.splitManifestHash != impl_->splitManifestHash ||
       identity.timeframe != hourlyTimeframe ||
-      identity.profile != snapshotProfile || identity.spans.empty()) {
+      identity.profile != snapshotProfileName(impl_->profile) ||
+      identity.spans.empty()) {
     return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
                            "Persisted Data Selection identity is unavailable");
   }
@@ -1873,7 +2191,7 @@ core::Result<void> ReleaseSnapshotReader::validateExact(
 ReleaseSnapshotSummary ReleaseSnapshotReader::summary() const {
   ReleaseSnapshotSummary result{
       .snapshotId = impl_->snapshotId,
-      .profile = std::string{snapshotProfile},
+      .profile = std::string{snapshotProfileName(impl_->profile)},
       .timeframe = std::string{hourlyTimeframe},
       .symbols = {},
   };

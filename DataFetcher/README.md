@@ -1,6 +1,6 @@
 # DataFetcher
 
-Python tooling that fetches Databento OHLCV aggregates into DuckDB and exports CSV snapshots. This module is the **only writer** to `StockData/MarketData.duckdb`. The database is a developer ingestion/verification store; the V1 release design builds an immutable snapshot from the extracted CSV inputs.
+Python tooling that fetches Databento and Yahoo Finance OHLCV history into an identity-separated DuckDB store and exports CSV snapshots. This module is the **only writer** to `StockData/MarketData.duckdb`. The database is a developer ingestion/verification store; the V1 release design builds an immutable snapshot from approved extracted CSV inputs. Yahoo data is developer-only, regular-session, hourly, and has unknown split-adjustment provenance. Yahoo output is eligible only for explicitly warned local research snapshots and backtests; it is not cleared for redistribution.
 
 For the system architecture, see [`Docs/Specs/`](../Docs/Specs/README.md) (in
 particular [`DataLayer.md`](../Docs/Specs/DataLayer.md)).
@@ -14,11 +14,11 @@ particular [`DataLayer.md`](../Docs/Specs/DataLayer.md)).
 | `StockData/Symbols.txt`       | List of tickers to fetch or export                                                |
 | `StockData/MarketData.duckdb` | DuckDB database (created when you collect)                                        |
 | `StockData/Extracted/`        | CSV files produced by extraction (one file per symbol; the current reviewed snapshot is tracked) |
-| `DataFetcher/`                | `FetchDatabento.py`, `GetFromDb.py`, and their pinned Python requirements          |
+| `DataFetcher/`                | `FetchDatabento.py`, `FetchYahoo.py`, `GetFromDb.py`, shared store, and pinned Python requirements |
 
 The fetch scripts locate the **project root** by walking upward from `DataFetcher/` until they find **`StockData/Symbols.txt`**, or use **`STOCK_REPO_ROOT`** (see below).
 
-Bar interval must be a **native Databento schema** (`ohlcv-1s`, **`ohlcv-1m`**, **`ohlcv-1h`**, `ohlcv-1d`, `ohlcv-eod`; there is no **`ohlcv-30min`**). Configure the schema and time range via CLI flags or env vars (**`--schema-name` / `SCHEMA_NAME`**, **`--start-ts` / `START_TS`**, **`--end-ts` / `END_TS`**). The default end timestamp is fixed (see `DEFAULT_END_TS` in **`FetchDatabento.py`**); bump it or pass **`--end-ts`** to extend the window. For 30‑minute bars, fetch finer data (e.g. `ohlcv-1m`) and resample in pandas. The DuckDB table **`hourlyBars`** keeps a legacy name; the real interval is **`schemaName`** on each row.
+Bar interval for **Databento** must be a **native Databento schema** (`ohlcv-1s`, **`ohlcv-1m`**, **`ohlcv-1h`**, `ohlcv-1d`, `ohlcv-eod`; there is no **`ohlcv-30min`**). Configure its schema and time range via CLI flags or env vars (**`--schema-name` / `SCHEMA_NAME`**, **`--start-ts` / `START_TS`**, **`--end-ts` / `END_TS`**). The default end timestamp is fixed (see `DEFAULT_END_TS` in **`FetchDatabento.py`**); bump it or pass **`--end-ts`** to extend the window. For 30-minute bars, fetch finer data (e.g. `ohlcv-1m`) and resample in pandas. Yahoo acquisition is hourly only. The DuckDB table **`hourlyBars`** keeps a legacy name; each stored row is keyed by symbol, UTC timestamp, provider, timeframe, session, and adjustment basis.
 
 ---
 
@@ -95,6 +95,54 @@ Before saving, fetched bars are validated: missing or non-finite values, non-pos
 
 ---
 
+## Collect Yahoo Finance hourly data
+
+Yahoo is a separate historical acquisition path. It does not use a Databento key
+or change the Databento fetch behavior. Pass a half-open UTC date range and use a
+separate database for isolated research when desired:
+
+```bash
+python3 DataFetcher/FetchYahoo.py \
+  --symbol-file path/to/symbols.txt \
+  --db-path path/to/yahoo-research.duckdb \
+  --start-ts 2025-01-02T00:00:00Z \
+  --end-ts 2025-01-04T00:00:00Z
+```
+
+The fetcher requests `interval="1h"`, `prepost=False`, `auto_adjust=False`,
+`back_adjust=False`, and `repair=False`. It stores Yahoo-returned OHLC, not
+`Adj Close`, and converts timezone-aware Yahoo labels to UTC without shifting
+the half-hour session labels. It rejects naive timestamps, non-regular-session
+rows, invalid OHLCV values, and duplicate symbol/timestamp keys. It validates
+the returned values, then rounds OHLC to nine decimal places and volume to six
+to match the engine's fixed-point scale. The exclusive end timestamp is
+honored. A symbol with no returned bars is reported and skipped. If every
+symbol is empty, the command exits with status **2** and leaves DuckDB
+unchanged. Request or validation errors stop the run.
+
+Yahoo rows are stored as `(source=yahoo, schemaName=ohlcv-1h,
+session=regular, adjustmentBasis=unknown)`. `auto_adjust=False` disables
+yfinance's local automatic OHLC adjustment; it does not prove that Yahoo's
+historical bars are unadjusted for splits. Historical Yahoo prices are generally
+already split-adjusted, but exceptions are possible; the price basis of any
+individual series and the volume basis are unverified. A live yfinance 1.8.0 probe around
+NFLX's 10-for-1 split on 2025-11-17 returned hourly prices near $110 to $115 on
+both sides of the event. That observation is consistent with Yahoo returning
+pre-split bars on a split-adjusted basis for this case, but it is not a promise
+for other symbols or dates. See the primary evidence and limits in
+[`Docs/Specs/DataLayer.md`](../Docs/Specs/DataLayer.md#22-provider-and-bar-identity).
+
+The explicit `yahooRegularSession` snapshot profile accepts these unknown-basis
+exports for local research only, with a required hashed manifest warning and
+persisted Result warning. Do not manually relabel exports as raw. The snapshot builder does not verify Yahoo's price adjustments
+or certify split coverage. It applies no automatic split adjustment to prices,
+volume, or holdings. Future splits may affect historical prices. Yahoo data
+from this fetcher is therefore not corporate-action-safe for backtests. Yahoo
+data is not cleared for redistribution or for the `StockData/Extracted`
+release-snapshot input.
+
+---
+
 ## Extract data (DuckDB → CSV)
 
 Requires an existing **`StockData/MarketData.duckdb`** (run collect first unless you passed a custom **`--db-path`**):
@@ -106,6 +154,52 @@ python3 DataFetcher/GetFromDb.py
 Reads **`StockData/Symbols.txt`** by default and writes one CSV per requested symbol under **`StockData/Extracted/`** (e.g. `AAPL.csv`; dots in tickers become underscores in filenames). Each default file contains the OHLCV columns (`symbol, ts, open, high, low, close, volume`) and timestamps are emitted in **UTC** so output is reproducible across machines. A staged generation includes `SourceManifest.btesource`, with the resolved DuckDB `schemaName` and SHA-256 of each exact CSV file. The snapshot builder requires and verifies that declaration for seven-column inputs, so identical CSV columns from hourly and daily exports cannot be confused.
 
 Before writing, extraction rejects requested symbols that map to the same filename (including case-insensitive collisions), as well as existing matching files whose symbol identity conflicts with the request. If any requested symbol has no rows, the command exits with status 2 and leaves the previous generation unchanged. Successful publication atomically exchanges the complete staged directory on supported macOS and Linux filesystems; unsupported hosts or filesystems fail without replacing the current generation.
+For Yahoo, choose a separate local output directory and preserve identity in the CSV:
+
+```bash
+python3 DataFetcher/GetFromDb.py \
+  --out-dir path/to/yahoo-export \
+  --symbol-file path/to/symbols.txt \
+  --db-path path/to/yahoo-research.duckdb \
+  --provider yahoo \
+  --schema-name ohlcv-1h \
+  --session regular \
+  --adjustment-basis unknown \
+  --include-provenance
+```
+
+The exporter resolves one provider/schema/session/adjustment identity and rejects
+mixed rows instead of combining them. Yahoo exports retain
+`adjustmentBasis=unknown` and require
+`--include-provenance` because the V1 sidecar cannot represent their full
+identity, and Yahoo output to the tracked `StockData/Extracted/` snapshot input
+is rejected. Existing CSVs without verifiable identity are not reused for Yahoo.
+The explicit `yahooRegularSession` research profile accepts complete
+`(yahoo, ohlcv-1h, regular, unknown)` identity, not raw/split-adjusted labels.
+The fetcher requests action columns and best-effort `get_splits()` history.
+Known timestamps and ratios, query window, and distinct `known-unverified`,
+`empty-unverified`, `unavailable`, or `failed` states are retained in the
+`yahooSplitObservations` DuckDB table. Later empty/failed queries do not erase
+prior known observations. Yahoo exports add a `splitEventInfo` column; missing
+observations explicitly mean unavailable/not checked, never verified no splits.
+The builder copies these observations into hash-bound `splitObservation=`
+manifest records and the recorded Result warning (also visible after reopen).
+Observations can include events outside the selected bar window; they are
+informational, not instructions to adjust prices, volume, or holdings.
+Warnings retain coverage unknown/unverified, no automatic split
+adjustment, possible later-split effects, and unverified calendar completeness.
+Neither smooth prices nor a price discontinuity establish split-event history. An empty symbol selection warns and
+exits with status **2** without removing existing CSVs.
+
+`--include-provenance` emits `source`, `schemaName`, `session`,
+`adjustmentBasis`, and `ingestedAt` columns. The snapshot builder validates those
+identity fields when all are present; it does not infer identity from the V1
+sidecar or from seven-column CSVs. Unrequested CSVs are retained in a refreshed
+sidecar only when their previous declaration still matches their exact bytes.
+
+The public `exportDuckdbToCsv` helper retains its existing
+**inclusive** `endTs` bound (`ts <= endTs`); Yahoo fetch and snapshot selection
+remain half-open. The CLI exports the stored selection without time filters.
 
 Optional:
 
@@ -118,7 +212,7 @@ python3 DataFetcher/GetFromDb.py \
   --include-provenance
 ```
 
-If **`--schema-name`** is omitted and a symbol has rows under more than one schema in DuckDB, extraction errors out instead of silently mixing intervals — pass **`--schema-name ohlcv-1h`** (or whatever schema you fetched) to disambiguate. Pass **`--include-provenance`** to also emit `source`, `schemaName`, and `ingestedAt` columns; the snapshot builder accepts the explicit `schemaName` column among trailing metadata columns and ignores the other trailing values. The sidecar is a UTF-8 line file headed by `BTE-SOURCE-MANIFEST-V1`; each sorted `file=<filename>|<timeframe>|<sha256>` record is unique and hashes the exact CSV bytes. Unrequested CSVs are retained in the refreshed sidecar only when their previous declaration still matches their contents; an undeclared or changed stale CSV stops manifest publication.
+If **`--schema-name`** is omitted and the selection contains more than one data identity, extraction fails rather than mixing rows. Pass explicit selectors to disambiguate. The V1 sidecar is a UTF-8 line file headed by `BTE-SOURCE-MANIFEST-V1`; sorted `file=<filename>|<timeframe>|<sha256>` records hash the exact CSV bytes but do not include provider, session, or adjustment basis. Unrequested CSVs require an unchanged prior declaration. Any requested symbol with no matching rows causes status **2** and preserves the entire previous generation.
 
 **Why two symbols can have different row counts:** trade-derived **`ohlcv-1h`** bars are emitted **per symbol**; sparse hours may be **absent** for one ticker but present for another. That is normal vendor behavior—not a CSV bug. Align series in pandas/SQL by reindexing to a fixed hourly calendar if needed.
 
@@ -137,7 +231,7 @@ If **`--schema-name`** is omitted and a symbol has rows under more than one sche
 | `PARALLEL_BATCHES`  | Default concurrent Databento fetches for **`FetchDatabento.py`** when **`--parallel-batches`** is not passed (**`4`**; **`1`** = serial). DuckDB writes always serialized.                                |
 
 **Repo root discovery:** Export `STOCK_REPO_ROOT` yourself when the scripts are
-outside their normal checkout layout. Otherwise both Python entry points walk
+outside their normal checkout layout. Otherwise the fetchers and exporter walk
 upward from `DataFetcher/` until they find `StockData/Symbols.txt`.
 
 ---
@@ -145,16 +239,17 @@ upward from `DataFetcher/` until they find `StockData/Symbols.txt`.
 ## Typical workflow
 
 1. Edit **`StockData/Symbols.txt`**.
-2. `python3 DataFetcher/FetchDatabento.py` — populate or update `StockData/MarketData.duckdb`.
-3. `python3 DataFetcher/GetFromDb.py` — export `StockData/Extracted/<symbol>.csv`.
+2. Choose an independent fetcher: `python3 DataFetcher/FetchDatabento.py` or `python3 DataFetcher/FetchYahoo.py --start-ts ... --end-ts ...`.
+3. Run `python3 DataFetcher/GetFromDb.py` to export one selected provider identity. For Yahoo, pass `--provider yahoo --include-provenance --out-dir <local-directory>`; do not use `StockData/Extracted`.
 
 ---
 
 ## Command help
 
-From the repository root with `.venv` activated and **`DATABENTO_API_KEY`** exported if fetching:
+From the repository root with `.venv` activated (and **`DATABENTO_API_KEY`** exported only if using Databento):
 
 ```bash
 python3 DataFetcher/FetchDatabento.py --help
+python3 DataFetcher/FetchYahoo.py --help
 python3 DataFetcher/GetFromDb.py --help
 ```

@@ -26,7 +26,22 @@ def coverage_binary_paths(
         command = test.get("command")
         if not isinstance(command, list):
             raise ValueError("CTest test command is malformed")
-        for argument in command:
+        properties = test.get("properties", [])
+        if not isinstance(properties, list):
+            raise ValueError("CTest test properties are malformed")
+        environment_values = []
+        for prop in properties:
+            if isinstance(prop, dict) and prop.get("name") == "ENVIRONMENT":
+                values = prop.get("value")
+                if not isinstance(values, list):
+                    raise ValueError("CTest test environment is malformed")
+                environment_values.extend(
+                    value.partition("=")[2]
+                    for value in values
+                    if isinstance(value, str)
+                    and value.startswith("BTE_SNAPSHOT_BUILDER=")
+                )
+        for argument in [*command, *environment_values]:
             if not isinstance(argument, str):
                 continue
             candidate_value = (

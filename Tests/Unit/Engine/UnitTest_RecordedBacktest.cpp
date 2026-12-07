@@ -300,6 +300,179 @@ TEST_F(RecordedBacktestTest, recordedAdvancePersistsOnlyCompleteBarPrefixes) {
 }
 
 TEST_F(RecordedBacktestTest,
+       yahooResearchWarningsAndExactBarsSurviveRecordedResultReopen) {
+  const auto sourceDirectory = root_ / "YahooSource";
+  const auto dataStore = root_ / "YahooData";
+  std::filesystem::create_directories(sourceDirectory);
+  const std::string csv =
+      "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+      "adjustmentBasis,splitEventInfo\n"
+      "SYN,2024-01-02 14:30:00+00:00,100,102,99,101,1200,yahoo,ohlcv-1h,"
+      "regular,unknown,state=known-unverified;coverage=unverified;event=2024-"
+      "01-02T16:30:00Z;ratio=10\n"
+      "SYN,2024-01-02 15:30:00+00:00,101,103,100,102,2300,yahoo,ohlcv-1h,"
+      "regular,unknown,state=known-unverified;coverage=unverified;event=2024-"
+      "01-02T16:30:00Z;ratio=10\n"
+      "SYN,2024-01-02 16:30:00+00:00,10.1,10.3,10,10.2,23000,yahoo,ohlcv-1h,"
+      "regular,unknown,state=known-unverified;coverage=unverified;event=2024-"
+      "01-02T16:30:00Z;ratio=10\n";
+  std::ofstream{sourceDirectory / "SYN.csv"} << csv;
+
+  const auto built = bte::data::buildReleaseSnapshot(
+      {.sourceDirectory = sourceDirectory,
+       .storeDirectory = dataStore,
+       .symbols = {"SYN"},
+       .rowsPerSegment = 1,
+       .calendarHash = std::string(64, 'a'),
+       .splitManifestHash = std::string(64, 'b'),
+       .profile = bte::data::SnapshotProfile::yahooRegularSession});
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  auto reader = bte::data::ReleaseSnapshotReader::open(
+      dataStore, built.value().snapshotId);
+  ASSERT_TRUE(reader.ok()) << reader.error().message;
+  auto runDescriptor = descriptor();
+  runDescriptor.range = {.start = timestamp("2024-01-02 14:30:00+00:00"),
+                         .end = timestamp("2024-01-02 17:30:00+00:00")};
+  const auto selected = reader.value()->select({.symbols = {"SYN"},
+                                                .range = runDescriptor.range,
+                                                .timeframe = "ohlcv-1h"});
+  ASSERT_TRUE(selected.ok()) << selected.error().message;
+  runDescriptor.dataSelection = selected.value().identity;
+  auto runRequest = request();
+  runRequest.bars[0].ts = timestamp("2024-01-02 14:30:00+00:00");
+  runRequest.bars[1].ts = timestamp("2024-01-02 15:30:00+00:00");
+  runRequest.bars.push_back({.ts = timestamp("2024-01-02 16:30:00+00:00"),
+                             .open = 10.1,
+                             .high = 10.3,
+                             .low = 10,
+                             .close = 10.2,
+                             .volume = 23000});
+  std::string firstCanonicalHash;
+  for (const auto recordingMode : {0, 1, 2}) {
+    const auto resultRoot =
+        root_ / ("YahooResults" + std::to_string(recordingMode));
+    auto store = bte::results::ResultStore::open(resultRoot, dataStore);
+    ASSERT_TRUE(store.ok()) << store.error().message;
+    auto writer = store.value()->begin(runDescriptor);
+    ASSERT_TRUE(writer.ok()) << writer.error().message;
+    const auto outcome =
+        [&]() -> bte::core::Result<bte::engine::RecordedBacktestOutcome> {
+      if (recordingMode == 0) {
+        return bte::engine::runBacktestAndRecord(runRequest, *store.value(),
+                                                 runDescriptor);
+      }
+      if (recordingMode == 1) {
+        return bte::engine::runBacktestAndRecord(runRequest, *writer.value());
+      }
+      auto execution = bte::engine::BacktestExecution::start(runRequest);
+      if (!execution.ok()) {
+        return execution.error();
+      }
+      const auto completed = execution.value()->runToCompletion();
+      if (!completed.ok()) {
+        return completed.error();
+      }
+      bte::results::testing::failNext(
+          bte::results::testing::FailurePoint::hashFinalization);
+      EXPECT_FALSE(execution.value()->finalizeAndRecord(*writer.value()).ok());
+      return execution.value()->finalizeAndRecord(*writer.value());
+    }();
+    ASSERT_TRUE(outcome.ok()) << outcome.error().message;
+    EXPECT_EQ(outcome.value().status, bte::results::RunStatus::completed);
+    ASSERT_EQ(outcome.value().backtest->fills.size(), 1U);
+    EXPECT_EQ(outcome.value().backtest->fills.front().quantityShares, 10);
+    EXPECT_EQ(outcome.value().backtest->fills.front().priceNanodollars,
+              101'010'100'000);
+    EXPECT_EQ(outcome.value().backtest->positionShares, 10);
+    EXPECT_EQ(outcome.value().backtest->finalPriceNanodollars, 10'200'000'000);
+    EXPECT_EQ(outcome.value().backtest->cashMicrodollars, 989'899'000);
+    EXPECT_EQ(outcome.value().backtest->marketValueMicrodollars, 102'000'000);
+    EXPECT_EQ(outcome.value().backtest->equityMicrodollars, 1'091'899'000);
+    EXPECT_EQ(outcome.value().backtest->pnlMicrodollars, -908'101'000);
+    const auto resultId = outcome.value().persisted.resultId;
+    ASSERT_TRUE(store.value()->publishDraft(resultId).ok());
+    std::move(writer).value().reset();
+    std::move(store).value().reset();
+    auto reopenedStore = bte::results::ResultStore::open(resultRoot, dataStore);
+    ASSERT_TRUE(reopenedStore.ok()) << reopenedStore.error().message;
+    const auto reopened = reopenedStore.value()->openResultWithData(resultId);
+    ASSERT_TRUE(reopened.ok()) << reopened.error().message;
+    EXPECT_EQ(reopened.value().result.records,
+              outcome.value().backtest->canonicalRecords);
+    EXPECT_EQ(reopened.value().result.descriptor.dataSelection,
+              runDescriptor.dataSelection);
+    EXPECT_EQ(reopened.value().selection.bars, selected.value().bars);
+    ASSERT_EQ(reopened.value().selection.bars.size(), 3U);
+    EXPECT_EQ(reopened.value().selection.bars[1].closeNanodollars,
+              102'000'000'000);
+    EXPECT_EQ(reopened.value().selection.bars[1].volumeMicroshares,
+              2'300'000'000);
+    EXPECT_EQ(reopened.value().selection.bars[2].openNanodollars,
+              10'100'000'000);
+    EXPECT_EQ(reopened.value().selection.bars[2].highNanodollars,
+              10'300'000'000);
+    EXPECT_EQ(reopened.value().selection.bars[2].lowNanodollars,
+              10'000'000'000);
+    EXPECT_EQ(reopened.value().selection.bars[2].closeNanodollars,
+              10'200'000'000);
+    EXPECT_EQ(reopened.value().selection.bars[2].volumeMicroshares,
+              23'000'000'000);
+    EXPECT_EQ(reopened.value().result.summary.finalEquityMicrodollars,
+              1'091'899'000);
+    EXPECT_EQ(reopened.value().result.summary.pnlMicrodollars, -908'101'000);
+    const auto warnings = std::ranges::count_if(
+        reopened.value().result.records, [](const auto &record) {
+          return record.family == bte::results::RecordFamily::warning &&
+                 record.text.starts_with(bte::data::yahooResearchWarning);
+        });
+    EXPECT_EQ(warnings, 1);
+    const auto warning = std::ranges::find_if(
+        reopened.value().result.records, [](const auto &record) {
+          return record.text.starts_with(bte::data::yahooResearchWarning);
+        });
+    ASSERT_NE(warning, reopened.value().result.records.end());
+    EXPECT_NE(warning->text.find("event=2024-01-02T16:30:00Z;ratio=10"),
+              std::string::npos);
+    EXPECT_NE(warning->text.find("generally already split-adjusted"),
+              std::string::npos);
+    EXPECT_NE(warning->text.find("exceptions are possible"), std::string::npos);
+    EXPECT_NE(warning->text.find("volume basis unverified"), std::string::npos);
+    EXPECT_NE(warning->text.find("coverage=unverified"), std::string::npos);
+    EXPECT_EQ(reopened.value().result.canonicalResultHash,
+              outcome.value().persisted.canonicalResultHash);
+    if (firstCanonicalHash.empty()) {
+      firstCanonicalHash = reopened.value().result.canonicalResultHash;
+    } else {
+      EXPECT_EQ(reopened.value().result.canonicalResultHash,
+                firstCanonicalHash);
+    }
+  }
+  const auto canceledRoot = root_ / "YahooCanceled";
+  auto canceledStore = bte::results::ResultStore::open(canceledRoot, dataStore);
+  ASSERT_TRUE(canceledStore.ok()) << canceledStore.error().message;
+  auto execution = bte::engine::BacktestExecution::startRecorded(
+      runRequest, *canceledStore.value(), runDescriptor);
+  ASSERT_TRUE(execution.ok()) << execution.error().message;
+  bte::core::CancellationSource cancellation;
+  cancellation.requestCancellation();
+  EXPECT_FALSE(execution.value()->advance(cancellation.token()).ok());
+  const auto canceled = execution.value()->finalizeRecorded();
+  ASSERT_TRUE(canceled.ok()) << canceled.error().message;
+  const auto reopenedCanceled = publishAndOpen(
+      *canceledStore.value(), canceled.value().persisted.resultId);
+  ASSERT_TRUE(reopenedCanceled.ok()) << reopenedCanceled.error().message;
+  EXPECT_EQ(reopenedCanceled.value().status, bte::results::RunStatus::canceled);
+  EXPECT_EQ(std::ranges::count_if(
+                reopenedCanceled.value().records,
+                [](const auto &record) {
+                  return record.family == bte::results::RecordFamily::warning &&
+                         record.text.starts_with(
+                             bte::data::yahooResearchWarning);
+                }),
+            1);
+}
+
+TEST_F(RecordedBacktestTest,
        schemaThreeReopensEngineDiagnosticsAfterFailedSliceRollback) {
   auto store =
       bte::results::ResultStore::open(root_ / "Diagnostics", root_ / "Data");

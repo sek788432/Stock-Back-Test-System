@@ -10,10 +10,7 @@ import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
-
-if TYPE_CHECKING:
-    import duckdb
+from typing import Optional
 
 if __package__:
     from .SourceManifest import (
@@ -32,6 +29,21 @@ else:
         writeSourceManifest,
     )
 
+if __package__:
+    from .YahooSplitEvents import loadSplitObservations
+    from .MarketDataStore import (
+        BarIdentity,
+        ensureHourlyBarsTable,
+        hourlyBarsTableExists,
+    )
+else:
+    from YahooSplitEvents import loadSplitObservations
+    from MarketDataStore import (
+        BarIdentity,
+        ensureHourlyBarsTable,
+        hourlyBarsTableExists,
+    )
+
 # ---------------------------------------------------------------------------
 # Environment variables honored by this module (see README). Shell wrappers
 # may export these; ExtractFromDB.sh does not load `.env`.
@@ -41,7 +53,9 @@ _ENV_STOCK_REPO_ROOT = "STOCK_REPO_ROOT"
 # Require a leading alphanumeric so lines like ".", "..", or "---" are rejected.
 _SAFE_SYMBOL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 CORE_COLUMNS = ["symbol", "ts", "open", "high", "low", "close", "volume"]
-PROVENANCE_COLUMNS = ["source", "schemaName", "ingestedAt"]
+PROVENANCE_COLUMNS = ["source", "schemaName", "session", "adjustmentBasis", "ingestedAt"]
+DATABASE_COLUMNS = [*CORE_COLUMNS, *PROVENANCE_COLUMNS]
+IDENTITY_FIELDS = ("source", "schemaName", "session", "adjustmentBasis")
 
 
 def resolveStockRepoRoot(scriptDir: Path) -> Path:
@@ -90,20 +104,144 @@ def loadSymbols(symbolFilePath: str) -> list[str]:
     return symbols
 
 
-def _distinctSchemasForSymbol(connection: duckdb.DuckDBPyConnection, symbol: str) -> list[str]:
-    rows = connection.execute(
-        "SELECT DISTINCT schemaName FROM hourlyBars WHERE symbol = ? ORDER BY schemaName",
-        [symbol],
-    ).fetchall()
-    return [row[0] for row in rows]
+def resolveExportIdentity(
+    dbPath: str,
+    symbols: Optional[list[str]] = None,
+    provider: Optional[str] = None,
+    schemaName: Optional[str] = None,
+    session: Optional[str] = None,
+    adjustmentBasis: Optional[str] = None,
+) -> Optional[BarIdentity]:
+    import duckdb
+
+    connection = duckdb.connect(dbPath)
+    try:
+        if not hourlyBarsTableExists(connection):
+            return None
+        ensureHourlyBarsTable(connection)
+        conditions: list[str] = []
+        params: list[object] = []
+        if symbols:
+            placeholders = ",".join("?" for _ in symbols)
+            conditions.append(f"symbol IN ({placeholders})")
+            params.extend(symbols)
+        if provider is not None:
+            conditions.append("source = ?")
+            params.append(provider)
+        if schemaName is not None:
+            conditions.append("schemaName = ?")
+            params.append(schemaName)
+        if session is not None:
+            conditions.append("session = ?")
+            params.append(session)
+        if adjustmentBasis is not None:
+            conditions.append("adjustmentBasis = ?")
+            params.append(adjustmentBasis)
+        whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        rows = connection.execute(
+            f"""
+            SELECT DISTINCT source, schemaName, session, adjustmentBasis
+            FROM hourlyBars
+            {whereClause}
+            ORDER BY source, schemaName, session, adjustmentBasis
+            """,
+            params,
+        ).fetchall()
+    finally:
+        connection.close()
+
+    identities = sorted(
+        {
+            BarIdentity(str(source), str(timeframe), str(sessionName), str(basis))
+            for source, timeframe, sessionName, basis in rows
+        }
+    )
+    if len(identities) > 1:
+        raise ValueError(
+            "Export selection resolves to multiple data identities: "
+            f"{identities}. Select one provider, timeframe, session, and adjustment basis."
+        )
+    return identities[0] if identities else None
+
+
+def _identityFromCsv(csvPath: Path) -> Optional[BarIdentity]:
+    with csvPath.open("r", encoding="utf-8", newline="") as csvFile:
+        reader = csv.DictReader(csvFile)
+        columns = set(reader.fieldnames or ())
+        rows = list(reader)
+
+    if set(IDENTITY_FIELDS).issubset(columns):
+        identities = {
+            BarIdentity(
+                row["source"],
+                row["schemaName"],
+                row["session"],
+                row["adjustmentBasis"],
+            )
+            for row in rows
+        }
+        if len(identities) > 1:
+            raise ValueError(f"Existing CSV contains multiple data identities: {csvPath}")
+        return next(iter(identities), None)
+
+    if "session" in columns or "adjustmentBasis" in columns:
+        raise ValueError(f"Existing CSV has incomplete data identity metadata: {csvPath}")
+    if "source" not in columns:
+        return None
+    if "schemaName" not in columns:
+        raise ValueError(f"Existing CSV has incomplete provider provenance: {csvPath}")
+    if any(row.get("source") != "databento" for row in rows):
+        raise ValueError(
+            f"Existing CSV provider provenance is incomplete or unsupported: {csvPath}"
+        )
+
+    identities = {
+        BarIdentity(row["source"], row["schemaName"], "all", "raw")
+        for row in rows
+    }
+    if len(identities) > 1:
+        raise ValueError(f"Existing CSV contains multiple data identities: {csvPath}")
+    return next(iter(identities), None)
+
+
+def _validateCsvIdentity(csvPath: Path, identity: BarIdentity) -> None:
+    if not csvPath.is_file():
+        return
+    existingIdentity = _identityFromCsv(csvPath)
+    if existingIdentity is None and identity.provider == "yahoo":
+        raise ValueError(
+            "Existing CSV provenance cannot be verified from the CSV or the V1 "
+            f"timeframe/hash manifest: {csvPath}. Use a clean output directory."
+        )
+    if existingIdentity is not None and existingIdentity != identity:
+        raise ValueError(
+            f"Existing CSV identity {existingIdentity} does not match selected identity "
+            f"{identity}: {csvPath}"
+        )
+
+
+def _validateOutputDirectoryIdentity(
+    outputDirectory: Path,
+    identity: BarIdentity,
+) -> None:
+    if not outputDirectory.is_dir():
+        return
+    for csvPath in sorted(outputDirectory.glob("*.csv")):
+        _validateCsvIdentity(csvPath, identity)
+
+
+def _pathIsWithin(path: Path, directory: Path) -> bool:
+    resolvedPath = path.resolve()
+    resolvedDirectory = directory.resolve()
+    return resolvedPath == resolvedDirectory or resolvedDirectory in resolvedPath.parents
 
 
 def validateExportFilenames(symbols: list[str], outputDirectory: Path) -> None:
     requested: dict[str, str] = {}
     for symbol in symbols:
         filename = f"{symbol.replace('.', '_')}.csv".casefold()
-        if filename in requested and requested[filename] != symbol:
-            raise ValueError(f"Symbols {requested[filename]!r} and {symbol!r} map to the same CSV filename")
+        if filename in requested:
+            raise ValueError(f"Symbols {requested[filename]!r} and {symbol!r} cause an export filename collision")
         requested[filename] = symbol
 
     if not outputDirectory.exists():
@@ -113,7 +251,7 @@ def validateExportFilenames(symbols: list[str], outputDirectory: Path) -> None:
         if symbol is None:
             continue
         if path.name != f"{symbol.replace('.', '_')}.csv":
-            raise ValueError(f"Existing CSV filename differs only by case: {path}")
+            raise ValueError(f"Export filename collision: existing CSV filename differs only by case: {path}")
         if not path.is_file() or path.is_symlink():
             raise ValueError(f"Existing CSV path is not a regular file: {path}")
         with path.open(encoding="utf-8", newline="") as source:
@@ -122,7 +260,7 @@ def validateExportFilenames(symbols: list[str], outputDirectory: Path) -> None:
                 raise ValueError(f"Existing CSV lacks symbol identity: {path}")
             identities = {row["symbol"] for row in rows}
         if identities != {symbol}:
-            raise ValueError(f"Existing CSV identity conflicts with {symbol!r}: {path}")
+            raise ValueError(f"Export filename collision: existing CSV identity conflicts with {symbol!r}: {path}")
 
 
 @contextmanager
@@ -170,62 +308,110 @@ def exportDuckdbToCsv(
     startTs: Optional[str] = None,
     endTs: Optional[str] = None,
     includeProvenance: bool = False,
+    identity: Optional[BarIdentity] = None,
+    provider: Optional[str] = None,
+    session: Optional[str] = None,
+    adjustmentBasis: Optional[str] = None,
 ) -> tuple[int, str]:
-    """Export rows for a single symbol to CSV.
-
-    Returns the number of rows written. Timestamps are normalized to UTC so the
-    output is identical regardless of the host machine's local timezone.
-
-    If ``schemaName`` is ``None`` and the database stores rows under multiple
-    schemas for this symbol, a ``ValueError`` is raised so the caller cannot
-    silently produce a CSV that mixes intervals.
-
-    When zero rows match, nothing is written. If ``outputCsvPath`` already exists
-    (e.g. a stale extract), it is removed so directories do not keep empty CSVs.
-    """
+    """Export one selected data identity to CSV with deterministic UTC timestamps."""
     import duckdb
     import pandas as pd
 
-    connection = duckdb.connect(dbPath)
-    try:
-        schemas: list[str] = []
-        if symbol is not None and schemaName is None:
-            schemas = _distinctSchemasForSymbol(connection, symbol)
-            if len(schemas) > 1:
+    selectedIdentity = identity or resolveExportIdentity(
+        dbPath,
+        [symbol] if symbol is not None else None,
+        provider,
+        schemaName,
+        session,
+        adjustmentBasis,
+    )
+    if selectedIdentity is not None:
+        requestedFilters = (
+            ("provider", provider, selectedIdentity.provider),
+            ("schemaName", schemaName, selectedIdentity.schemaName),
+            ("session", session, selectedIdentity.session),
+            ("adjustmentBasis", adjustmentBasis, selectedIdentity.adjustmentBasis),
+        )
+        for name, requested, resolved in requestedFilters:
+            if requested is not None and requested != resolved:
                 raise ValueError(
-                    f"Symbol {symbol!r} has rows for multiple schemas in DuckDB: {schemas}. "
-                    "Pass --schema-name to pick one (e.g. --schema-name ohlcv-1h)."
+                    f"Requested {name} {requested!r} does not match selected data identity {resolved!r}"
                 )
-        resolvedSchemaName = schemaName or (schemas[0] if schemas else "")
+        if selectedIdentity.provider == "yahoo" and not includeProvenance:
+            raise ValueError(
+                "Yahoo exports require --include-provenance because the V1 source "
+                "manifest stores only timeframe and CSV hash"
+            )
 
-        conditions: list[str] = []
-        params: list = []
-        if symbol is not None:
-            conditions.append("symbol = ?")
-            params.append(symbol)
+    conditions: list[str] = []
+    params: list[object] = []
+    if symbol is not None:
+        conditions.append("symbol = ?")
+        params.append(symbol)
+    if selectedIdentity is not None:
+        conditions.extend(
+            [
+                "source = ?",
+                "schemaName = ?",
+                "session = ?",
+                "adjustmentBasis = ?",
+            ]
+        )
+        params.extend(
+            [
+                selectedIdentity.provider,
+                selectedIdentity.schemaName,
+                selectedIdentity.session,
+                selectedIdentity.adjustmentBasis,
+            ]
+        )
+    else:
+        if provider is not None:
+            conditions.append("source = ?")
+            params.append(provider)
         if schemaName is not None:
             conditions.append("schemaName = ?")
             params.append(schemaName)
-        if startTs:
-            conditions.append("ts >= CAST(? AS TIMESTAMPTZ)")
-            params.append(startTs)
-        if endTs:
-            conditions.append("ts <= CAST(? AS TIMESTAMPTZ)")
-            params.append(endTs)
-        whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        if session is not None:
+            conditions.append("session = ?")
+            params.append(session)
+        if adjustmentBasis is not None:
+            conditions.append("adjustmentBasis = ?")
+            params.append(adjustmentBasis)
+    if startTs:
+        conditions.append("ts >= CAST(? AS TIMESTAMPTZ)")
+        params.append(startTs)
+    if endTs:
+        conditions.append("ts <= CAST(? AS TIMESTAMPTZ)")
+        params.append(endTs)
+    whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
-        query = f"""
-            SELECT symbol, ts, open, high, low, close, volume, source, schemaName, ingestedAt
-            FROM hourlyBars
-            {whereClause}
-            ORDER BY symbol, ts
-        """
-        frame = connection.execute(query, params).df()
+    connection = duckdb.connect(dbPath)
+    try:
+        if hourlyBarsTableExists(connection):
+            ensureHourlyBarsTable(connection)
+            frame = connection.execute(
+                f"""
+                SELECT {", ".join(DATABASE_COLUMNS)}
+                FROM hourlyBars
+                {whereClause}
+                ORDER BY symbol, ts
+                """,
+                params,
+            ).df()
+        else:
+            frame = pd.DataFrame(columns=DATABASE_COLUMNS)
+        if selectedIdentity is not None and selectedIdentity.provider == "yahoo" and not frame.empty:
+            observations = {name: loadSplitObservations(connection, str(name)) for name in frame["symbol"].unique()}
+            frame["splitEventInfo"] = frame["symbol"].map(observations)
     finally:
         connection.close()
 
-    # DuckDB returns TIMESTAMPTZ as datetime64 in the host's local timezone; force UTC
-    # so CSV output is reproducible across machines.
+    resolvedSchemaName = (
+        selectedIdentity.schemaName
+        if selectedIdentity is not None
+        else (schemaName or "")
+    )
     for column in ("ts", "ingestedAt"):
         if column in frame.columns and len(frame) > 0:
             frame[column] = pd.to_datetime(frame[column], utc=True)
@@ -233,28 +419,24 @@ def exportDuckdbToCsv(
     columns = list(CORE_COLUMNS)
     if includeProvenance:
         columns += PROVENANCE_COLUMNS
+    if "splitEventInfo" in frame.columns:
+        columns.append("splitEventInfo")
     frame = frame[columns]
 
-    out_path = Path(outputCsvPath)
-    row_count = len(frame)
-    if row_count == 0:
-        if out_path.is_file():
-            out_path.unlink()
-            print(f"No rows for target filter; removed stale CSV: {outputCsvPath}")
-        else:
-            print(f"No rows for target filter; skipped writing: {outputCsvPath}")
+    outPath = Path(outputCsvPath)
+    if selectedIdentity is not None:
+        _validateCsvIdentity(outPath, selectedIdentity)
+    rowCount = len(frame)
+    if rowCount == 0:
+        print(f"No rows for target filter; skipped writing: {outputCsvPath}")
         return 0, resolvedSchemaName
 
-    parent = out_path.parent
-    if str(parent):
-        parent.mkdir(parents=True, exist_ok=True)
+    outPath.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(outputCsvPath, index=False)
-    print(f"Exported {row_count} rows from DuckDB to CSV: {outputCsvPath}")
+    print(f"Exported {rowCount} rows from DuckDB to CSV: {outputCsvPath}")
     if not resolvedSchemaName:
-        raise ValueError(
-            f"Cannot determine source timeframe for exported CSV: {outputCsvPath}"
-        )
-    return row_count, resolvedSchemaName
+        raise ValueError(f"Cannot determine source timeframe for exported CSV: {outputCsvPath}")
+    return rowCount, resolvedSchemaName
 
 
 def parseArgs() -> argparse.Namespace:
@@ -286,9 +468,29 @@ def parseArgs() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--provider",
+        "--source",
+        dest="provider",
+        choices=("databento", "yahoo"),
+        default=None,
+        help="Select one stored provider identity; required when the selection is ambiguous.",
+    )
+    parser.add_argument(
+        "--session",
+        choices=("all", "regular"),
+        default=None,
+        help="Select one session identity (Yahoo hourly bars use regular).",
+    )
+    parser.add_argument(
+        "--adjustment-basis",
+        choices=("raw", "unknown"),
+        default=None,
+        help="Select the recorded price adjustment basis (raw or unknown).",
+    )
+    parser.add_argument(
         "--include-provenance",
         action="store_true",
-        help="Include source/schemaName/ingestedAt columns in the CSV (default: OHLCV only).",
+        help="Include source, schemaName, session, adjustmentBasis, and ingestedAt columns.",
     )
     return parser.parse_args()
 
@@ -305,11 +507,25 @@ def main() -> None:
         if outputDirectory.is_symlink() or (outputDirectory.exists() and not outputDirectory.is_dir()):
             raise ValueError(f"Extract destination is not a regular directory: {outputDirectory}")
         validateExportFilenames(symbols, outputDirectory)
+        identity = resolveExportIdentity(
+            args.db_path, symbols, getattr(args, "provider", None),
+            args.schema_name, getattr(args, "session", None),
+            getattr(args, "adjustment_basis", None),
+        )
+        if identity is None:
+            print("No DuckDB rows match; previous generation retained", file=sys.stderr)
+            raise SystemExit(2)
+        if identity.provider == "yahoo":
+            if not args.include_provenance:
+                raise ValueError("Yahoo exports require --include-provenance")
+            if _pathIsWithin(outputDirectory, _REPO_ROOT / STOCK_DATA_DIR / "Extracted"):
+                raise ValueError("Yahoo exports cannot target project-managed StockData/Extracted snapshot input")
+        _validateOutputDirectoryIdentity(outputDirectory, identity)
         staged = Path(tempfile.mkdtemp(prefix=f".{outputDirectory.name}.generation-", dir=outputDirectory.parent))
         try:
             if outputDirectory.exists():
                 shutil.copytree(outputDirectory, staged, dirs_exist_ok=True, symlinks=True)
-            _writeGeneration(args, symbols, staged)
+            _writeGeneration(args, symbols, staged, identity)
             _publishGeneration(staged, outputDirectory)
         finally:
             shutil.rmtree(staged, ignore_errors=True)
@@ -317,7 +533,12 @@ def main() -> None:
     print(f"DuckDB source: {args.db_path}")
 
 
-def _writeGeneration(args: argparse.Namespace, symbols: list[str], outputDirectory: Path) -> None:
+def _writeGeneration(args: argparse.Namespace, symbols: list[str], outputDirectory: Path,
+                     identity: BarIdentity) -> None:
+    provider = getattr(args, "provider", None)
+    session = getattr(args, "session", None)
+    adjustmentBasis = getattr(args, "adjustment_basis", None)
+    includeProvenance = args.include_provenance
     print(f"Extracting {len(symbols)} symbol(s) to a staged generation")
     emptySymbols: list[str] = []
     existingManifest = loadSourceManifest(outputDirectory / SOURCE_MANIFEST_NAME)
@@ -333,7 +554,11 @@ def _writeGeneration(args: argparse.Namespace, symbols: list[str], outputDirecto
             outputCsvPath=str(outPath),
             symbol=symbol,
             schemaName=args.schema_name,
-            includeProvenance=args.include_provenance,
+            includeProvenance=includeProvenance,
+            identity=identity,
+            provider=provider,
+            session=session,
+            adjustmentBasis=adjustmentBasis,
         )
         if rowCount == 0:
             emptySymbols.append(symbol)

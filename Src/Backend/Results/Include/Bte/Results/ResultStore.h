@@ -15,6 +15,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace bte::results {
@@ -226,6 +227,8 @@ public:
   ResultWriter &operator=(ResultWriter &&) = delete;
 
   [[nodiscard]] const std::string &resultId() const noexcept;
+  [[nodiscard]] std::string_view dataProfile() const noexcept;
+  [[nodiscard]] std::string_view researchWarning() const noexcept;
   [[nodiscard]] core::Result<void>
   append(const std::vector<CanonicalRecord> &records);
   [[nodiscard]] core::Result<FinalizedResult>

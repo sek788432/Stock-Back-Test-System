@@ -234,9 +234,12 @@ bootstrap_python_tools() {
   local quality_environment="Output/QualityVenv"
   local requirements="Tools/CoverageRequirements.txt"
   local requirements_stamp="$quality_environment/CoverageRequirements.txt"
+  local datafetcher_requirements="DataFetcher/requirements.txt"
+  local datafetcher_stamp="$quality_environment/DataFetcherRequirements.txt"
   if [[ ! -x "$quality_environment/bin/python" ]] || \
      [[ ! -x "$quality_environment/bin/diff-cover" ]] || \
-     ! cmp -s "$requirements" "$requirements_stamp"; then
+     ! cmp -s "$requirements" "$requirements_stamp" || \
+     ! cmp -s "$datafetcher_requirements" "$datafetcher_stamp"; then
     echo "== First-run setup: creating the locked coverage environment =="
     "$python_312" -m venv "$quality_environment"
     "$quality_environment/bin/python" -m pip install \
@@ -244,9 +247,13 @@ bootstrap_python_tools() {
       --only-binary=:all: \
       --require-hashes \
       --requirement "$requirements"
+    "$quality_environment/bin/python" -m pip install \
+      --disable-pip-version-check \
+      --requirement "$datafetcher_requirements"
     cp "$requirements" "$requirements_stamp"
+    cp "$datafetcher_requirements" "$datafetcher_stamp"
   fi
-  quality_python="$quality_environment/bin/python"
+  quality_python="$ROOT/$quality_environment/bin/python"
   diff_cover="$quality_environment/bin/diff-cover"
 }
 
@@ -323,6 +330,8 @@ export CC CXX
 cmake -E remove_directory Output/coverage
 coverage_arguments=(-DBTE_BUILD_QT_APP=ON)
 include_managed_python_runtime=0
+coverage_arguments+=("-DPython3_EXECUTABLE=$(command -v "$quality_python")")
+export BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES=1
 if [[ "$operating_system" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
   runtime_artifacts_dir="${BTE_PYTHON_RUNTIME_ARTIFACTS_DIR:-${ROOT}/Output/PythonRuntimeArtifacts}"
   if "$quality_python" Tools/BuildPythonRuntime.py \
@@ -370,7 +379,13 @@ case "$coverage_format" in
     llvm_coverage_binaries=()
     while IFS= read -r coverage_binary; do
       [[ -n "$coverage_binary" ]] || continue
-      llvm_coverage_binaries+=(--llvm-cov-binary "$coverage_binary")
+      if [[ "${#llvm_coverage_binaries[@]}" -eq 0 ]]; then
+        llvm_coverage_binaries+=(--llvm-cov-binary "$coverage_binary")
+      else
+        # gcovr forwards these verbatim to llvm-cov export; bare positional
+        # paths after the first binary are source filters, not extra objects.
+        llvm_coverage_binaries+=("--llvm-cov-binary=--object=$coverage_binary")
+      fi
     done < "$coverage_binaries_file"
     if [[ "${#llvm_coverage_binaries[@]}" -eq 0 ]]; then
       echo "No instrumented test binaries were collected for LLVM coverage." >&2

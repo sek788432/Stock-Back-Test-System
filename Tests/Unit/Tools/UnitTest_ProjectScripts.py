@@ -901,6 +901,10 @@ fi
         )
         self.assertIn("/tmp/coverage-binary", export)
         self.assertIn("--object /tmp/coverage-binary-2", export)
+        gcovr = next(command for command in self.logged_commands() if "-m gcovr" in command)
+        self.assertIn("--llvm-cov-binary /tmp/coverage-binary", gcovr)
+        self.assertIn("--llvm-cov-binary=--object=/tmp/coverage-binary-2", gcovr)
+        self.assertNotIn("--llvm-cov-binary /tmp/coverage-binary-2", gcovr)
 
     def test_run_quality_gcovr_reads_the_merged_llvm_profile_once(self) -> None:
         script = self.copy_script("RunQuality.sh")
@@ -1100,6 +1104,11 @@ printf "python3.12 %s\\n" "$*" >> "$BTE_SCRIPT_TEST_LOG"
         (tools_directory / "CoverageRequirements.txt").write_text(
             "example==1.0 --hash=sha256:abc\n", encoding="utf-8"
         )
+        datafetcher_directory = self.root / "DataFetcher"
+        datafetcher_directory.mkdir()
+        (datafetcher_directory / "requirements.txt").write_text(
+            "example-data==1.0\n", encoding="utf-8"
+        )
         environment = self.environment()
         environment["BTE_QUALITY_OS"] = "Darwin"
         environment["BTE_GCOV_EXECUTABLE"] = "test-gcov"
@@ -1116,6 +1125,14 @@ printf "python3.12 %s\\n" "$*" >> "$BTE_SCRIPT_TEST_LOG"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.root / "Output/QualityVenv/bin/python").is_file())
         self.assertIn("First-run setup: creating the locked coverage environment", result.stdout)
+        self.assertTrue(any(
+            "-m pip install --disable-pip-version-check --requirement DataFetcher/requirements.txt" in command
+            for command in self.logged_commands()
+        ))
+        self.assertTrue(any(
+            f"-DPython3_EXECUTABLE={self.root / 'Output/QualityVenv/bin/python'}" in command
+            for command in self.logged_commands()
+        ))
 
     def test_run_quality_first_run_installs_missing_macos_analyzers(self) -> None:
         script = self.copy_script("RunQuality.sh")

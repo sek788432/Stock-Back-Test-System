@@ -364,6 +364,31 @@ void appendDividendWarning(BacktestResult &result,
                 .text = "dividendAccounting=excluded; price-return only"});
 }
 
+void insertResearchWarning(BacktestResult &result,
+                           const BacktestRequest &request,
+                           const std::string_view warning) {
+  if (warning.empty() ||
+      std::ranges::any_of(
+          result.canonicalRecords, [warning](const auto &record) {
+            return record.family == results::RecordFamily::warning &&
+                   record.text == warning;
+          })) {
+    return;
+  }
+  // Keep the same canonical prefix when an unrecorded execution is attached
+  // to its Result writer only at finalization. The dividend warning is first.
+  result.canonicalRecords.insert(result.canonicalRecords.begin() + 1,
+                                 {.timestamp = request.bars.front().ts,
+                                  .symbol = request.symbol,
+                                  .family = results::RecordFamily::warning,
+                                  .side = results::OrderSide::none,
+                                  .text = std::string{warning}});
+  auto sequence = std::uint64_t{0};
+  for (auto &record : result.canonicalRecords) {
+    record.sequence = sequence++;
+  }
+}
+
 void appendTerminalDiagnostic(BacktestResult &result,
                               const BacktestRequest &request,
                               const core::Timestamp timestamp,
@@ -1240,6 +1265,8 @@ BacktestExecution::startRecordedWithStrategy(
   auto &implementation = *execution.value()->impl_;
   implementation.ownedWriter = std::move(writer).value();
   implementation.recordingWriter = implementation.ownedWriter.get();
+  insertResearchWarning(implementation.result, implementation.request,
+                        implementation.recordingWriter->researchWarning());
   if (onResultCreated) {
     const auto observed =
         onResultCreated(implementation.recordingWriter->resultId());
@@ -1361,6 +1388,10 @@ BacktestExecution::finalizeAndRecord(results::ResultWriter &writer) {
   if (impl_->recordingWriter != nullptr && impl_->recordingWriter != &writer) {
     return invalidArgument("recorded execution cannot switch Result writers");
   }
+  if (impl_->recordingWriter == nullptr) {
+    insertResearchWarning(impl_->result, impl_->request,
+                          writer.researchWarning());
+  }
   const auto completed = impl_->result.status == results::RunStatus::completed;
   results::FinalSummary summary{
       .finalEquityMicrodollars = std::nullopt,
@@ -1433,6 +1464,9 @@ runBacktestAndRecord(const BacktestRequest &request,
     return execution.error();
   }
   execution.value()->impl_->recordingWriter = &writer;
+  insertResearchWarning(execution.value()->impl_->result,
+                        execution.value()->impl_->request,
+                        writer.researchWarning());
   const auto ignored = execution.value()->runToCompletion(cancellation);
   return execution.value()->finalizeAndRecord(writer);
 }
