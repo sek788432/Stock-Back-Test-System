@@ -440,7 +440,8 @@ if(BTE_BUILD_QT_APP)
   target_include_directories(
     bte_results_frontend_tests
     PRIVATE
-      "${PROJECT_SOURCE_DIR}/Src/Bindings/Replay")
+      "${PROJECT_SOURCE_DIR}/Src/Bindings/Replay"
+      "${PROJECT_SOURCE_DIR}/Src/Frontend/Results")
   add_test(
     NAME bte_results_frontend_tests
     COMMAND bte_results_frontend_tests -platform offscreen)

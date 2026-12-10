@@ -1,5 +1,6 @@
 #include "Bte/Frontend/ResultsTab.h"
 
+#include "ResultCatalogModel.h"
 #include "ResultLibraryRequestsTestHooks.h"
 #include "WaitUntil.h"
 
@@ -87,6 +88,7 @@ class ResultsTabTest final : public QObject {
   Q_OBJECT
 
 private slots:
+  void catalogModelHandlesRunningUnavailableAndInvalidEntries();
   void catalogFiltersKeepExactResultIdentityAndInclusiveDates();
   void emptyLibraryHasNoEnabledResultActions();
   void inaccessibleCatalogDisablesActionsAndRefreshRecovers();
@@ -100,6 +102,73 @@ private slots:
   void selectedResultDetailsShareWorkspaceAtThreeWindowSizes();
   void resultWorkspaceRegionsHaveAccessibleNames();
 };
+
+void ResultsTabTest::catalogModelHandlesRunningUnavailableAndInvalidEntries() {
+  using bte::bindings::ResultCatalogEntry;
+  using bte::bindings::ResultRunStatus;
+  using bte::frontend::ResultCatalogModel;
+  using bte::frontend::ResultCatalogProxyModel;
+
+  auto model = ResultCatalogModel{};
+  model.setEntries({
+      ResultCatalogEntry{.resultId = "running-result",
+                         .displayName = "Running result",
+                         .canonicalResultHash = {},
+                         .status = ResultRunStatus::running,
+                         .savedUtcMillis = 0,
+                         .available = true,
+                         .unavailableReason = {},
+                         .strategyId = "sma-crossover",
+                         .universe = {"SYN"},
+                         .timeframe = "ohlcv-1d",
+                         .runRangeStartUtcMillis = 0,
+                         .runRangeEndUtcMillis = 86'400'000},
+      ResultCatalogEntry{.resultId = "empty-range-result",
+                         .displayName = "Empty range result",
+                         .canonicalResultHash = {},
+                         .status = ResultRunStatus::completed,
+                         .savedUtcMillis = 0,
+                         .available = true,
+                         .unavailableReason = {},
+                         .strategyId = "sma-crossover",
+                         .universe = {"SYN"},
+                         .timeframe = "ohlcv-1d",
+                         .runRangeStartUtcMillis = 0,
+                         .runRangeEndUtcMillis = 0},
+      ResultCatalogEntry{.resultId = "unavailable-result",
+                         .displayName = "Unavailable result",
+                         .canonicalResultHash = {},
+                         .status = ResultRunStatus::incomplete,
+                         .savedUtcMillis = 0,
+                         .available = false,
+                         .unavailableReason = "artifact is missing",
+                         .strategyId = {},
+                         .universe = {"SYN"},
+                         .timeframe = {},
+                         .runRangeStartUtcMillis = 0,
+                         .runRangeEndUtcMillis = 0},
+  });
+
+  const auto statusIndex =
+      model.index(0, static_cast<int>(ResultCatalogModel::Column::status));
+  QCOMPARE(model.data(statusIndex).toString(), QString{"Running"});
+  const auto unavailableIndex =
+      model.index(2, static_cast<int>(ResultCatalogModel::Column::resultId));
+  QVERIFY(model.data(unavailableIndex, ResultCatalogModel::universeRole)
+              .toStringList()
+              .isEmpty());
+  QVERIFY(!model.data(QModelIndex{}).isValid());
+  QVERIFY(!model
+               .headerData(static_cast<int>(ResultCatalogModel::Column::count),
+                           Qt::Horizontal, Qt::DisplayRole)
+               .isValid());
+
+  auto proxy = ResultCatalogProxyModel{};
+  proxy.setSourceModel(&model);
+  proxy.setRunDateRangeFilter(true, QDate{1970, 1, 1}, QDate{1970, 1, 1});
+  QCOMPARE(proxy.rowCount(), 1);
+  QCOMPARE(proxy.index(0, 0).data().toString(), QString{"Running result"});
+}
 
 void ResultsTabTest::inaccessibleCatalogDisablesActionsAndRefreshRecovers() {
   QTemporaryDir directory;
@@ -258,11 +327,19 @@ void ResultsTabTest::emptyLibraryHasNoEnabledResultActions() {
   auto *open = tab.findChild<QPushButton *>("resultsOpenReplayButton");
   auto *remove = tab.findChild<QPushButton *>("resultsMoveToTrashButton");
   auto *rename = tab.findChild<QPushButton *>("resultsRenameButton");
+  auto *dateFilter = tab.findChild<QComboBox *>("resultsDateFilterCombo");
+  auto *fromDate = tab.findChild<QDateEdit *>("resultsFromDateEdit");
+  auto *toDate = tab.findChild<QDateEdit *>("resultsToDateEdit");
+  auto *runDateFilter = tab.findChild<QComboBox *>("resultsRunDateFilterCombo");
+  auto *runFromDate = tab.findChild<QDateEdit *>("resultsRunFromDateEdit");
+  auto *runToDate = tab.findChild<QDateEdit *>("resultsRunToDateEdit");
   QVERIFY(table != nullptr);
   QVERIFY(view != nullptr);
   QVERIFY(open != nullptr);
   QVERIFY(remove != nullptr);
   QVERIFY(rename != nullptr);
+  QVERIFY(dateFilter && fromDate && toDate && runDateFilter && runFromDate &&
+          runToDate);
   QVERIFY(bte::test::waitUntil(
       [&] { return (table->model()->rowCount()) == (0); }));
   QCOMPARE(table->model()->rowCount(), 0);
@@ -270,6 +347,18 @@ void ResultsTabTest::emptyLibraryHasNoEnabledResultActions() {
   QVERIFY(!open->isEnabled());
   QVERIFY(!remove->isEnabled());
   QVERIFY(!rename->isEnabled());
+  const auto savedDateBefore = QDateTime::currentDateTimeUtc().date();
+  dateFilter->setCurrentIndex(1);
+  const auto savedDateAfter = QDateTime::currentDateTimeUtc().date();
+  QCOMPARE(fromDate->date(), toDate->date());
+  QVERIFY(fromDate->date() == savedDateBefore ||
+          fromDate->date() == savedDateAfter);
+  const auto runDateBefore = QDateTime::currentDateTimeUtc().date();
+  runDateFilter->setCurrentIndex(1);
+  const auto runDateAfter = QDateTime::currentDateTimeUtc().date();
+  QCOMPARE(runFromDate->date(), runToDate->date());
+  QVERIFY(runFromDate->date() == runDateBefore ||
+          runFromDate->date() == runDateAfter);
   emit view->clicked();
   emit rename->clicked();
   emit remove->clicked();

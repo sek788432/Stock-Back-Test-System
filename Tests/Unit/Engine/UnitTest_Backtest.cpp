@@ -496,6 +496,36 @@ TEST(BacktestTest, cancellationIsObservedDuringActualBarValidation) {
   EXPECT_EQ(execution.error().code, bte::core::ErrorCode::cancelled);
 }
 
+TEST(BacktestTest, cancellationPrecedesExactSnapshotBarValidationErrors) {
+  const auto bar = makeFlatBar(1, 10.0);
+  auto request = bte::engine::BacktestRequest{
+      .bars = {bar},
+      .symbol = "SYN",
+      .initialCapitalMicrodollars = 1'000'000'000,
+      .quantityShares = 1,
+      .authoritativeBars = {bte::data::SnapshotBar{
+          .timestamp = bar.ts,
+          .openNanodollars = 10'000'000'000,
+          .highNanodollars = 11'000'000'000,
+          .lowNanodollars = 9'000'000'000,
+          .closeNanodollars = 11'000'000'000,
+          .volumeMicroshares = 1'000'000'000'000}},
+  };
+  const auto invalidExactInput = bte::engine::BacktestExecution::start(request);
+  ASSERT_FALSE(invalidExactInput.ok());
+  EXPECT_EQ(invalidExactInput.error().code,
+            bte::core::ErrorCode::invalidArgument);
+
+  bte::core::CancellationSource cancellation;
+  cancellation.requestCancellation();
+
+  const auto cancelledExactInput =
+      bte::engine::BacktestExecution::start(request, cancellation.token());
+
+  ASSERT_FALSE(cancelledExactInput.ok());
+  EXPECT_EQ(cancelledExactInput.error().code, bte::core::ErrorCode::cancelled);
+}
+
 TEST(BacktestTest, cancellationDuringStrategyCallbacksRollsBackCurrentSlice) {
   const auto oneBar = std::vector{makeFlatBar(2, 10.0)};
   const auto twoBars = std::vector{makeFlatBar(2, 10.0), makeFlatBar(3, 11.0)};

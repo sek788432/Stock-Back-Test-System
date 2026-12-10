@@ -2509,10 +2509,16 @@ void BacktestTabTest::applicationConfiguredRunnerRequiresSnapshotBeforeRun() {
   auto tab = bte::frontend::BacktestTab::createApplicationConfigured();
   auto *run = tab->findChild<QPushButton *>("backtestRunButton");
   auto *status = tab->findChild<QLabel *>("backtestSourceStatusLabel");
-  QVERIFY(run && status);
+  auto *runStatus = tab->findChild<QLabel *>("backtestStatusLabel");
+  QVERIFY(run && status && runStatus);
   QVERIFY(status->text().contains("Launch.sh"));
   QVERIFY(status->text().contains("No data snapshot is configured"));
   QVERIFY(!run->isEnabled());
+
+  run->setEnabled(true);
+  run->click();
+  QCOMPARE(runStatus->text(),
+           QString{"Cannot run — verify or configure a data snapshot first"});
 }
 
 void BacktestTabTest::
