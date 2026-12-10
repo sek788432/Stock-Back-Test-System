@@ -132,9 +132,36 @@ protected:
     });
   }
 
+  [[nodiscard]] bte::core::Result<bte::data::SnapshotSelection>
+  missingBarMultiFillSelection() const {
+    const auto built = bte::data::buildReleaseSnapshot({
+        .sourceDirectory = std::filesystem::path{BTE_TEST_SOURCE_DIR} /
+                           "Tests/Fixtures/ReplayMissingBarMultiFill",
+        .storeDirectory = root_ / "MissingBarData",
+        .symbols = {"SYN"},
+        .rowsPerSegment = 2,
+        .calendarHash = std::string(64, 'a'),
+        .splitManifestHash = std::string(64, 'b'),
+    });
+    if (!built.ok()) {
+      return built.error();
+    }
+    auto reader = bte::data::ReleaseSnapshotReader::open(
+        root_ / "MissingBarData", built.value().snapshotId);
+    if (!reader.ok()) {
+      return reader.error();
+    }
+    return reader.value()->select({
+        .symbols = {"SYN"},
+        .range = {.start = hour(0), .end = hour(7)},
+        .timeframe = "ohlcv-1h",
+    });
+  }
+
   [[nodiscard]] bte::core::Result<bte::engine::RecordedBacktestOutcome>
   recordSelection(const bte::data::SnapshotSelection &selection,
-                  const bte::strategy::SelectableStrategyPlan &plan) const {
+                  const bte::strategy::SelectableStrategyPlan &plan,
+                  std::filesystem::path dataStore = {}) const {
     auto bars = std::vector<bte::core::Bar>{};
     bars.reserve(selection.bars.size());
     for (const auto &bar : selection.bars) {
@@ -147,8 +174,10 @@ protected:
           .volume = static_cast<double>(bar.volumeMicroshares) / 1'000'000.0,
       });
     }
-    auto store =
-        bte::results::ResultStore::open(root_ / "Results", root_ / "Data");
+    if (dataStore.empty()) {
+      dataStore = root_ / "Data";
+    }
+    auto store = bte::results::ResultStore::open(root_ / "Results", dataStore);
     if (!store.ok()) {
       return store.error();
     }
@@ -628,6 +657,122 @@ TEST_F(ReplayBacktestDeterminism,
     }
     EXPECT_TRUE(replay.value()->seek(0));
   }
+}
+
+TEST_F(ReplayBacktestDeterminism,
+       sparseMultiFillFixtureMatchesFrozenFunctionalRecordsAndHash) {
+  const auto selection = missingBarMultiFillSelection();
+  ASSERT_TRUE(selection.ok()) << selection.error().message;
+  ASSERT_EQ(selection.value().bars.size(), 5U);
+  constexpr auto expectedBarHours = std::array{0, 1, 3, 4, 6};
+  for (std::size_t index = 0; index < expectedBarHours.size(); ++index) {
+    EXPECT_EQ(selection.value().bars[index].timestamp,
+              hour(expectedBarHours[index]));
+  }
+
+  const auto recorded = recordSelection(selection.value(), alternatingPlan(),
+                                        root_ / "MissingBarData");
+  ASSERT_TRUE(recorded.ok()) << recorded.error().message;
+  ASSERT_TRUE(recorded.value().backtest.has_value());
+  EXPECT_EQ(recorded.value().backtest->barsProcessed, 5U);
+  ASSERT_EQ(recorded.value().backtest->fills.size(), 4U);
+  constexpr auto fillHours = std::array{1, 3, 4, 6};
+  constexpr auto fillPrices = std::array<std::int64_t, 4>{
+      100'010'000'000, 99'990'000'000, 100'010'000'000, 99'990'000'000};
+  for (std::size_t index = 0; index < fillHours.size(); ++index) {
+    const auto &fill = recorded.value().backtest->fills[index];
+    EXPECT_EQ(fill.timestamp, hour(fillHours[index]));
+    EXPECT_EQ(fill.priceNanodollars, fillPrices[index]);
+    EXPECT_EQ(fill.side, index % 2 == 0 ? bte::engine::BacktestOrderSide::buy
+                                        : bte::engine::BacktestOrderSide::sell);
+  }
+
+  auto store = bte::results::ResultStore::open(root_ / "Results",
+                                               root_ / "MissingBarData");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  const auto opened =
+      store.value()->openResult(recorded.value().persisted.resultId);
+  ASSERT_TRUE(opened.ok()) << opened.error().message;
+  // The sequence and ledger below are independent expected functional records;
+  // the fixed hash also guards canonical framing and every persisted field.
+  EXPECT_EQ(opened.value().canonicalResultHash,
+            "58a417196a79d53ed986cfa227ff5e2bf97f618a618763bed0417669b157cec9");
+  EXPECT_EQ(opened.value().descriptor.dataSelection,
+            selection.value().identity);
+  ASSERT_EQ(opened.value().records.size(), 19U);
+  constexpr auto expectedOrderHours = std::array{0, 1, 3, 4, 6};
+  constexpr auto expectedOrderSides =
+      std::array{bte::results::OrderSide::buy, bte::results::OrderSide::sell,
+                 bte::results::OrderSide::buy, bte::results::OrderSide::sell,
+                 bte::results::OrderSide::buy};
+  constexpr auto expectedPortfolioHours = std::array{0, 1, 3, 4, 6};
+  constexpr auto expectedCash =
+      std::array<std::int64_t, 5>{10'000'000'000, 8'999'900'000, 9'999'800'000,
+                                  8'999'700'000, 9'999'600'000};
+  constexpr auto expectedMarketValue =
+      std::array<std::int64_t, 5>{0, 1'010'000'000, 0, 1'010'000'000, 0};
+  constexpr auto expectedEquity =
+      std::array<std::int64_t, 5>{10'000'000'000, 10'009'900'000, 9'999'800'000,
+                                  10'009'700'000, 9'999'600'000};
+  constexpr auto expectedPositions =
+      std::array<std::int64_t, 5>{0, 10, 0, 10, 0};
+  constexpr auto expectedPnl =
+      std::array<std::int64_t, 5>{0, 9'900'000, -200'000, 9'700'000, -400'000};
+  auto orderIndex = std::size_t{0};
+  auto fillIndex = std::size_t{0};
+  auto costIndex = std::size_t{0};
+  auto warningCount = std::size_t{0};
+  auto portfolioIndex = std::size_t{0};
+  for (const auto &record : opened.value().records) {
+    EXPECT_EQ(record.sequence, static_cast<std::uint64_t>(
+                                   &record - opened.value().records.data()));
+    EXPECT_EQ(record.symbol, "SYN");
+    if (record.family == bte::results::RecordFamily::order) {
+      ASSERT_LT(orderIndex, expectedOrderHours.size());
+      EXPECT_EQ(record.timestamp, hour(expectedOrderHours[orderIndex]));
+      EXPECT_EQ(record.side, expectedOrderSides[orderIndex]);
+      EXPECT_EQ(record.quantityShares, 10);
+      EXPECT_FALSE(record.priceNanodollars.has_value());
+      ++orderIndex;
+    } else if (record.family == bte::results::RecordFamily::fill) {
+      ASSERT_LT(fillIndex, fillHours.size());
+      EXPECT_EQ(record.timestamp, hour(fillHours[fillIndex]));
+      EXPECT_EQ(record.side, expectedOrderSides[fillIndex]);
+      EXPECT_EQ(record.quantityShares, 10);
+      EXPECT_EQ(record.priceNanodollars, fillPrices[fillIndex]);
+      EXPECT_EQ(record.amountMicrodollars,
+                fillIndex % 2 == 0 ? 1'000'100'000 : 999'900'000);
+      ++fillIndex;
+    } else if (record.family == bte::results::RecordFamily::cost) {
+      ASSERT_LT(costIndex, fillHours.size());
+      EXPECT_EQ(record.timestamp, hour(fillHours[costIndex]));
+      EXPECT_EQ(record.side, expectedOrderSides[costIndex]);
+      EXPECT_EQ(record.quantityShares, 10);
+      EXPECT_EQ(record.amountMicrodollars, 100'000);
+      EXPECT_EQ(record.text, "slippage");
+      ++costIndex;
+    } else if (record.family == bte::results::RecordFamily::warning) {
+      EXPECT_EQ(record.timestamp, hour(0));
+      EXPECT_EQ(record.text, "dividendAccounting=excluded; price-return only");
+      ++warningCount;
+    } else {
+      ASSERT_EQ(record.family, bte::results::RecordFamily::portfolio);
+      ASSERT_LT(portfolioIndex, expectedPortfolioHours.size());
+      EXPECT_EQ(record.timestamp, hour(expectedPortfolioHours[portfolioIndex]));
+      EXPECT_EQ(record.cashMicrodollars, expectedCash[portfolioIndex]);
+      EXPECT_EQ(record.marketValueMicrodollars,
+                expectedMarketValue[portfolioIndex]);
+      EXPECT_EQ(record.equityMicrodollars, expectedEquity[portfolioIndex]);
+      EXPECT_EQ(record.positionShares, expectedPositions[portfolioIndex]);
+      EXPECT_EQ(record.pnlMicrodollars, expectedPnl[portfolioIndex]);
+      ++portfolioIndex;
+    }
+  }
+  EXPECT_EQ(orderIndex, expectedOrderHours.size());
+  EXPECT_EQ(fillIndex, fillHours.size());
+  EXPECT_EQ(costIndex, fillHours.size());
+  EXPECT_EQ(warningCount, 1U);
+  EXPECT_EQ(portfolioIndex, expectedPortfolioHours.size());
 }
 
 TEST_F(ReplayBacktestDeterminism,

@@ -2,6 +2,7 @@
 
 #include "Bte/Core/CanonicalJson.h"
 #include "Bte/Core/Digest.h"
+#include "DesktopTabStyle.h"
 #include "PythonSourceEditor.h"
 
 #include <QBoxLayout>
@@ -15,13 +16,16 @@
 #include <QFuture> // IWYU pragma: keep
 #include <QFutureWatcher>
 #include <QLabel>
+#include <QLockFile>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScrollArea>
 #include <QSettings>
 #include <QSizePolicy>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QStandardPaths>
 #include <QStringDecoder>
 #include <QTimer>
@@ -32,6 +36,7 @@
 #include <QtCore/Qt>
 #include <QtCore/qbytearray.h>
 #include <QtCore/qcoreapplication.h>
+#include <QtCore/qfiledevice.h>
 #include <QtCore/qiodevice.h>
 #include <QtCore/qsize.h>
 #include <QtGlobal>
@@ -120,6 +125,30 @@ QString normalizedSource(QString source) {
   source.replace('\r', '\n');
   return source;
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
+
+core::Result<std::optional<std::string>>
+draftDiskFingerprint(const std::filesystem::path &path) {
+  std::error_code error;
+  const auto exists = std::filesystem::exists(path, error);
+  if (error) {
+    return core::makeError(core::ErrorCode::permissionDenied,
+                           "Unable to inspect the Strategy draft file");
+  }
+  if (!exists) {
+    return std::optional<std::string>{};
+  }
+  QFile file{QString::fromStdString(path.string())};
+  if (!file.open(QIODevice::ReadOnly)) {
+    return core::makeError(core::ErrorCode::permissionDenied,
+                           "Unable to read the Strategy draft file");
+  }
+  const auto bytes = file.readAll();
+  if (file.error() != QFileDevice::NoError) {
+    return core::makeError(core::ErrorCode::permissionDenied,
+                           "Unable to read the complete Strategy draft file");
+  }
+  return std::optional<std::string>{core::sha256(bytes.toStdString())};
+}
 
 std::optional<StrategyDraft> readDraft(const std::filesystem::path &path) {
   QFile file{QString::fromStdString(path.string())};
@@ -280,6 +309,8 @@ struct StrategyTab::State final {
   QFutureWatcher<ValidationResult> validationWatcher;
   core::CancellationSource validationCancellation;
   QString savedFingerprint;
+  std::optional<std::string> savedDiskFingerprint;
+  bool savedDiskFingerprintAvailable = true;
   std::uint64_t draftGeneration = 0;
   std::uint64_t validationGeneration = 0;
   bool loadingDraft = false;
@@ -415,8 +446,21 @@ StrategyTab::StrategyTab(std::filesystem::path draftDirectory,
 }
 
 void StrategyTab::buildUi() {
-  auto *root = std::make_unique<QVBoxLayout>(this).release();
-  root->setContentsMargins(18, 16, 18, 18);
+  setObjectName("pythonStrategyTab");
+  setAccessibleName(tr("Python Strategy"));
+  setStyleSheet(desktopTabStyleSheet());
+  auto *pageLayout = std::make_unique<QVBoxLayout>(this).release();
+  pageLayout->setContentsMargins(0, 0, 0, 0);
+  auto *scrollArea = std::make_unique<QScrollArea>(this).release();
+  scrollArea->setObjectName("pythonStrategyScrollArea");
+  scrollArea->setWidgetResizable(true);
+  scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  auto *content = std::make_unique<QWidget>().release();
+  content->setObjectName("pythonStrategyScrollContent");
+  auto *root = std::make_unique<QVBoxLayout>(content).release();
+  root->setContentsMargins(20, 16, 20, 20);
+  root->setSpacing(12);
+  pageLayout->addWidget(scrollArea);
   auto *title = std::make_unique<QLabel>(tr("Python Strategy"), this).release();
   title->setObjectName("pythonStrategyTitleLabel");
   title->setAccessibleName(title->text());
@@ -437,6 +481,7 @@ void StrategyTab::buildUi() {
 
   auto *workspace = std::make_unique<QWidget>(this).release();
   workspace->setObjectName("pythonStrategyWorkspace");
+  workspace->setAccessibleName(tr("Python Strategy workspace"));
   state_->workspaceLayout =
       std::make_unique<QBoxLayout>(QBoxLayout::TopToBottom, workspace)
           .release();
@@ -445,6 +490,7 @@ void StrategyTab::buildUi() {
 
   state_->parameters = std::make_unique<QWidget>(workspace).release();
   state_->parameters->setObjectName("pythonStrategyParameters");
+  state_->parameters->setAccessibleName(tr("Strategy parameters"));
   state_->parameters->setStyleSheet(
       "QWidget#pythonStrategyParameters {"
       " background: palette(alternate-base);"
@@ -487,6 +533,7 @@ void StrategyTab::buildUi() {
 
   auto *actions = std::make_unique<QWidget>(this).release();
   actions->setObjectName("pythonStrategyActions");
+  actions->setAccessibleName(tr("Python Strategy actions"));
   auto *actionLayout = std::make_unique<QHBoxLayout>(actions).release();
   actionLayout->setContentsMargins(0, 0, 0, 0);
   actionLayout->setSpacing(8);
@@ -545,12 +592,6 @@ void StrategyTab::buildUi() {
   state_->useInBacktest->setAccessibleName(tr("Use Python draft in Backtest"));
   state_->useInBacktest->setProperty("visualRole", "primary");
   state_->useInBacktest->setMinimumHeight(40);
-  state_->useInBacktest->setStyleSheet(
-      "QPushButton#pythonStrategyUseInBacktestButton {"
-      " background-color: #2864A5; color: white; border: 0;"
-      " border-radius: 6px; padding: 8px 16px; font-weight: 600; }"
-      "QPushButton#pythonStrategyUseInBacktestButton:disabled {"
-      " background-color: palette(mid); color: palette(midlight); }");
   actionLayout->addWidget(fileActions);
   actionLayout->addWidget(separator);
   actionLayout->addWidget(validationActions);
@@ -569,9 +610,11 @@ void StrategyTab::buildUi() {
   state_->workspaceLayout->addWidget(state_->parameters);
   state_->workspaceLayout->addWidget(state_->editor, 1);
   root->addWidget(workspace, 1);
+  scrollArea->setWidget(content);
 
   auto *statusStrip = std::make_unique<QWidget>(this).release();
   statusStrip->setObjectName("pythonStrategyStatusStrip");
+  statusStrip->setAccessibleName(tr("Draft and validation status"));
   auto *statusLayout = std::make_unique<QHBoxLayout>(statusStrip).release();
   statusLayout->setContentsMargins(0, 0, 0, 0);
   statusLayout->setSpacing(16);
@@ -711,6 +754,15 @@ void StrategyTab::restoreSavedDraft() {
   auto draft = readDraft(currentPath);
   auto warning = QString{};
   auto preserveUnrecoverableDrafts = false;
+  const auto diskFingerprint = draftDiskFingerprint(currentPath);
+  state_->savedDiskFingerprintAvailable = diskFingerprint.ok();
+  if (diskFingerprint.ok()) {
+    state_->savedDiskFingerprint = diskFingerprint.value();
+  } else {
+    state_->savedDiskFingerprint.reset();
+    warning = tr("The current draft could not be checked; saving is disabled "
+                 "until it can be read.");
+  }
   if (!draft.has_value()) {
     const auto currentExists = std::filesystem::exists(currentPath);
     draft = readDraft(previousPath);
@@ -731,9 +783,11 @@ void StrategyTab::restoreSavedDraft() {
     state_->slowPeriod->setValue(draft->slowPeriod);
     state_->quantity->setValue(draft->quantity);
     state_->savedFingerprint = fingerprint(*draft);
+    state_->draftStatus->setText(tr("Draft restored"));
   } else if (preserveUnrecoverableDrafts) {
     state_->editor->clear();
     state_->savedFingerprint = fingerprint(currentDraft(*state_));
+    state_->draftStatus->setText(tr("Draft recovery unavailable"));
   } else {
     state_->editor->setPlainText(QString::fromUtf8(sampleSource));
     state_->savedFingerprint = {};
@@ -756,8 +810,10 @@ void StrategyTab::markDraftChanged() {
   ++state_->draftGeneration;
   setDiagnosticsText({});
   state_->draftStatus->setText(tr("Draft has unsaved changes"));
-  state_->status->setText(
-      tr("Draft changed; validate again to check this version."));
+  if (!state_->validationWatcher.isRunning()) {
+    state_->status->setText(
+        tr("Draft changed; validate again to check this version."));
+  }
   state_->draftTimer->start();
 }
 
@@ -900,6 +956,9 @@ bool StrategyTab::autosaveDraft() {
   if (state_->preserveUnrecoverableDrafts) {
     return true;
   }
+  if (fingerprint(currentDraft(*state_)) == state_->savedFingerprint) {
+    return true;
+  }
   return saveDraft();
 }
 
@@ -916,6 +975,42 @@ bool StrategyTab::saveDraft() {
   const auto currentPath = state_->draftDirectory / "python-draft.json";
   const auto previousPath =
       state_->draftDirectory / "python-draft.previous.json";
+  if (!state_->savedDiskFingerprintAvailable) {
+    state_->draftStatus->setText(tr(
+        "Draft was not saved because its disk version could not be checked"));
+    return false;
+  }
+  std::error_code directoryError;
+  std::filesystem::create_directories(state_->draftDirectory, directoryError);
+  if (directoryError) {
+    state_->draftStatus->setText(
+        tr("Cannot create the local Strategy draft folder"));
+    return false;
+  }
+  QLockFile writeLock{QString::fromStdString(
+      (state_->draftDirectory / "python-draft.lock").string())};
+  if (!writeLock.tryLock(0)) {
+    state_->draftStatus->setText(
+        tr("Draft was not saved because another window is saving it; retry "
+           "shortly"));
+    return false;
+  }
+  const auto currentDiskFingerprint = draftDiskFingerprint(currentPath);
+  if (!currentDiskFingerprint.ok()) {
+    state_->draftStatus->setText(tr(
+        "Draft was not saved because its disk version could not be checked"));
+    return false;
+  }
+  if (currentDiskFingerprint.value() != state_->savedDiskFingerprint) {
+    state_->draftStatus->setText(
+        tr("Draft was not saved because it changed in another window. Your "
+           "edits are still here; reopen the current draft before saving."));
+    return false;
+  }
+  if (fingerprint(draft) == state_->savedFingerprint) {
+    state_->draftStatus->setText(tr("Draft saved"));
+    return true;
+  }
   if (const auto previous = readDraft(currentPath); previous.has_value()) {
     if (!writeAtomically(previousPath, draftBytes(*previous))) {
       state_->draftStatus->setText(
@@ -923,12 +1018,15 @@ bool StrategyTab::saveDraft() {
       return false;
     }
   }
-  if (!writeAtomically(currentPath, draftBytes(draft))) {
+  const auto bytes = draftBytes(draft);
+  if (!writeAtomically(currentPath, bytes)) {
     state_->draftStatus->setText(
         tr("Cannot atomically write the Strategy draft"));
     return false;
   }
   state_->savedFingerprint = fingerprint(draft);
+  state_->savedDiskFingerprint = core::sha256(bytes.toStdString());
+  state_->savedDiskFingerprintAvailable = true;
   state_->preserveUnrecoverableDrafts = false;
   state_->draftStatus->setText(tr("Draft saved"));
   return true;

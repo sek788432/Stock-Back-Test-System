@@ -5,15 +5,14 @@
 #include "Bte/Frontend/ResultsTab.h"
 #include "Bte/Frontend/StrategyTab.h"
 
-#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QObject>
-#include <QStatusBar>
 #include <QString>
 #include <QtCore/Qt>
 #include <QtCore/qtenvironmentvariables.h>
 #include <QtGui/qaction.h>
+#include <QtWidgets/qmenu.h>
 
 #include <memory>
 
@@ -46,6 +45,36 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   setStyleSheet(R"(
         QMainWindow {
             background: #07111b;
+        }
+        QPushButton, QToolButton {
+            background: #0d1d2c;
+            border: 1px solid #34536e;
+            border-radius: 6px;
+            color: #dce9f5;
+            min-height: 30px;
+            padding: 5px 12px;
+        }
+        QPushButton:hover:enabled, QToolButton:hover:enabled {
+            background: #1a3145;
+            border-color: #52728e;
+        }
+        QPushButton:disabled, QToolButton:disabled {
+            background: #263747;
+            border-color: #3b5062;
+            color: #8394a4;
+        }
+        QPushButton:focus, QToolButton:focus, QComboBox:focus,
+        QDateEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus,
+        QLineEdit:focus, QPlainTextEdit:focus, QTableWidget:focus {
+            border: 2px solid #7ed6c3;
+        }
+        #pythonStrategyUseInBacktestButton:enabled {
+            background: #1e91a0;
+            border-color: #41b5bd;
+            color: #ffffff;
+        }
+        #pythonStrategyUseInBacktestButton:hover:enabled {
+            background: #27aaba;
         }
         QMenuBar {
             background: #07111b;
@@ -87,17 +116,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
             background: #0f2030;
             color: #dce9f5;
         }
-        QStatusBar {
-            background: #07111b;
-            border-top: 1px solid #22384f;
-            color: #89a6bd;
-        }
     )");
 
-  menuBar()->addMenu(tr("&File"));
-  menuBar()->addMenu(tr("&Strategy"));
-  menuBar()->addMenu(tr("&Data"));
-  menuBar()->addMenu(tr("&View"));
   auto *helpMenu = menuBar()->addMenu(tr("&Help"));
   auto *buildInformationAction = helpMenu->addAction(tr("Build Information"));
   buildInformationAction->setObjectName("buildInformationAction");
@@ -153,8 +173,6 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
       [strategies](int) { static_cast<void>(strategies->autosaveDraft()); });
   tabs_->setCurrentIndex(1);
   setCentralWidget(tabs_);
-
-  statusBar()->showMessage(tr("Ready"));
 }
 
 } // namespace bte::app

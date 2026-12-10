@@ -237,6 +237,48 @@ data.
 [`DataLayer.md`](../Specs/DataLayer.md), and
 [`EngineReplayPnL.md`](../Specs/EngineReplayPnL.md).
 
+## Published snapshot retention
+
+**Current decision.** Every published Release Snapshot retains all of its
+segments independently of Result references until that snapshot is explicitly
+removed. Historical Result reads validate the persisted spans rather than
+requiring unrelated segments to remain available.
+
+**Why.** A snapshot selected for a new Backtest must not become unusable when
+an unrelated Result is purged, while existing Results retain their exact data.
+
+**Important rejected alternatives.** Retaining only Result-pinned segments
+breaks future use of a published snapshot. Retaining only one active snapshot
+would require a durable active-snapshot switch and could invalidate other
+published snapshots without an explicit removal.
+
+**Consequences.** Published snapshots consume storage until explicitly
+removed. Snapshot publication and Result retention must coordinate so that
+segment reclamation cannot race publication; legacy published snapshots need
+the same protection.
+
+**Owning specification.** [`DataLayer.md`](../Specs/DataLayer.md).
+
+## Extract generation publication
+
+**Current decision.** A request with any zero-row symbol publishes nothing
+and exits unsuccessfully. Successful extraction publishes a complete staged
+directory and its manifest as one generation.
+
+**Why.** A partial refresh or an empty alias must not invalidate the prior
+release input or silently remove a symbol.
+
+**Important rejected alternatives.** Publishing nonempty symbols while
+deleting zero-row outputs would change the data generation despite a failing
+exit status. Replacing CSV files one by one permits a crash to leave their
+manifest inconsistent.
+
+**Consequences.** Replacing an existing generation requires an atomic
+directory exchange on the host filesystem; hosts without that capability must
+fail without changing the current generation.
+
+**Owning specification.** [`DataLayer.md`](../Specs/DataLayer.md).
+
 ## Agent authority and repository layout
 
 **Current decision.** `.agents/skills` is the only project-skill directory.
@@ -403,15 +445,23 @@ readable after an explicit copy migration.
 **Current decision.** Every submitted revision must pass the full-tree project
 standards audit, all registered tests, complete-project clang-tidy/cppcheck/
 IWYU/scan-build analysis, separate ASan/UBSan/LSan and TSan jobs, and 98 percent
-changed-line plus 90 percent changed-branch coverage. `RunQuality.sh` is the
-matching local entry point. The CI coverage job uses its Clang source-based
-profile and report pipeline on the supported macOS arm64 target, with verified
-locked managed Python runtime artifacts so successful Python Strategy paths
-are measured. Changed-line and branch thresholds remain the same as the local
-quality workflow. External actions use immutable commit SHAs,
-checkout credentials are not persisted, and coverage dependencies use an exact
-hash-locked closure. Generated reports stay untracked and CI publishes
-per-commit evidence.
+changed-line plus 90 percent changed-branch coverage. On macOS, the merge gate
+also repeats `ManagedWorkerProcessTest.reportsSpawnSetupFailuresAndReleasesEveryDescriptor`
+three times after the full CTest suite to catch intermittent process setup
+failures. `RunQuality.sh` is the matching local entry point. The CI coverage job
+uses its Clang source-based profile and report pipeline on the supported macOS
+arm64 target, with verified locked managed Python runtime artifacts so
+successful Python Strategy paths are measured. Changed-line and branch
+thresholds remain the same as the local quality workflow. Both changed-code
+gates use the resolved merge base of the requested base and submitted head,
+then compare that merge-base tree with the head tree (`base...head`). The
+workflow passes the resolved commit to both diff-cover and the changed-branch
+checker. The aggregate check is named `Merge gate (all required checks)` for
+pull requests and `Post-merge verification` for pushes, so post-merge results
+remain visible without being mistaken for a pre-merge decision. External
+actions use immutable commit SHAs, checkout credentials are not persisted, and
+coverage dependencies use an exact hash-locked closure. Generated reports stay
+untracked and CI publishes per-commit evidence.
 
 The line-hit merge removes a gcovr noncode record only when a readable source
 and LLVM DA records for that file establish that the line is not compiler-mapped,
@@ -422,6 +472,9 @@ all records to avoid ambiguous multiline lexical context. Physical source line
 numbers use newline splitting. Missing evidence, macro definitions, executable
 lines, compiler-mapped zero-hit lines, and excluded records are preserved. The
 98/90 percent thresholds and all branch/decision data remain unchanged.
+LLVM-mapped executable lines missing from gcovr are added with their actual
+compiler hit counts, including zero hits; an omitted source record must not
+remove changed executable code from the coverage denominator.
 
 **Why.** A diff-only standards check can hide existing violations, while
 changed-unit analysis cannot prove the submitted toolchain still accepts the
@@ -429,6 +482,11 @@ whole project. Diff coverage measures the behavior introduced by a change
 without redistributing historic test debt. Independent analyzers, sanitizers,
 and line-oriented rules catch different defect classes; no one layer can claim
 semantic completeness.
+
+The merge-base range keeps line and branch denominators aligned on ancestor,
+diverged, and same-tree histories. A two-tip tree comparison was rejected
+because independently created commits can produce identical trees while the
+submitted head still contains changed lines relative to their shared ancestor.
 
 gcovr can introduce uncovered pseudo-lines while converting LLVM source-based
 profiles, including comments and conditional directives that LLVM does not map
@@ -459,6 +517,33 @@ with the application. Gate changes require an approved update to this entry,
 the owning specification, focused tests, and review.
 
 **Owning specification.** [`CiDevFlow.md`](../Specs/CiDevFlow.md).
+
+## Strategy draft cross-instance conflicts
+
+**Current decision.** Strategy draft saves compare the current file with the
+version loaded or last saved by that window while holding a cross-process
+write lock. If another instance has changed the file, the stale window refuses
+to overwrite it and retains its in-memory edits. Unchanged saves do not rotate
+the previous valid generation.
+
+**Why.** A draft is the user's only recoverable local Strategy work. A stale
+window must not silently erase a newer draft or replace its distinct recovery
+copy.
+
+**Important rejected alternatives.** Last-writer-wins was rejected because a
+save from an inactive window can destroy newer work. An automatic merge was
+rejected because source and parameter edits have no reliable conflict-free
+merge semantics. A save-time overwrite prompt was rejected because autosave
+cannot safely wait for a modal choice and should preserve the current window's
+edits without silently changing disk state.
+
+**Consequences.** After a detected conflict, the visible file remains the
+newer disk draft and the stale window keeps its edits for copying or later
+reconciliation. The user must reopen the current draft before saving a new
+generation. The previous valid generation changes only after a conflict-free
+save.
+
+**Owning specification.** [`StrategyAuthoring.md`](../Specs/StrategyAuthoring.md).
 
 ## Canonical documentation boundaries
 

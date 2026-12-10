@@ -1,11 +1,15 @@
 #include "Bte/Frontend/ReplayTab.h"
+#include "ReplayPreviewRequestsTestHooks.h"
 
 #include "Bte/Bindings/ReplayDataLoader.h"
 #include "Bte/Core/Digest.h"
 #include "Bte/Frontend/QtChartsCandlestickView.h"
 
+#include "ColorContrastTest.h"
+#include "ReplayDataLoaderTestHooks.h"
 #include "WaitUntil.h"
 
+#include <QAccessible>
 #include <QApplication>
 #include <QChart>
 #include <QChartView>
@@ -13,6 +17,7 @@
 #include <QDateEdit>
 #include <QDateTimeAxis>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QGroupBox>
 #include <QImage>
 #include <QLabel>
@@ -21,6 +26,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QShowEvent>
 #include <QSlider>
 #include <QSplitter>
 #include <QTableWidget>
@@ -40,6 +46,38 @@
 #include <vector>
 
 namespace {
+
+bool loadPreview(bte::frontend::ReplayTab &tab) {
+  auto *button = tab.findChild<QPushButton *>("replayLoadButton");
+  if (button == nullptr) {
+    return false;
+  }
+  QTest::mouseClick(button, Qt::LeftButton);
+  QElapsedTimer timer;
+  timer.start();
+  while (!button->isEnabled() && timer.elapsed() < 5000) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    QTest::qWait(10);
+  }
+  return button->isEnabled();
+}
+
+class ScopedReplayCsvDirectoryOverride final {
+public:
+  explicit ScopedReplayCsvDirectoryOverride(std::filesystem::path directory) {
+    bte::bindings::testing::setReplayCsvDataDirectoryForTests(
+        std::move(directory));
+  }
+
+  ~ScopedReplayCsvDirectoryOverride() {
+    bte::bindings::testing::clearReplayCsvDataDirectoryForTests();
+  }
+
+  ScopedReplayCsvDirectoryOverride(const ScopedReplayCsvDirectoryOverride &) =
+      delete;
+  ScopedReplayCsvDirectoryOverride &
+  operator=(const ScopedReplayCsvDirectoryOverride &) = delete;
+};
 
 class ScopedCurrentDirectory final {
 public:
@@ -83,6 +121,21 @@ class ReplayTabTest final : public QObject {
   Q_OBJECT
 
 private slots:
+  void setupToggleShowsAContrastingKeyboardFocusIndicator();
+  void replayPageShowsAContrastingKeyboardFocusIndicator();
+  void replayPageFocusIndicatorTracksKeyboardFocusLoss();
+  void replayPageShowEventPreservesFocusIndicator();
+  void replayPageFocusIndicatorDoesNotMaskAccessibleChildHitTesting();
+  void replayTransportButtonBorderMeetsTheControlContrastTarget();
+  void replayProgressIndicatorMeetsTheControlContrastTarget();
+  void splitterHandleMeetsTheControlContrastTarget();
+  void expandedSetupKeepsControlsReachableAtWindowSizes();
+  void previewLoadsOnlyOnExplicitRequestAndReportsFailure();
+  void cancelingPreviewForSettingsChangeRestoresLoadButton();
+  void cancelingPreviewForResultOpenRestoresLoadButton();
+  void unavailableCatalogKeepsLoadDisabledAfterSettingsChange();
+  void reportsAnUnavailableSymbolCatalog();
+  void selectsAaplWhenTheSourceCatalogContainsIt();
   void exposesReplaySetupControls();
   void unsupportedSourcesDisableReplaySetup();
   void unavailableSourceCatalogDisablesReplaySetup();
@@ -100,6 +153,7 @@ private slots:
   void speedSelectionsUpdatePlaybackInterval();
   void keyboardControlsStepAndTogglePlayback();
   void emptyAndCompletedPlaybackBoundariesRemainStable();
+  void playbackControlsReflectLoadedAndReachedReplayState();
   void chartFirstLayoutIsCollapsibleAdjustableAndUsesMostOfTheViewport();
   void expandedSetupFitsAndCanBeReachedAtSupportedWindowSizes();
   void collapsedSetupKeepsModeSourceAndResultStatusVisible();
@@ -274,8 +328,16 @@ void ReplayTabTest::exposesPlaybackControls() {
   const bte::frontend::ReplayTab tab;
 
   QVERIFY(tab.findChild<QToolButton *>("replayStepBackButton") != nullptr);
-  QVERIFY(tab.findChild<QToolButton *>("replayPlayPauseButton") != nullptr);
-  QVERIFY(tab.findChild<QToolButton *>("replayStepForwardButton") != nullptr);
+  const auto *stepBack = tab.findChild<QToolButton *>("replayStepBackButton");
+  const auto *playPause = tab.findChild<QToolButton *>("replayPlayPauseButton");
+  const auto *stepForward =
+      tab.findChild<QToolButton *>("replayStepForwardButton");
+  QVERIFY(stepBack != nullptr);
+  QVERIFY(playPause != nullptr);
+  QVERIFY(stepForward != nullptr);
+  QCOMPARE(stepBack->accessibleName(), QString{"Step back"});
+  QCOMPARE(playPause->accessibleName(), QString{"Play"});
+  QCOMPARE(stepForward->accessibleName(), QString{"Step forward"});
 
   const auto *speedCombo = tab.findChild<QComboBox *>("replaySpeedCombo");
   QVERIFY(speedCombo != nullptr);
@@ -295,9 +357,9 @@ void ReplayTabTest::exposesPlaybackControls() {
   QVERIFY(zoomOutButton != nullptr);
   QVERIFY(zoomInButton != nullptr);
   QVERIFY(zoomResetButton != nullptr);
-  QCOMPARE(zoomOutButton->text(), QString{"Out"});
-  QCOMPARE(zoomInButton->text(), QString{"In"});
-  QCOMPARE(zoomResetButton->text(), QString{"Reset"});
+  QCOMPARE(zoomOutButton->text(), QString{"Zoom out"});
+  QCOMPARE(zoomInButton->text(), QString{"Zoom in"});
+  QCOMPARE(zoomResetButton->text(), QString{"Reset zoom"});
   const auto *follow = tab.findChild<QToolButton *>("replayFollowLatestButton");
   const auto *fit = tab.findChild<QToolButton *>("replayFitReachedBarsButton");
   QVERIFY(follow != nullptr);
@@ -392,8 +454,65 @@ void ReplayTabTest::exposesChartAndPortfolioPlaceholders() {
   QVERIFY(tab.findChild<QTableWidget *>("replayTradeLogTable") != nullptr);
 }
 
+void ReplayTabTest::playbackControlsReflectLoadedAndReachedReplayState() {
+  bte::frontend::ReplayTab tab;
+  auto *chartView = tab.findChild<bte::frontend::QtChartsCandlestickView *>(
+      "replayCandlestickChartView");
+  auto *emptyState = tab.findChild<QLabel *>("replayChartEmptyStateLabel");
+  auto *stepBack = tab.findChild<QToolButton *>("replayStepBackButton");
+  auto *playPause = tab.findChild<QToolButton *>("replayPlayPauseButton");
+  auto *stepForward = tab.findChild<QToolButton *>("replayStepForwardButton");
+  auto *seekSlider = tab.findChild<QSlider *>("replaySeekSlider");
+  auto *zoomOut = tab.findChild<QToolButton *>("replayZoomOutButton");
+  auto *zoomIn = tab.findChild<QToolButton *>("replayZoomInButton");
+  auto *zoomReset = tab.findChild<QToolButton *>("replayZoomResetButton");
+  QVERIFY(chartView && emptyState && stepBack && playPause && stepForward &&
+          seekSlider && zoomOut && zoomIn && zoomReset);
+  QVERIFY(!stepBack->isEnabled());
+  QVERIFY(!playPause->isEnabled());
+  QVERIFY(!stepForward->isEnabled());
+  QVERIFY(!seekSlider->isEnabled());
+  QVERIFY(!zoomOut->isEnabled());
+  QVERIFY(!zoomIn->isEnabled());
+  QVERIFY(!zoomReset->isEnabled());
+
+  QVERIFY(loadPreview(tab));
+  QCOMPARE(chartView->candleCount(), 0U);
+  QVERIFY(emptyState->text().contains("Press Play or Step forward"));
+  QVERIFY(!stepBack->isEnabled());
+  QVERIFY(playPause->isEnabled());
+  QVERIFY(stepForward->isEnabled());
+  QVERIFY(!seekSlider->isEnabled());
+  QVERIFY(!zoomOut->isEnabled());
+  QVERIFY(!zoomIn->isEnabled());
+  QVERIFY(!zoomReset->isEnabled());
+
+  QTest::mouseClick(stepForward, Qt::LeftButton);
+
+  QCOMPARE(chartView->candleCount(), 1U);
+  QVERIFY(emptyState->isHidden());
+  QVERIFY(stepBack->isEnabled());
+  QVERIFY(playPause->isEnabled());
+  QVERIFY(stepForward->isEnabled());
+  QVERIFY(zoomOut->isEnabled());
+  QVERIFY(zoomIn->isEnabled());
+  QVERIFY(zoomReset->isEnabled());
+
+  QTest::mouseClick(stepBack, Qt::LeftButton);
+
+  QCOMPARE(chartView->candleCount(), 0U);
+  QVERIFY(!emptyState->isHidden());
+  QVERIFY(!stepBack->isEnabled());
+  QVERIFY(playPause->isEnabled());
+  QVERIFY(stepForward->isEnabled());
+  QVERIFY(!zoomOut->isEnabled());
+  QVERIFY(!zoomIn->isEnabled());
+  QVERIFY(!zoomReset->isEnabled());
+}
+
 void ReplayTabTest::stepForwardAppendsOneCandle() {
   bte::frontend::ReplayTab tab;
+  QVERIFY(loadPreview(tab));
 
   auto *stepForwardButton =
       tab.findChild<QToolButton *>("replayStepForwardButton");
@@ -420,6 +539,7 @@ void ReplayTabTest::stepForwardAppendsOneCandle() {
 
 void ReplayTabTest::stepForwardUpdatesPortfolioSnapshot() {
   bte::frontend::ReplayTab tab;
+  QVERIFY(loadPreview(tab));
 
   auto *stepForwardButton =
       tab.findChild<QToolButton *>("replayStepForwardButton");
@@ -467,6 +587,7 @@ void ReplayTabTest::stepForwardUpdatesPortfolioSnapshot() {
 
 void ReplayTabTest::stepBackRewindsChartAndPortfolioSnapshot() {
   bte::frontend::ReplayTab tab;
+  QVERIFY(loadPreview(tab));
 
   auto *stepForwardButton =
       tab.findChild<QToolButton *>("replayStepForwardButton");
@@ -503,6 +624,7 @@ void ReplayTabTest::stepBackRewindsChartAndPortfolioSnapshot() {
 
 void ReplayTabTest::loadReplayResetsPlaybackAndPortfolioSnapshot() {
   bte::frontend::ReplayTab tab;
+  QVERIFY(loadPreview(tab));
 
   auto *stepForwardButton =
       tab.findChild<QToolButton *>("replayStepForwardButton");
@@ -527,7 +649,7 @@ void ReplayTabTest::loadReplayResetsPlaybackAndPortfolioSnapshot() {
   QVERIFY(progress->value() > 0);
   QVERIFY(!lastPriceLabel->text().contains("--"));
 
-  QTest::mouseClick(loadButton, Qt::LeftButton);
+  QVERIFY(loadPreview(tab));
 
   QCOMPARE(chartView->candleCount(), 0U);
   QCOMPARE(progress->value(), 0);
@@ -559,6 +681,7 @@ void ReplayTabTest::initialCapitalChangeUpdatesPortfolioSnapshot() {
 void ReplayTabTest::playAdvancesReplay() {
   bte::frontend::ReplayTab tab;
   tab.show();
+  QVERIFY(loadPreview(tab));
 
   auto *speedCombo = tab.findChild<QComboBox *>("replaySpeedCombo");
   auto *playPauseButton = tab.findChild<QToolButton *>("replayPlayPauseButton");
@@ -572,6 +695,7 @@ void ReplayTabTest::playAdvancesReplay() {
 
   speedCombo->setCurrentText("10x");
   QTest::mouseClick(playPauseButton, Qt::LeftButton);
+  QCOMPARE(playPauseButton->accessibleName(), QString{"Pause"});
 
   QVERIFY(bte::test::waitUntil(
       [&chartView] { return chartView->candleCount() > 1U; },
@@ -582,6 +706,7 @@ void ReplayTabTest::playAdvancesReplay() {
 void ReplayTabTest::pauseStopsReplayAdvance() {
   bte::frontend::ReplayTab tab;
   tab.show();
+  QVERIFY(loadPreview(tab));
 
   auto *speedCombo = tab.findChild<QComboBox *>("replaySpeedCombo");
   auto *playPauseButton = tab.findChild<QToolButton *>("replayPlayPauseButton");
@@ -598,6 +723,7 @@ void ReplayTabTest::pauseStopsReplayAdvance() {
       std::chrono::milliseconds{1'000}));
 
   QTest::mouseClick(playPauseButton, Qt::LeftButton);
+  QCOMPARE(playPauseButton->accessibleName(), QString{"Play"});
   const auto pausedCount = chartView->candleCount();
   QTest::qWait(250);
 
@@ -624,6 +750,7 @@ void ReplayTabTest::speedSelectionsUpdatePlaybackInterval() {
 void ReplayTabTest::keyboardControlsStepAndTogglePlayback() {
   bte::frontend::ReplayTab tab;
   tab.show();
+  QVERIFY(loadPreview(tab));
   tab.activateWindow();
   tab.setFocus();
   QCoreApplication::processEvents();
@@ -665,6 +792,7 @@ void ReplayTabTest::emptyAndCompletedPlaybackBoundariesRemainStable() {
   schemaCombo->setCurrentText("ohlcv-1d");
   startDate->setDate(QDate{2018, 5, 1});
   endDate->setDate(QDate{2018, 5, 1});
+  QVERIFY(loadPreview(tab));
   QCOMPARE(chartView->candleCount(), 0U);
 
   QTest::mouseClick(stepBackButton, Qt::LeftButton);
@@ -680,6 +808,7 @@ void ReplayTabTest::emptyAndCompletedPlaybackBoundariesRemainStable() {
 
   startDate->setDate(QDate{2035, 1, 1});
   endDate->setDate(QDate{2035, 1, 1});
+  QVERIFY(loadPreview(tab));
   QCOMPARE(chartView->candleCount(), 0U);
   QTest::mouseClick(playPauseButton, Qt::LeftButton);
   QCOMPARE(chartView->candleCount(), 0U);
@@ -895,7 +1024,10 @@ void ReplayTabTest::collapsedSetupKeepsModeSourceAndResultStatusVisible() {
   setupToggle->click();
   QVERIFY(setup->isVisible());
   loadButton->click();
-  QCOMPARE(status->text(), catalogError);
+  QVERIFY(status->text() == catalogError ||
+          status->text().startsWith("Loading CSV preview"));
+  QVERIFY(bte::test::waitUntil(
+      [status] { return status->text().startsWith("Bar-only preview —"); }));
   QVERIFY(status->isVisible());
   setupToggle->click();
   QVERIFY(setup->isHidden());
@@ -1035,6 +1167,423 @@ void ReplayTabTest::compactViewportCanScrollToTradeLog() {
       tradeLog->mapTo(scrollArea->viewport(), QPoint{0, 0});
   const QRect viewportRect = scrollArea->viewport()->rect();
   QVERIFY(viewportRect.intersects(QRect{tradeLogTopLeft, tradeLog->size()}));
+}
+
+void ReplayTabTest::setupToggleShowsAContrastingKeyboardFocusIndicator() {
+  bte::frontend::ReplayTab tab;
+  auto *setupToggle = tab.findChild<QToolButton *>("replaySetupToggleButton");
+  QVERIFY(setupToggle != nullptr);
+
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  setupToggle->setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), setupToggle);
+  QApplication::processEvents();
+
+  const auto image =
+      setupToggle->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto fillColor = bte::test::contrast::dominantInteriorColor(image);
+  const auto focusBorderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image, fillColor);
+  QVERIFY2(
+      bte::test::contrast::ratio(focusBorderColor, fillColor) >= 3.0,
+      "Replay setup toggle focus must meet the 3:1 control contrast target");
+}
+
+void ReplayTabTest::replayPageShowsAContrastingKeyboardFocusIndicator() {
+  bte::frontend::ReplayTab tab;
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  tab.setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+  QApplication::processEvents();
+  const auto *indicator = tab.findChild<QWidget *>("replayPageFocusIndicator");
+  QVERIFY(indicator != nullptr);
+  QVERIFY(indicator->isVisible());
+
+  const auto image = tab.grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto fillColor = bte::test::contrast::dominantInteriorColor(image);
+  const auto focusBorderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image, fillColor);
+  const auto focusContrast =
+      bte::test::contrast::ratio(focusBorderColor, fillColor);
+  QVERIFY2(focusContrast >= 3.0,
+           qPrintable(QString{"Replay page focus color %1 vs fill %2 gives "
+                              "%3:1; target is 3:1"}
+                          .arg(focusBorderColor.name())
+                          .arg(fillColor.name())
+                          .arg(focusContrast)));
+}
+
+void ReplayTabTest::replayPageFocusIndicatorTracksKeyboardFocusLoss() {
+  bte::frontend::ReplayTab tab;
+  auto *setupToggle = tab.findChild<QToolButton *>("replaySetupToggleButton");
+  const auto *indicator = tab.findChild<QWidget *>("replayPageFocusIndicator");
+  QVERIFY(setupToggle != nullptr);
+  QVERIFY(indicator != nullptr);
+
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  tab.setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+  QVERIFY(indicator->isVisible());
+
+  setupToggle->setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), setupToggle);
+  QVERIFY(!indicator->isVisible());
+
+  tab.setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+  QVERIFY(indicator->isVisible());
+}
+
+void ReplayTabTest::replayPageShowEventPreservesFocusIndicator() {
+  bte::frontend::ReplayTab tab;
+  auto *setupToggle = tab.findChild<QToolButton *>("replaySetupToggleButton");
+  QVERIFY(setupToggle != nullptr);
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  tab.setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+
+  auto *indicator = tab.findChild<QWidget *>("replayPageFocusIndicator");
+  QVERIFY(indicator != nullptr);
+  indicator->hide();
+
+  QShowEvent showEvent;
+  QApplication::sendEvent(&tab, &showEvent);
+
+  QVERIFY(indicator->isVisible());
+
+  setupToggle->setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), setupToggle);
+  QVERIFY(!indicator->isVisible());
+
+  QShowEvent showEventWithoutPageFocus;
+  QApplication::sendEvent(&tab, &showEventWithoutPageFocus);
+
+  QVERIFY(!indicator->isVisible());
+}
+
+void ReplayTabTest::
+    replayPageFocusIndicatorDoesNotMaskAccessibleChildHitTesting() {
+  bte::frontend::ReplayTab tab;
+  auto *setupToggle = tab.findChild<QToolButton *>("replaySetupToggleButton");
+  QVERIFY(setupToggle != nullptr);
+
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  tab.setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+
+  const auto *indicator = tab.findChild<QWidget *>("replayPageFocusIndicator");
+  QVERIFY(indicator != nullptr);
+  QVERIFY(indicator->isVisible());
+
+  auto *tabInterface = QAccessible::queryAccessibleInterface(&tab);
+  QVERIFY(tabInterface != nullptr);
+  const auto buttonCenter =
+      setupToggle->mapToGlobal(setupToggle->rect().center());
+  auto *hit = tabInterface;
+  for (auto depth = 0; depth < 16; ++depth) {
+    auto *child = hit->childAt(buttonCenter.x(), buttonCenter.y());
+    if (child == nullptr || child == hit) {
+      break;
+    }
+    hit = child;
+  }
+  QCOMPARE(hit->object(), static_cast<QObject *>(setupToggle));
+}
+
+void ReplayTabTest::replayTransportButtonBorderMeetsTheControlContrastTarget() {
+  bte::frontend::ReplayTab tab;
+  auto *stepForward = tab.findChild<QToolButton *>("replayStepForwardButton");
+  QVERIFY(stepForward != nullptr);
+  stepForward->setEnabled(true);
+
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+
+  const auto image =
+      stepForward->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto fillColor = bte::test::contrast::dominantInteriorColor(image);
+  const auto borderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image, fillColor);
+  const auto borderContrast =
+      bte::test::contrast::ratio(borderColor, fillColor);
+  QVERIFY2(borderContrast >= 3.0,
+           qPrintable(QString{"Transport border %1 against fill %2 gives %3:1 "
+                              "at DPR %4, image %5x%6"}
+                          .arg(borderColor.name())
+                          .arg(fillColor.name())
+                          .arg(borderContrast)
+                          .arg(image.devicePixelRatio())
+                          .arg(image.width())
+                          .arg(image.height())));
+}
+
+void ReplayTabTest::replayProgressIndicatorMeetsTheControlContrastTarget() {
+  bte::frontend::ReplayTab tab;
+  auto *progress = tab.findChild<QProgressBar *>("replayProgressBar");
+  QVERIFY(progress != nullptr);
+
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+
+  const auto image =
+      progress->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto trackColor = bte::test::contrast::dominantInteriorColor(image);
+  const auto borderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image, trackColor);
+  const auto borderContrast =
+      bte::test::contrast::ratio(borderColor, trackColor);
+  QVERIFY2(borderContrast >= 3.0,
+           qPrintable(QString{"Progress border %1 against track %2 gives %3:1"}
+                          .arg(borderColor.name())
+                          .arg(trackColor.name())
+                          .arg(borderContrast)));
+}
+
+void ReplayTabTest::splitterHandleMeetsTheControlContrastTarget() {
+  bte::frontend::ReplayTab tab;
+  auto *splitter = tab.findChild<QSplitter *>("replayChartTradeSplitter");
+  QVERIFY(splitter != nullptr);
+
+  tab.resize(1200, 800);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+
+  auto *handle = splitter->handle(1);
+  QVERIFY(handle != nullptr);
+  const auto image =
+      handle->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto handleColor =
+      image.pixelColor(image.width() / 2, image.height() / 2);
+  const auto panelColor = QColor{0x0b, 0x17, 0x24};
+  QVERIFY2(bte::test::contrast::ratio(handleColor, panelColor) >= 3.0,
+           "Replay splitter handle must meet the 3:1 control contrast target");
+}
+
+void ReplayTabTest::expandedSetupKeepsControlsReachableAtWindowSizes() {
+  bte::frontend::ReplayTab tab;
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  auto *toggle = tab.findChild<QToolButton *>("replaySetupToggleButton");
+  auto *load = tab.findChild<QPushButton *>("replayLoadButton");
+  auto *open = tab.findChild<QPushButton *>("replayOpenResultButton");
+  auto *symbol = tab.findChild<QComboBox *>("replaySymbolCombo");
+  auto *schema = tab.findChild<QComboBox *>("replaySchemaCombo");
+  auto *start = tab.findChild<QDateEdit *>("replayStartDateEdit");
+  auto *end = tab.findChild<QDateEdit *>("replayEndDateEdit");
+  auto *capital =
+      tab.findChild<QDoubleSpinBox *>("replayInitialCapitalSpinBox");
+  auto *result = tab.findChild<QComboBox *>("replayResultCombo");
+  auto *timeframe = tab.findChild<QComboBox *>("replayResultTimeframeCombo");
+  auto *setup = tab.findChild<QGroupBox *>("replaySetupBox");
+  auto *activeSource = tab.findChild<QLabel *>("replayActiveSourceLabel");
+  auto *stepBack = tab.findChild<QToolButton *>("replayStepBackButton");
+  auto *playPause = tab.findChild<QToolButton *>("replayPlayPauseButton");
+  auto *stepForward = tab.findChild<QToolButton *>("replayStepForwardButton");
+  auto *scroll = tab.findChild<QScrollArea *>("replayScrollArea");
+  QVERIFY(toggle && load && open && symbol && schema && start && end &&
+          capital && result && timeframe && setup && activeSource && stepBack &&
+          playPause && stepForward && scroll);
+  QTest::mouseClick(toggle, Qt::LeftButton);
+  QCoreApplication::processEvents();
+  const std::array sizes{QSize{1024, 768}, QSize{1200, 800}, QSize{1440, 900}};
+  const std::array<QWidget *, 9> controls{
+      symbol, schema, start, end, capital, load, result, timeframe, open};
+  QVERIFY(loadPreview(tab));
+  for (const auto size : sizes) {
+    tab.resize(size);
+    QCoreApplication::processEvents();
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    for (auto *control : controls) {
+      QVERIFY(control->isVisible());
+      QVERIFY(control->focusPolicy() != Qt::NoFocus);
+      QVERIFY(!control->accessibleName().isEmpty());
+      scroll->ensureWidgetVisible(control);
+      QCoreApplication::processEvents();
+      const auto position = control->mapTo(scroll->viewport(), QPoint{0, 0});
+      const auto bounds = QRect{position, control->size()};
+      QVERIFY2(scroll->viewport()->rect().intersects(bounds),
+               qPrintable(control->objectName()));
+      control->setFocus();
+      QCOMPARE(tab.focusWidget(), control);
+    }
+
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    QCoreApplication::processEvents();
+    QVERIFY(setup->isHidden());
+    QVERIFY(activeSource->isVisible());
+    QVERIFY(activeSource->text().contains("Preview"));
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QVERIFY(stepBack->isVisible());
+    QVERIFY(!stepBack->isEnabled());
+    const std::array<QWidget *, 3> collapsedControls{toggle, playPause,
+                                                     stepForward};
+    for (auto *control : collapsedControls) {
+      QVERIFY(control->isVisible());
+      QVERIFY(control->focusPolicy() != Qt::NoFocus);
+      scroll->ensureWidgetVisible(control);
+      QCoreApplication::processEvents();
+      const auto position = control->mapTo(scroll->viewport(), QPoint{0, 0});
+      QVERIFY(scroll->viewport()->rect().intersects(
+          QRect{position, control->size()}));
+      control->setFocus();
+      QCOMPARE(tab.focusWidget(), control);
+    }
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    QCoreApplication::processEvents();
+  }
+}
+
+void ReplayTabTest::previewLoadsOnlyOnExplicitRequestAndReportsFailure() {
+  bte::bindings::testing::clearReplayPreviewRequestHooks();
+  bte::frontend::ReplayTab tab;
+  auto *symbol = tab.findChild<QComboBox *>("replaySymbolCombo");
+  auto *load = tab.findChild<QPushButton *>("replayLoadButton");
+  auto *status = tab.findChild<QLabel *>("replayResultStatusLabel");
+  QVERIFY(symbol && load && status);
+  QCOMPARE(bte::bindings::testing::replayPreviewRequestCount(), 0U);
+  QVERIFY(status->text().contains("Load"));
+
+  symbol->setCurrentText("MSFT");
+  QCoreApplication::processEvents();
+  QCOMPARE(bte::bindings::testing::replayPreviewRequestCount(), 0U);
+
+  QTest::mouseClick(load, Qt::LeftButton);
+  QCOMPARE(bte::bindings::testing::replayPreviewRequestCount(), 1U);
+  QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("bars"), 5000);
+
+  symbol->addItem("NOT_A_TRACKED_SYMBOL");
+  symbol->setCurrentText("NOT_A_TRACKED_SYMBOL");
+  QCoreApplication::processEvents();
+  QCOMPARE(bte::bindings::testing::replayPreviewRequestCount(), 1U);
+  QTest::mouseClick(load, Qt::LeftButton);
+  QCOMPARE(bte::bindings::testing::replayPreviewRequestCount(), 2U);
+  QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("Cannot load preview"),
+                           5000);
+  bte::bindings::testing::clearReplayPreviewRequestHooks();
+}
+
+void ReplayTabTest::cancelingPreviewForSettingsChangeRestoresLoadButton() {
+  bte::bindings::testing::clearReplayPreviewRequestHooks();
+  bte::frontend::ReplayTab tab;
+  auto *symbol = tab.findChild<QComboBox *>("replaySymbolCombo");
+  auto *load = tab.findChild<QPushButton *>("replayLoadButton");
+  QVERIFY(symbol && load);
+
+  bte::bindings::testing::blockNextReplayPreviewUntilCancelled();
+  QTest::mouseClick(load, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil(
+      [] { return bte::bindings::testing::replayPreviewWorkerStarted(); },
+      std::chrono::milliseconds{1000}));
+  QVERIFY(!load->isEnabled());
+  QCOMPARE(load->text(), QString{"Loading…"});
+
+  symbol->setCurrentText("MSFT");
+
+  QVERIFY(load->isEnabled());
+  QCOMPARE(load->text(), QString{"Load"});
+  bte::bindings::testing::clearReplayPreviewRequestHooks();
+}
+
+void ReplayTabTest::cancelingPreviewForResultOpenRestoresLoadButton() {
+  bte::bindings::testing::clearReplayPreviewRequestHooks();
+  bte::frontend::ReplayTab tab;
+  auto *load = tab.findChild<QPushButton *>("replayLoadButton");
+  QVERIFY(load != nullptr);
+
+  bte::bindings::testing::blockNextReplayPreviewUntilCancelled();
+  QTest::mouseClick(load, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil(
+      [] { return bte::bindings::testing::replayPreviewWorkerStarted(); },
+      std::chrono::milliseconds{1000}));
+  QVERIFY(!load->isEnabled());
+  QCOMPARE(load->text(), QString{"Loading…"});
+
+  tab.openResult("0123456789abcdef0123456789abcdef");
+
+  QVERIFY(load->isEnabled());
+  QCOMPARE(load->text(), QString{"Load"});
+  bte::bindings::testing::clearReplayPreviewRequestHooks();
+}
+
+void ReplayTabTest::unavailableCatalogKeepsLoadDisabledAfterSettingsChange() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  const auto csvDirectory = root / "EmptySource";
+  std::filesystem::create_directories(csvDirectory);
+  const ScopedReplayCsvDirectoryOverride sourceOverride{csvDirectory};
+  bte::frontend::ReplayTab tab{root / "Results", root / "Data"};
+  auto *load = tab.findChild<QPushButton *>("replayLoadButton");
+  auto *startDate = tab.findChild<QDateEdit *>("replayStartDateEdit");
+  QVERIFY(load && startDate);
+  QVERIFY(!load->isEnabled());
+
+  startDate->setDate(startDate->date().addDays(1));
+
+  QVERIFY(!load->isEnabled());
+}
+
+void ReplayTabTest::reportsAnUnavailableSymbolCatalog() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  const auto csvDirectory = root / "MissingSource";
+  const ScopedReplayCsvDirectoryOverride sourceOverride{csvDirectory};
+  bte::frontend::ReplayTab tab{root / "Results", root / "Data"};
+
+  const auto *load = tab.findChild<QPushButton *>("replayLoadButton");
+  const auto *symbols = tab.findChild<QComboBox *>("replaySymbolCombo");
+  QVERIFY(load != nullptr);
+  QVERIFY(symbols != nullptr);
+  QVERIFY(!load->isEnabled());
+  QCOMPARE(symbols->count(), 1);
+  QCOMPARE(symbols->currentText(), QString{"Source catalog unavailable"});
+}
+
+void ReplayTabTest::selectsAaplWhenTheSourceCatalogContainsIt() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  const auto dataDirectory = root / "StockData";
+  const auto csvDirectory = dataDirectory / "Extracted";
+  std::filesystem::create_directories(csvDirectory);
+  std::ofstream csv{csvDirectory / "AAPL.csv"};
+  csv << "symbol,ts,open,high,low,close,volume,schemaName\n"
+         "AAPL,2024-01-02 14:00:00+00:00,100,105,99,104,1000,ohlcv-1h\n";
+  csv.close();
+  std::ofstream symbolsFile{dataDirectory / "Symbols.txt"};
+  symbolsFile << "AAPL\n";
+  symbolsFile.close();
+  const ScopedReplayCsvDirectoryOverride sourceOverride{csvDirectory};
+  bte::frontend::ReplayTab tab{root / "Results", root / "Data"};
+
+  const auto *load = tab.findChild<QPushButton *>("replayLoadButton");
+  const auto *symbols = tab.findChild<QComboBox *>("replaySymbolCombo");
+  QVERIFY(load != nullptr);
+  QVERIFY(symbols != nullptr);
+  QVERIFY(load->isEnabled());
+  QCOMPARE(symbols->currentText(), QString{"AAPL"});
 }
 
 } // namespace

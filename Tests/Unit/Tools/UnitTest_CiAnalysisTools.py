@@ -138,6 +138,35 @@ class CiWorkflowSecurityTest(unittest.TestCase):
         self.assertIn("- sanitizers", merge_gate)
         self.assertIn("needs.sanitizers.result", merge_gate)
 
+    def test_main_push_uses_a_post_merge_status_name(self) -> None:
+        merge_gate = self.workflow.split("  merge-gate:", 1)[1]
+
+        self.assertIn(
+            "name: ${{ github.event_name == 'push' && 'Post-merge verification' "
+            "|| 'Merge gate (all required checks)' }}",
+            merge_gate,
+        )
+
+    def test_macos_ci_repeats_the_spawn_failure_regression_before_merge(self) -> None:
+        all_tests = self.workflow.split("  all-tests:", 1)[1].split(
+            "  project-standards:", 1
+        )[0]
+
+        self.assertIn("if: matrix.os == 'macos-latest'", all_tests)
+        self.assertIn("name: Repeat macOS spawn setup failure test", all_tests)
+        self.assertIn(
+            "--tests-regex '^ManagedWorkerProcessTest\\."
+            "reportsSpawnSetupFailuresAndReleasesEveryDescriptor$'",
+            all_tests,
+        )
+        self.assertIn("--no-tests=error", all_tests)
+        self.assertIn("--repeat until-fail:3", all_tests)
+        self.assertIn("--output-on-failure", all_tests)
+        self.assertLess(
+            all_tests.index("ctest --preset qt-dev --no-tests=error --output-on-failure"),
+            all_tests.index("name: Repeat macOS spawn setup failure test"),
+        )
+
 
 class StaticAnalysisToolTest(unittest.TestCase):
     def test_iwyu_maps_platform_headers_to_portable_public_includes(self) -> None:

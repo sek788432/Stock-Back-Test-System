@@ -487,15 +487,32 @@ The first Strategies page has one recoverable editor draft containing the
 normalized source and the three UI parameters; it is not a versioned Strategy
 library and is not tied to a data selection. The draft is atomically replaced
 after a 500 ms idle debounce, on page transition, and on orderly shutdown. The
-draft has one validated previous generation for crash recovery. A corrupt
+draft has one validated previous generation for crash recovery. Unchanged
+autosaves leave the current and previous generations untouched;
+source and parameter changes both count as draft changes. A corrupt
 latest generation is preserved for diagnosis and the previous valid copy is
 loaded with a warning; if neither validates, the editor opens empty without
 overwriting either file until the user saves or explicitly resets. Load and
 dirty-buffer replacement offer **Save Draft**, **Discard**, and **Cancel**.
+Draft save status is shown separately from validation progress and results;
+an autosave does not replace an active or completed validation message.
+Each window tracks the on-disk draft version it loaded or last saved. Saves
+hold a cross-process lock and compare that version before rotating recovery or
+replacing the current file. A stale window refuses the write, keeps its local
+edits, and leaves the newer current and previous files untouched. Reopen the
+current draft before saving a new generation. Unchanged explicit saves also
+leave the current and previous files untouched.
 Load accepts only `.py`, performs strict UTF-8 normalization and the 1 MiB
 limit before changing the buffer, and preserves the previous draft generation.
 Export writes the exact editor source as UTF-8/LF using an atomic replace.
 Oversized or malformed input never partially replaces the draft.
+
+The Strategies page scrolls vertically when its editor and diagnostics exceed
+the available height. At 1024×768 the file and validation actions remain
+visible, and the read-only diagnostics pane can be reached by scrolling. The
+page has no horizontal overflow at 1024×768 or 1440×900. Keyboard traversal
+through the action row reaches the source editor; Tab inside the editor remains
+available for source indentation.
 
 Stable input and runtime error codes are `InvalidStrategyEncoding` for
 malformed UTF-8, `StrategySourceTooLarge` for source over 1 MiB,

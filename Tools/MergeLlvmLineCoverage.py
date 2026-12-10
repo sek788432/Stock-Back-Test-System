@@ -1,8 +1,9 @@
-"""Overlay LLVM source line hits onto existing gcovr JSON line records."""
+"""Merge LLVM source line coverage into gcovr JSON reports."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -70,7 +71,7 @@ def parse_llvm_lcov_line_counts(lcov_text: str, root: Path) -> dict[str, dict[in
 def merge_line_hits(
     report: dict[str, Any], lcov_text: str, root: Path
 ) -> int:
-    """Overlay LLVM hits and discard compiler-unmapped noncode pseudo-lines."""
+    """Merge LLVM hits and discard compiler-unmapped noncode pseudo-lines."""
     files = report.get("files")
     if not isinstance(files, list):
         raise ValueError("gcovr JSON report does not contain a files list")
@@ -98,13 +99,12 @@ def merge_line_hits(
             if source_counts and source_path.is_file()
             else []
         )
-        # Avoid inferring lexical context across multiline constructs. Preserve
-        # the whole file unless line-leading comment/directive syntax is safe.
-        if any(
+        # Avoid inferring lexical context across multiline constructs when
+        # removing compiler-unmapped comment and directive records.
+        ambiguous_lexical_context = any(
             'R"' in line or "/*" in line or line.rstrip().endswith("\\")
             for line in source_lines
-        ):
-            source_lines = []
+        )
         retained_lines = []
 
         for line_entry in lines:
@@ -128,7 +128,7 @@ def merge_line_hits(
             llvm_count = source_counts.get(source_line)
             source_text = (
                 source_lines[source_line - 1].lstrip()
-                if source_line <= len(source_lines)
+                if not ambiguous_lexical_context and source_line <= len(source_lines)
                 else ""
             )
             directive = source_text.split(maxsplit=1)[0] if source_text else ""
@@ -152,7 +152,34 @@ def merge_line_hits(
                 line_entry["count"] = llvm_count
                 updated_lines += 1
 
-        file_entry["lines"] = retained_lines
+        retained_line_numbers = {
+            line_entry["line_number"]
+            for line_entry in retained_lines
+            if isinstance(line_entry.get("line_number"), int)
+        }
+        if source_lines:
+            for source_line, llvm_count in source_counts.items():
+                if (
+                    source_line in retained_line_numbers
+                    or source_line > len(source_lines)
+                ):
+                    continue
+                source_text = source_lines[source_line - 1]
+                retained_lines.append(
+                    {
+                        "line_number": source_line,
+                        "count": llvm_count,
+                        "branches": [],
+                        "gcovr/md5": hashlib.md5(
+                            source_text.encode("utf-8"), usedforsecurity=False
+                        ).hexdigest(),
+                    }
+                )
+                updated_lines += 1
+
+        file_entry["lines"] = sorted(
+            retained_lines, key=lambda line_entry: line_entry.get("line_number", 0)
+        )
 
     return updated_lines
 
@@ -177,7 +204,7 @@ def main() -> int:
     arguments.output.write_text(
         json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    print(f"Updated LLVM line hits on {updated_lines} existing gcovr lines.")
+    print(f"Merged LLVM line coverage for {updated_lines} gcovr lines.")
     return 0
 
 

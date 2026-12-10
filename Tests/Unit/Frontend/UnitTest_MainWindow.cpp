@@ -5,6 +5,8 @@
 #include "Bte/Frontend/ResultsTab.h"
 #include "Bte/Frontend/StrategyTab.h"
 
+#include "ColorContrastTest.h"
+
 #include <QAction>
 #include <QByteArray>
 #include <QComboBox>
@@ -12,10 +14,13 @@
 #include <QFile>
 #include <QGroupBox>
 #include <QLabel>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QStandardPaths>
+#include <QStatusBar>
 #include <QTabWidget>
 #include <QTest>
 #include <QWidget>
@@ -32,7 +37,10 @@ private slots:
   void initTestCase();
   void mountsBacktestAsTheSelectedApplicationPage();
   void backtestConfigurationAndStatusFitAt1024By768WindowSize();
+  void backtestControlsStayClusteredInTallApplicationWindow();
+  void strategyPrimaryActionMeetsContrastTargetsInsideAppShell();
   void exposesOnlyApprovedApplicationPages();
+  void shellShowsOnlyActionableMenuAndNoStaticStatus();
   void libraryPagesExplainCurrentDeliveryStatus();
   void strategyHandoffSelectsBacktestAndPageChangesSaveDraft();
   void resultNavigationSelectsReplayAndPassesExactId();
@@ -115,6 +123,133 @@ void MainWindowTest::backtestConfigurationAndStatusFitAt1024By768WindowSize() {
   QVERIFY(visibleWithinPage(status));
 }
 
+void MainWindowTest::backtestControlsStayClusteredInTallApplicationWindow() {
+  bte::app::MainWindow window;
+  window.resize(1440, 900);
+  window.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&window));
+  QCoreApplication::processEvents();
+
+  auto *scroll = window.findChild<QScrollArea *>("backtestScrollArea");
+  auto *title = window.findChild<QLabel *>("backtestTitleLabel");
+  auto *scope = window.findChild<QLabel *>("backtestScopeLabel");
+  auto *configuration =
+      window.findChild<QGroupBox *>("backtestConfigurationBox");
+  auto *sourceStatus = window.findChild<QLabel *>("backtestSourceStatusLabel");
+  auto *status = window.findChild<QLabel *>("backtestStatusLabel");
+  auto *saveActions = window.findChild<QWidget *>("backtestSaveActions");
+  auto *unsavedRuns = window.findChild<QGroupBox *>("backtestUnsavedRunsBox");
+  QVERIFY(scroll != nullptr);
+  QVERIFY(title != nullptr);
+  QVERIFY(scope != nullptr);
+  QVERIFY(configuration != nullptr);
+  QVERIFY(sourceStatus != nullptr);
+  QVERIFY(status != nullptr);
+  QVERIFY(saveActions != nullptr);
+  QVERIFY(unsavedRuns != nullptr);
+
+  QVERIFY2(scroll->widget()->height() <=
+               scroll->widget()->sizeHint().height() + 8,
+           qPrintable(QString{"Backtest content expanded to %1 px (hint %2 px)"}
+                          .arg(scroll->widget()->height())
+                          .arg(scroll->widget()->sizeHint().height())));
+
+  const auto y = [scroll](const QWidget *widget) {
+    return widget->mapTo(scroll->widget(), QPoint{}).y();
+  };
+  const auto gap = [&y](const QWidget *before, const QWidget *after) {
+    return y(after) - y(before) - before->height();
+  };
+  QVERIFY2(title->height() <= title->sizeHint().height() + 4,
+           qPrintable(QString{"Backtest title expanded to %1 px (hint %2 px)"}
+                          .arg(title->height())
+                          .arg(title->sizeHint().height())));
+  QVERIFY2(scope->height() <= scope->sizeHint().height() + 4,
+           qPrintable(QString{"Backtest scope expanded to %1 px (hint %2 px)"}
+                          .arg(scope->height())
+                          .arg(scope->sizeHint().height())));
+  const auto titleToScopeGap = gap(title, scope);
+  QVERIFY2(
+      titleToScopeGap >= 0 && titleToScopeGap <= 24,
+      qPrintable(QString{"Title-to-scope gap is %1 px"}.arg(titleToScopeGap)));
+  const auto scopeToConfigurationGap = gap(scope, configuration);
+  QVERIFY2(scopeToConfigurationGap >= 0 && scopeToConfigurationGap <= 24,
+           qPrintable(QString{"Scope-to-configuration gap is %1 px"}.arg(
+               scopeToConfigurationGap)));
+  QVERIFY2(configuration->height() <= configuration->sizeHint().height() + 8,
+           qPrintable(QString{"Configuration expanded to %1 px (hint %2 px)"}
+                          .arg(configuration->height())
+                          .arg(configuration->sizeHint().height())));
+  const auto configurationToStatusGap = gap(configuration, status);
+  QVERIFY2(configurationToStatusGap >= 0 && configurationToStatusGap <= 24,
+           qPrintable(QString{"Configuration-to-status gap is %1 px"}.arg(
+               configurationToStatusGap)));
+  const auto statusToSaveGap = gap(status, saveActions);
+  QVERIFY2(
+      statusToSaveGap >= 0 && statusToSaveGap <= 32,
+      qPrintable(QString{"Status-to-save gap is %1 px"}.arg(statusToSaveGap)));
+  const auto saveToUnsavedRunsGap = gap(saveActions, unsavedRuns);
+  QVERIFY2(saveToUnsavedRunsGap >= 0 && saveToUnsavedRunsGap <= 32,
+           qPrintable(QString{"Save-to-unsaved-runs gap is %1 px"}.arg(
+               saveToUnsavedRunsGap)));
+}
+
+void MainWindowTest::strategyPrimaryActionMeetsContrastTargetsInsideAppShell() {
+  bte::app::MainWindow window;
+  window.resize(1440, 900);
+  auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
+  auto *useInBacktest =
+      window.findChild<QPushButton *>("pythonStrategyUseInBacktestButton");
+  QVERIFY(tabs != nullptr);
+  QVERIFY(useInBacktest != nullptr);
+  tabs->setCurrentIndex(0);
+  useInBacktest->setEnabled(true);
+
+  window.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&window));
+  QCoreApplication::processEvents();
+
+  const auto capture = [useInBacktest] {
+    return useInBacktest->grab().toImage().convertToFormat(
+        QImage::Format_RGB32);
+  };
+  const auto normalImage = capture();
+  QVERIFY(!normalImage.isNull());
+  const auto normalContrast = bte::test::contrast::ratio(
+      bte::test::contrast::brightestInteriorColor(normalImage),
+      bte::test::contrast::dominantInteriorColor(normalImage));
+  QVERIFY2(normalContrast >= 4.5,
+           qPrintable(QString{"Strategy handoff text contrast is %1:1"}.arg(
+               normalContrast)));
+
+  QTest::mouseMove(useInBacktest, useInBacktest->rect().center());
+  QCoreApplication::processEvents();
+  const auto hoverImage = capture();
+  QVERIFY(!hoverImage.isNull());
+  const auto hoverContrast = bte::test::contrast::ratio(
+      bte::test::contrast::brightestInteriorColor(hoverImage),
+      bte::test::contrast::dominantInteriorColor(hoverImage));
+  QVERIFY2(
+      hoverContrast >= 4.5,
+      qPrintable(QString{"Hovered Strategy handoff text contrast is %1:1"}.arg(
+          hoverContrast)));
+
+  useInBacktest->setFocus(Qt::OtherFocusReason);
+  QTRY_COMPARE(QApplication::focusWidget(), useInBacktest);
+  QCoreApplication::processEvents();
+  const auto focusImage = capture();
+  QVERIFY(!focusImage.isNull());
+  const auto fillColor = bte::test::contrast::dominantInteriorColor(focusImage);
+  const auto focusBorderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(focusImage,
+                                                            fillColor);
+  const auto focusContrast =
+      bte::test::contrast::ratio(focusBorderColor, fillColor);
+  QVERIFY2(focusContrast >= 3.0,
+           qPrintable(QString{"Strategy handoff focus contrast is %1:1"}.arg(
+               focusContrast)));
+}
+
 void MainWindowTest::exposesOnlyApprovedApplicationPages() {
   const bte::app::MainWindow window;
 
@@ -129,6 +264,16 @@ void MainWindowTest::exposesOnlyApprovedApplicationPages() {
     QCOMPARE(tabs->tabText(index),
              expectedTabs.at(static_cast<std::size_t>(index)));
   }
+}
+
+void MainWindowTest::shellShowsOnlyActionableMenuAndNoStaticStatus() {
+  const bte::app::MainWindow window;
+  const auto *menuBar = window.findChild<QMenuBar *>();
+
+  QVERIFY(menuBar != nullptr);
+  QCOMPARE(menuBar->actions().size(), 1);
+  QCOMPARE(menuBar->actions().front()->text(), QString{"&Help"});
+  QVERIFY(window.findChild<QStatusBar *>() == nullptr);
 }
 
 void MainWindowTest::libraryPagesExplainCurrentDeliveryStatus() {

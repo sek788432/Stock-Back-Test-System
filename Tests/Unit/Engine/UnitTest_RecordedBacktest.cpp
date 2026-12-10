@@ -1,5 +1,6 @@
 #include "Bte/Engine/Backtest.h"
 
+#include "../Support/ScopedTemporaryDirectory.h"
 #include "Bte/Core/CanonicalJson.h"
 #include "Bte/Core/Digest.h"
 #include "Bte/Core/Time.h"
@@ -25,12 +26,7 @@ namespace {
 class RecordedBacktestTest : public testing::Test {
 protected:
   void SetUp() override {
-    root_ =
-        std::filesystem::temp_directory_path() /
-        ("bte-recorded-backtest-" +
-         std::string{
-             testing::UnitTest::GetInstance()->current_test_info()->name()});
-    std::filesystem::remove_all(root_);
+    root_ = temporaryDirectory_.path();
     std::filesystem::create_directories(root_ / "Source");
     std::ofstream source{root_ / "Source" / "SYN.csv"};
     source << "symbol,ts,open,high,low,close,volume,schemaName\n"
@@ -59,10 +55,7 @@ protected:
     selection_ = std::move(selected).value().identity;
   }
 
-  void TearDown() override {
-    bte::results::testing::clearFailure();
-    std::filesystem::remove_all(root_);
-  }
+  void TearDown() override { bte::results::testing::clearFailure(); }
 
   static bte::core::Timestamp timestamp(const std::string &text) {
     return bte::core::time::parseIso8601(text).value();
@@ -186,6 +179,8 @@ protected:
     return store.openResult(resultId);
   }
 
+  bte::test_support::ScopedTemporaryDirectory temporaryDirectory_{
+      "bte-recorded-backtest"};
   std::filesystem::path root_;
   bte::data::DataSelectionIdentity selection_;
 };
@@ -1114,6 +1109,30 @@ TEST_F(RecordedBacktestTest,
   EXPECT_EQ(recorded.error().code, bte::core::ErrorCode::invalidArgument);
   EXPECT_TRUE(std::filesystem::is_empty(root_ / "Store" / "Staging"));
   EXPECT_TRUE(std::filesystem::is_empty(root_ / "Store" / "Results"));
+}
+
+TEST_F(RecordedBacktestTest, exactInputRejectsMismatchedViewsAndLengths) {
+  auto store = bte::results::ResultStore::open(root_ / "Store", root_ / "Data");
+  ASSERT_TRUE(store.ok());
+  auto reader = bte::data::ReleaseSnapshotReader::open(root_ / "Data",
+                                                       selection_.snapshotId);
+  ASSERT_TRUE(reader.ok());
+  auto exact = reader.value()->readExact(selection_);
+  ASSERT_TRUE(exact.ok());
+  auto altered = request();
+  altered.authoritativeBars = exact.value().bars;
+  altered.authoritativeBars.pop_back();
+  const auto length =
+      bte::engine::runBacktestAndRecord(altered, *store.value(), descriptor());
+  ASSERT_FALSE(length.ok());
+  EXPECT_EQ(length.error().code, bte::core::ErrorCode::invalidArgument);
+  altered.authoritativeBars = exact.value().bars;
+  altered.authoritativeBars.front().openNanodollars += 1;
+  const auto value =
+      bte::engine::runBacktestAndRecord(altered, *store.value(), descriptor());
+  ASSERT_FALSE(value.ok());
+  EXPECT_EQ(value.error().code, bte::core::ErrorCode::invalidArgument);
+  EXPECT_TRUE(std::filesystem::is_empty(root_ / "Store" / "Staging"));
 }
 
 TEST_F(RecordedBacktestTest,

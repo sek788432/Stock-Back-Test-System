@@ -173,10 +173,12 @@ The planned reader accepts a snapshot ID, universe, timeframe, half-open date ra
 `ReleaseSnapshotReader::openExact` validates a persisted historical selection
 against its immutable manifest and loads only the segments referenced by its
 spans. It decodes those segments to validate their contents, but does not build
-the merged `SnapshotSelection::bars` vector. `ResultStore` uses this path when
-validating a saved selection; callers that need selected values use
-`readExact`, which materializes that vector. Result catalog and open operations
-continue to validate the canonical Result artifact.
+the merged `SnapshotSelection::bars` vector. `validateExact` performs the
+identity and span check without allocating or sorting that combined vector;
+callers that need selected values use `readExact` explicitly. Result catalog
+summary-cache hits still call `validateExact` on each scan, and authoritative
+Result opens/actions continue to perform full artifact and canonical-record
+validation.
 
 - Bars are emitted in stable timestamp then symbol order.
 - One `MarketSlice` contains the actual bars available at one timestamp.

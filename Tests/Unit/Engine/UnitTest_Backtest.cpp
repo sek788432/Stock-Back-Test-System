@@ -1,3 +1,4 @@
+#include "../Support/ScopedTemporaryDirectory.h"
 #include "BacktestTestHooks.h"
 #include "Bte/Engine/Backtest.h"
 
@@ -27,26 +28,6 @@
 #include <vector>
 
 namespace {
-
-class ScopedTemporaryDirectory final {
-public:
-  explicit ScopedTemporaryDirectory(std::string name)
-      : path_(std::filesystem::temp_directory_path() / std::move(name)) {
-    std::filesystem::remove_all(path_);
-  }
-
-  ~ScopedTemporaryDirectory() {
-    std::error_code error;
-    std::filesystem::remove_all(path_, error);
-  }
-
-  [[nodiscard]] const std::filesystem::path &path() const noexcept {
-    return path_;
-  }
-
-private:
-  std::filesystem::path path_;
-};
 
 bte::core::Bar makeBar(const int day, const double open, const double close) {
   return bte::core::Bar{
@@ -689,7 +670,7 @@ TEST(BacktestTest,
 }
 
 TEST(BacktestTest, resultCreationObserverFailureStopsTheTypedRun) {
-  ScopedTemporaryDirectory temporaryDirectory{
+  bte::test_support::ScopedTemporaryDirectory temporaryDirectory{
       "bte-backtest-observer-" +
       std::string{
           testing::UnitTest::GetInstance()->current_test_info()->name()}};

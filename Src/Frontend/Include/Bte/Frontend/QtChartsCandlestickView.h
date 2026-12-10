@@ -6,6 +6,7 @@
 
 #include <QObject>
 #include <QPointF>
+#include <QString>
 #include <QWidget>
 
 #include <array>
@@ -23,6 +24,7 @@ class QDateTimeAxis;
 class QGraphicsRectItem;
 class QGraphicsSimpleTextItem;
 class QLineSeries;
+class QLabel;
 class QScatterSeries;
 class QValueAxis;
 
@@ -50,6 +52,7 @@ public:
   void setMarkers(std::span<const ChartMarker> markers) override;
   void appendMarkers(std::span<const ChartMarker> markers) override;
   void clearMarkers() override;
+  void setEmptyStateMessage(const QString &message);
 
   [[nodiscard]] std::size_t candleCount() const noexcept;
   [[nodiscard]] std::size_t volumePointCount() const noexcept;
@@ -70,6 +73,12 @@ signals:
 
 private:
   friend class InteractiveChartView;
+  struct IndexedMarker final {
+    ChartMarker marker;
+    std::size_t barIndex = 0;
+  };
+
+  void updateAccessibleSummary();
   void zoomAt(double factor, double anchorFraction);
   void panByPixels(double pixelDelta);
   void resetAxes();
@@ -81,8 +90,10 @@ private:
 
   QChart *chart_ = nullptr;
   QChart *volumeChart_ = nullptr;
-  InteractiveChartView *chartView_ = nullptr;
+  InteractiveChartView *chartView_;
   QChartView *volumeChartView_ = nullptr;
+  QLabel *summaryLabel_ = nullptr;
+  QLabel *emptyStateLabel_ = nullptr;
   QCandlestickSeries *candles_ = nullptr;
   QLineSeries *volume_ = nullptr;
   QScatterSeries *buyMarkers_ = nullptr;
@@ -101,6 +112,9 @@ private:
   double lastPlotWidth_ = 0.0;
   double lastPlotHeight_ = 0.0;
   double reservedLabelWidth_ = 0.0;
+  std::size_t buyFillCount_ = 0;
+  std::size_t sellFillCount_ = 0;
+  QString emptyStateMessage_;
   std::vector<core::Bar> bars_;
   std::vector<QPointF> cachedBuyMarkerPoints_;
   std::vector<QPointF> cachedSellMarkerPoints_;

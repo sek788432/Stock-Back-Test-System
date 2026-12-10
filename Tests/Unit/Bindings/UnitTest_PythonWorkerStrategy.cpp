@@ -1,3 +1,4 @@
+#include "../Support/ScopedTemporaryDirectory.h"
 #include "ManagedWorkerProcessTestHooks.h"
 #include "PythonWorkerStrategy.h"
 #include "RuntimeProfile.h"
@@ -105,23 +106,15 @@ nlohmann::json parameters() {
 }
 
 struct TemporaryWorkerDirectory final {
-  explicit TemporaryWorkerDirectory(const std::string_view name) {
-    path = std::filesystem::temp_directory_path() /
-           ("bte-python-worker-" + std::string{name} + "-" +
-            std::to_string(
-                std::chrono::steady_clock::now().time_since_epoch().count()));
-    std::filesystem::create_directories(path);
-  }
-
-  ~TemporaryWorkerDirectory() {
-    std::error_code ignored;
-    std::filesystem::remove_all(path, ignored);
-  }
+  explicit TemporaryWorkerDirectory(const std::string_view name)
+      : directory_("bte-python-worker-" + std::string{name}),
+        path(directory_.path()) {}
 
   TemporaryWorkerDirectory(const TemporaryWorkerDirectory &) = delete;
   TemporaryWorkerDirectory &
   operator=(const TemporaryWorkerDirectory &) = delete;
 
+  bte::test_support::ScopedTemporaryDirectory directory_;
   std::filesystem::path path;
 };
 
@@ -414,19 +407,9 @@ def create_strategy(params):
 }
 
 TEST(PythonWorkerStrategyTest, usesOnlyTheConfiguredTimezoneDatabasePath) {
-  const auto timezonePath =
-      std::filesystem::temp_directory_path() /
-      ("bte-python-timezone-test-" +
-       std::to_string(
-           std::chrono::steady_clock::now().time_since_epoch().count()));
-  std::filesystem::create_directories(timezonePath);
-  struct DirectoryCleanup final {
-    std::filesystem::path path;
-    ~DirectoryCleanup() {
-      std::error_code ignored;
-      std::filesystem::remove_all(path, ignored);
-    }
-  } cleanup{timezonePath};
+  bte::test_support::ScopedTemporaryDirectory temporaryDirectory{
+      "bte-python-timezone-test"};
+  const auto timezonePath = temporaryDirectory.path();
 
   const std::string source = R"python(
 import zoneinfo
@@ -471,10 +454,12 @@ TEST(PythonWorkerStrategyTest, requiresConsentBeforeWorkerCreation) {
 
 TEST(PythonWorkerStrategyTest,
      rejectsMissingInterpreterAndBootstrapBeforeStartingWorker) {
+  bte::test_support::ScopedTemporaryDirectory temporaryDirectory{
+      "bte-missing-python-runtime"};
   const auto missingExecutable =
-      std::filesystem::temp_directory_path() / "bte-missing-python-executable";
-  const auto missingBootstrap = std::filesystem::temp_directory_path() /
-                                "bte-missing-python-bootstrap.py";
+      temporaryDirectory.path() / "missing-python-executable";
+  const auto missingBootstrap =
+      temporaryDirectory.path() / "missing-python-bootstrap.py";
   ASSERT_FALSE(std::filesystem::exists(missingExecutable));
   ASSERT_FALSE(std::filesystem::exists(missingBootstrap));
   const auto startCountBefore =
@@ -1473,20 +1458,9 @@ TEST(PythonWorkerStrategyTest,
 TEST(PythonWorkerStrategyTest,
      preservesRuntimeIntegrityFailureFromWorkerStartup) {
 #if defined(__unix__) || defined(__APPLE__)
-  const auto temporaryDirectory =
-      std::filesystem::temp_directory_path() /
-      ("bte-worker-error-mapping-" +
-       std::to_string(
-           std::chrono::steady_clock::now().time_since_epoch().count()));
-  std::filesystem::create_directories(temporaryDirectory);
-  struct DirectoryCleanup final {
-    std::filesystem::path path;
-    ~DirectoryCleanup() {
-      std::error_code ignored;
-      std::filesystem::remove_all(path, ignored);
-    }
-  } cleanup{temporaryDirectory};
-  const auto bootstrapPath = temporaryDirectory / "worker.py";
+  bte::test_support::ScopedTemporaryDirectory temporaryDirectory{
+      "bte-worker-error-mapping"};
+  const auto bootstrapPath = temporaryDirectory.path() / "worker.py";
   const std::string bootstrap = R"python(
 import hashlib
 import json

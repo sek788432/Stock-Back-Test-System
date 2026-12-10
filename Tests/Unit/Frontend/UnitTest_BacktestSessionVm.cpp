@@ -11,6 +11,8 @@
 #include "ReleaseSnapshotTestHooks.h"
 
 #include <QByteArray>
+#include <QDebug>
+#include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -80,9 +82,11 @@ private slots:
   void capitalImmediatelyBelowSafeIntegerLimitIsAccepted();
   void invalidQuantityAndEmptyBarsPreserveEngineErrors();
   void configuredRunPreservesDataSourceError();
+  void dataSnapshotSummaryIsLoadedThroughBindings();
   void persistedRunPreservesHistoryLookupCancellation();
   void persistedRunUsesPreviousUtcDataDayCloseFromSnapshot();
   void persistedRunRejectsAnEmptySnapshotSelection();
+  void persistedRunKeepsExactHighPriceSnapshotBars();
   void persistedRunPreservesHistoricalDataDayLookupCancellation();
   void filledSnapshotPreservesNextBarTimestamp();
   void capitalUsesHalfEvenRoundingAtTheMinimumBoundary();
@@ -222,6 +226,37 @@ void BacktestSessionVmTest::configuredRunPreservesDataSourceError() {
   QCOMPARE(result.error().code, bte::core::ErrorCode::notFound);
   QVERIFY(QString::fromStdString(result.error().message)
               .contains("NOT_A_TRACKED_SYMBOL"));
+}
+
+void BacktestSessionVmTest::dataSnapshotSummaryIsLoadedThroughBindings() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  const auto sourceDirectory = root / "Source";
+  std::filesystem::create_directories(sourceDirectory);
+  std::ofstream source{sourceDirectory / "SYN.csv"};
+  source << "symbol,ts,open,high,low,close,volume,schemaName\n"
+            "SYN,2024-01-01 23:00:00+00:00,100,102,99,101,1200,ohlcv-1h\n"
+            "SYN,2024-01-02 00:00:00+00:00,101,103,100,102,2300,ohlcv-1h\n";
+  source.close();
+
+  const auto built = bte::data::buildReleaseSnapshot({
+      .sourceDirectory = sourceDirectory,
+      .storeDirectory = root / "Data",
+      .symbols = {"SYN"},
+      .rowsPerSegment = 1,
+      .calendarHash = std::string(64, 'a'),
+      .splitManifestHash = std::string(64, 'b'),
+  });
+  QVERIFY2(built.ok(), built.error().message.c_str());
+
+  const auto summary = bte::bindings::loadBacktestDataSnapshotSummary(
+      root / "Data", built.value().snapshotId);
+
+  QVERIFY2(summary.ok(), summary.error().message.c_str());
+  QCOMPARE(summary.value().snapshotId, built.value().snapshotId);
+  QCOMPARE(summary.value().barCount, 2U);
+  QCOMPARE(summary.value().symbols, std::vector<std::string>{"SYN"});
 }
 
 void BacktestSessionVmTest::persistedRunPreservesHistoryLookupCancellation() {
@@ -442,6 +477,59 @@ void BacktestSessionVmTest::
   QVERIFY(!result.ok());
   QCOMPARE(result.error().code, bte::core::ErrorCode::cancelled);
   QVERIFY(!std::filesystem::exists(storage.resultStore));
+}
+
+void BacktestSessionVmTest::persistedRunKeepsExactHighPriceSnapshotBars() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  std::filesystem::create_directories(root / "Source");
+  std::ofstream source{root / "Source" / "SYN.csv"};
+  source
+      << "symbol,ts,open,high,low,close,volume,schemaName\n"
+         "SYN,2024-01-02 "
+         "00:00:00+00:00,10000000.906691059,10000000.906691059,10000000."
+         "906691059,10000000.906691059,1,ohlcv-1h\n"
+         "SYN,2024-01-02 01:00:00+00:00,10000000.906691060,10000000.906691060,"
+         "10000000.906691060,10000000.906691060,1,ohlcv-1h\n";
+  source.close();
+  const auto built = bte::data::buildReleaseSnapshot(
+      {.sourceDirectory = root / "Source",
+       .storeDirectory = root / "Data",
+       .symbols = {"SYN"},
+       .rowsPerSegment = 1,
+       .calendarHash = std::string(64, 'a'),
+       .splitManifestHash = std::string(64, 'b')});
+  QVERIFY2(built.ok(), built.error().message.c_str());
+  const auto result = bte::bindings::runPersistedBacktestConfiguration(
+      {.symbol = "SYN",
+       .schema = "ohlcv-1h",
+       .startDate = QDate{2024, 1, 2},
+       .endDate = QDate{2024, 1, 2},
+       .initialCapital = 20'000'000.0,
+       .quantityShares = 1,
+       .selectableStrategy = {}},
+      {.resultStore = root / "Results",
+       .dataStore = root / "Data",
+       .snapshotId = built.value().snapshotId,
+       .strategyHash = {}});
+  QVERIFY2(result.ok(), result.error().message.c_str());
+  auto store = bte::results::ResultStore::open(root / "Results", root / "Data");
+  QVERIFY(store.ok());
+  QVERIFY(store.value()->publishDraft(result.value().resultId).ok());
+  const auto opened =
+      store.value()->openResultWithData(result.value().resultId);
+  QVERIFY2(opened.ok(), opened.error().message.c_str());
+  QCOMPARE(opened.value().selection.bars.front().openNanodollars,
+           std::int64_t{10'000'000'906'691'059});
+  const auto fill = std::ranges::find_if(
+      opened.value().result.records, [](const auto &record) {
+        return record.family == bte::results::RecordFamily::fill;
+      });
+  QVERIFY(fill != opened.value().result.records.end());
+  constexpr std::int64_t exactOpen = 10'000'000'906'691'060;
+  QCOMPARE(fill->priceNanodollars.value(),
+           exactOpen + (exactOpen + 9'999) / 10'000);
 }
 
 void BacktestSessionVmTest::filledSnapshotPreservesNextBarTimestamp() {
@@ -773,6 +861,11 @@ void BacktestSessionVmTest::
 
 void BacktestSessionVmTest::persistedPythonRunCanBeSavedAndReplayed() {
 #if defined(BTE_TEST_MANAGED_RUNTIME_PROFILE_PATH)
+  auto phaseTimer = QElapsedTimer{};
+  phaseTimer.start();
+  const auto reportPhase = [&phaseTimer](const char *const phase) {
+    qInfo().noquote() << "M04 phase" << phase << phaseTimer.restart() << "ms";
+  };
   QTemporaryDir directory;
   QVERIFY(directory.isValid());
   const auto root = std::filesystem::path{directory.path().toStdString()};
@@ -822,6 +915,7 @@ void BacktestSessionVmTest::persistedPythonRunCanBeSavedAndReplayed() {
       .splitManifestHash = std::string(64, 'b'),
   });
   QVERIFY2(built.ok(), built.error().message.c_str());
+  reportPhase("fixture_and_snapshot_setup");
 
   const auto storage = bte::bindings::PersistedBacktestStorage{
       .resultStore = root / "Results",
@@ -972,9 +1066,11 @@ def create_strategy(params):
   QVERIFY(!cancelledWarmupRun.ok());
   QCOMPARE(cancelledWarmupRun.error().code, bte::core::ErrorCode::cancelled);
   QVERIFY(!std::filesystem::exists(storage.resultStore / "Staging"));
+  reportPhase("preflight_and_cancellation_cases");
 
   const auto run =
       bte::bindings::runPersistedBacktestConfiguration(configuration, storage);
+  reportPhase("initial_managed_run");
 
   QVERIFY2(run.ok(), run.error().message.c_str());
   QCOMPARE(run.value().status, bte::results::RunStatus::completed);
@@ -1022,6 +1118,7 @@ def create_strategy(params):
            failedRun.ok() ? "" : failedRun.error().message.c_str());
   QCOMPARE(failedRun.value().status, bte::results::RunStatus::failed);
   QVERIFY(!failedRun.value().terminalReason.empty());
+  reportPhase("failed_strategy_run");
 
   std::filesystem::remove_all(verificationDirectory);
   std::ofstream verificationBlocker{verificationDirectory};
@@ -1052,6 +1149,7 @@ def create_strategy(params):
   QVERIFY(failedVerification.value().attempts.front().error.has_value());
   QCOMPARE(failedVerification.value().attempts.front().error->code,
            std::string{"attemptExecutionFailed"});
+  reportPhase("verification_failure_cases");
 
   std::vector<std::size_t> verificationProgress;
   const auto verification =
@@ -1069,6 +1167,7 @@ def create_strategy(params):
   QCOMPARE(verification.value().attempts.size(), 3U);
   QVERIFY(!verificationProgress.empty());
   QCOMPARE(verificationProgress.back(), 3U);
+  reportPhase("three_attempt_verification");
 
   QVERIFY(qputenv("BTE_PYTHON_WORKER_BOOTSTRAP",
                   QByteArray::fromStdString(packagedBootstrap.string())));
@@ -1351,6 +1450,11 @@ void BacktestSessionVmTest::
           .savedUtcMillis = 101,
           .available = true,
           .unavailableReason = "",
+          .strategyId = "strategy-alpha",
+          .universe = {"SYN", "ALT"},
+          .timeframe = "ohlcv-1h",
+          .runRangeStartUtcMillis = 1'704'150'000'000,
+          .runRangeEndUtcMillis = 1'704'157'200'000,
       },
       bte::results::ResultSummary{
           .resultId = "completed",
@@ -1448,6 +1552,11 @@ void BacktestSessionVmTest::
     QCOMPARE(actual.savedUtcMillis, expected.savedUtcMillis);
     QCOMPARE(actual.available, expected.available);
     QCOMPARE(actual.unavailableReason, expected.unavailableReason);
+    QCOMPARE(actual.strategyId, expected.strategyId);
+    QCOMPARE(actual.universe, expected.universe);
+    QCOMPARE(actual.timeframe, expected.timeframe);
+    QCOMPARE(actual.runRangeStartUtcMillis, expected.runRangeStartUtcMillis);
+    QCOMPARE(actual.runRangeEndUtcMillis, expected.runRangeEndUtcMillis);
   }
 
   const std::array expectedReasons{

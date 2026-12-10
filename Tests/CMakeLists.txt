@@ -246,6 +246,9 @@ if(BTE_BUILD_QT_APP)
       Qt6::Test
       Qt6::Widgets)
 
+  target_include_directories(
+    bte_frontend_tests PRIVATE "${PROJECT_SOURCE_DIR}/Src/Bindings/Replay")
+
   add_test(
     NAME bte_frontend_tests
     COMMAND bte_frontend_tests -platform offscreen)
@@ -295,6 +298,11 @@ if(BTE_BUILD_QT_APP)
       bte::frontend
       Qt6::Test
       Qt6::Widgets)
+
+  target_include_directories(
+    bte_backtest_frontend_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/Src/Frontend/Backtest")
 
   if(BTE_BUNDLE_MANAGED_PYTHON_RUNTIME)
     target_compile_definitions(
@@ -429,6 +437,10 @@ if(BTE_BUILD_QT_APP)
       bte::frontend
       Qt6::Test
       Qt6::Widgets)
+  target_include_directories(
+    bte_results_frontend_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/Src/Bindings/Replay")
   add_test(
     NAME bte_results_frontend_tests
     COMMAND bte_results_frontend_tests -platform offscreen)
@@ -635,6 +647,9 @@ if(BTE_BUILD_QT_APP)
     PRIVATE
       bte::bindings
       Qt6::Test)
+  target_include_directories(
+    bte_frontend_data_loader_tests
+    PRIVATE "${PROJECT_SOURCE_DIR}/Src/Bindings/Replay")
 
   add_test(
     NAME bte_frontend_data_loader_tests

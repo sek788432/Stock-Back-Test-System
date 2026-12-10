@@ -62,6 +62,11 @@ ResultCatalogSnapshot makeResultCatalogSnapshot(
         .savedUtcMillis = entry.savedUtcMillis,
         .available = entry.available,
         .unavailableReason = std::move(entry.unavailableReason),
+        .strategyId = std::move(entry.strategyId),
+        .universe = std::move(entry.universe),
+        .timeframe = std::move(entry.timeframe),
+        .runRangeStartUtcMillis = entry.runRangeStartUtcMillis,
+        .runRangeEndUtcMillis = entry.runRangeEndUtcMillis,
     });
   }
 

@@ -167,6 +167,11 @@ struct ResultSummary {
   std::int64_t savedUtcMillis = 0;
   bool available = false;
   std::string unavailableReason;
+  std::string strategyId;
+  std::vector<std::string> universe;
+  std::string timeframe;
+  std::int64_t runRangeStartUtcMillis = 0;
+  std::int64_t runRangeEndUtcMillis = 0;
 };
 
 struct MigrationSourceIdentity {
