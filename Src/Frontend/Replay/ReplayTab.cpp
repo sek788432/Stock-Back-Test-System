@@ -52,7 +52,6 @@
 
 #include <algorithm> // IWYU pragma: keep
 #include <chrono>
-#include <compare>
 #include <cstddef>
 #include <filesystem>
 #include <functional>

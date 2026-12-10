@@ -25,7 +25,6 @@
 #include <QSettings>
 #include <QSizePolicy>
 #include <QSpinBox>
-#include <QSplitter>
 #include <QStandardPaths>
 #include <QStringDecoder>
 #include <QTimer>
