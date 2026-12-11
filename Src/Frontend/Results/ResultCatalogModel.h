@@ -7,7 +7,9 @@
 #include <QObject>
 #include <QSortFilterProxyModel>
 #include <QString>
+#if defined(__linux__)
 #include <QVariant>
+#endif
 #include <QtCore/Qt>
 
 #include <cstdint>

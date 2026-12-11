@@ -43,7 +43,9 @@
 #include <algorithm> // IWYU pragma: keep
 #include <cstdint>
 #include <filesystem>
+#if defined(__linux__)
 #include <iosfwd>
+#endif
 #include <memory>
 #include <optional>
 #include <string>

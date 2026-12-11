@@ -7,9 +7,13 @@
 #include <QtGlobal>
 
 #include <algorithm> // IWYU pragma: keep
+#if defined(__linux__)
 #include <compare>
+#endif
 #include <cstddef>
+#if defined(__linux__)
 #include <functional>
+#endif
 #include <string>
 #include <utility>
 
