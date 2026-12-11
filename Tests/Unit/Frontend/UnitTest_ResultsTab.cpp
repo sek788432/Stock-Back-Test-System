@@ -123,18 +123,18 @@ void ResultsTabTest::catalogModelHandlesRunningUnavailableAndInvalidEntries() {
                          .timeframe = "ohlcv-1d",
                          .runRangeStartUtcMillis = 0,
                          .runRangeEndUtcMillis = 86'400'000},
-      ResultCatalogEntry{.resultId = "empty-range-result",
-                         .displayName = "Empty range result",
+      ResultCatalogEntry{.resultId = "large-timestamp-result",
+                         .displayName = "Large timestamp result",
                          .canonicalResultHash = {},
                          .status = ResultRunStatus::completed,
-                         .savedUtcMillis = 0,
+                         .savedUtcMillis = 2'000'000'000'123LL,
                          .available = true,
                          .unavailableReason = {},
                          .strategyId = "sma-crossover",
                          .universe = {"SYN"},
                          .timeframe = "ohlcv-1d",
-                         .runRangeStartUtcMillis = 0,
-                         .runRangeEndUtcMillis = 0},
+                         .runRangeStartUtcMillis = 1'999'999'900'000LL,
+                         .runRangeEndUtcMillis = 2'000'000'000'000LL},
       ResultCatalogEntry{.resultId = "unavailable-result",
                          .displayName = "Unavailable result",
                          .canonicalResultHash = {},
@@ -152,6 +152,19 @@ void ResultsTabTest::catalogModelHandlesRunningUnavailableAndInvalidEntries() {
   const auto statusIndex =
       model.index(0, static_cast<int>(ResultCatalogModel::Column::status));
   QCOMPARE(model.data(statusIndex).toString(), QString{"Running"});
+  const auto timestampIndex =
+      model.index(1, static_cast<int>(ResultCatalogModel::Column::resultId));
+  QCOMPARE(model.data(timestampIndex, ResultCatalogModel::savedUtcMillisRole)
+               .toLongLong(),
+           2'000'000'000'123LL);
+  QCOMPARE(
+      model.data(timestampIndex, ResultCatalogModel::runRangeStartUtcMillisRole)
+          .toLongLong(),
+      1'999'999'900'000LL);
+  QCOMPARE(
+      model.data(timestampIndex, ResultCatalogModel::runRangeEndUtcMillisRole)
+          .toLongLong(),
+      2'000'000'000'000LL);
   const auto unavailableIndex =
       model.index(2, static_cast<int>(ResultCatalogModel::Column::resultId));
   QVERIFY(model.data(unavailableIndex, ResultCatalogModel::universeRole)

@@ -57,7 +57,7 @@ QVariant roleValue(const bindings::ResultCatalogEntry &entry, const int role) {
     return QString::fromStdString(entry.resultId);
   }
   if (role == ResultCatalogModel::savedUtcMillisRole) {
-    return entry.savedUtcMillis;
+    return QVariant::fromValue(qlonglong{entry.savedUtcMillis});
   }
   if (role == ResultCatalogModel::availableRole) {
     return entry.available;
@@ -85,10 +85,12 @@ QVariant roleValue(const bindings::ResultCatalogEntry &entry, const int role) {
                            : QString{};
   }
   if (role == ResultCatalogModel::runRangeStartUtcMillisRole) {
-    return entry.available ? entry.runRangeStartUtcMillis : 0;
+    return QVariant::fromValue(
+        qlonglong{entry.available ? entry.runRangeStartUtcMillis : 0});
   }
   if (role == ResultCatalogModel::runRangeEndUtcMillisRole) {
-    return entry.available ? entry.runRangeEndUtcMillis : 0;
+    return QVariant::fromValue(
+        qlonglong{entry.available ? entry.runRangeEndUtcMillis : 0});
   }
   return {};
 }
