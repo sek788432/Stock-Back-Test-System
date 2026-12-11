@@ -4,8 +4,6 @@
 #include <QTabWidget>
 #include <QWidget>
 
-class QCloseEvent;
-
 namespace bte::app {
 
 class MainWindow final : public QMainWindow {
