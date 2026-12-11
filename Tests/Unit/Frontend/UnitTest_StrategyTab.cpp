@@ -1761,7 +1761,7 @@ void StrategyTabTest::preservesUnrecoverableDraftsWhenTheTabCloses() {
     bte::frontend::StrategyTab tab{path, {}};
     tab.findChild<QPlainTextEdit *>("pythonStrategySourceEditor")
         ->setPlainText("def create_strategy(params):\n    return None\n");
-    QVERIFY(tab.autosaveDraft());
+    QVERIFY(!tab.autosaveDraft());
     QFile current{QString::fromStdString(currentPath.string())};
     QVERIFY(current.open(QIODevice::ReadOnly));
     QCOMPARE(current.readAll(), currentBytes);
