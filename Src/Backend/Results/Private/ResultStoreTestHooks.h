@@ -3,6 +3,7 @@
 #include "Bte/Core/Cancellation.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace bte::results::testing {
@@ -37,6 +38,7 @@ void clearFailure();
 void forceNextResultId(std::string resultId);
 void cancelNextOpenResultWithDataAfterReaderOpen(
     core::CancellationSource *source) noexcept;
+void setCatalogMigrationCheckHook(std::function<void()> hook);
 void resetCatalogSummaryIndexCounts() noexcept;
 void resetCatalogSummaryIndexTimings() noexcept;
 void resetRecordAppendTimings() noexcept;

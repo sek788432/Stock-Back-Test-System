@@ -307,6 +307,11 @@ opens and lifecycle actions always validate SQLite integrity, all canonical
 records, the canonical hash, and referenced data rather than relying on the
 summary index. The index has no authority over retention, publication, or
 canonical result identity and may be deleted and regenerated at any time.
+Legacy index-column migration acquires an immediate SQLite write transaction
+before inspecting the schema, so concurrent application starts serialize and
+recheck the columns before applying changes. Moving a Result to Trash or
+purging it removes its `results` and `validated_artifacts` rows together in one
+transaction; a removed summary entry is not retained as stale scan metadata.
 
 The 100-artifact acceptance fixture measures list p95, full-validation count,
 snapshot segment reads, and exact-open latency. Cached summaries do not bypass

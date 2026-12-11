@@ -126,6 +126,27 @@ std::atomic<std::uint64_t> &catalogFullValidationCount() {
   return value;
 }
 
+std::mutex &catalogMigrationCheckHookMutex() {
+  static std::mutex value;
+  return value;
+}
+
+std::function<void()> &catalogMigrationCheckHook() {
+  static std::function<void()> value;
+  return value;
+}
+
+void observeCatalogMigrationCheck() {
+  auto hook = std::function<void()>{};
+  {
+    const std::scoped_lock lock{catalogMigrationCheckHookMutex()};
+    hook = catalogMigrationCheckHook();
+  }
+  if (hook) {
+    hook();
+  }
+}
+
 std::atomic<std::uint64_t> &catalogSummaryIndexHitCount() {
   static std::atomic<std::uint64_t> value{0};
   return value;
@@ -2545,6 +2566,10 @@ core::Result<void> initializeCatalog(const std::filesystem::path &root) {
       return executed.error();
     }
   }
+  auto migrationTransaction = database.value()->execute("BEGIN IMMEDIATE");
+  if (!migrationTransaction.ok()) {
+    return migrationTransaction.error();
+  }
   for (const auto &[columnName, alterSql] :
        {std::pair{"metadata_json", "ALTER TABLE validated_artifacts ADD "
                                    "COLUMN metadata_json TEXT NOT NULL "
@@ -2552,18 +2577,43 @@ core::Result<void> initializeCatalog(const std::filesystem::path &root) {
         std::pair{"metadata_sha256", "ALTER TABLE validated_artifacts ADD "
                                      "COLUMN metadata_sha256 TEXT NOT NULL "
                                      "DEFAULT ''"}}) {
-    if (sqlite3_table_column_metadata(database.value()->handle(), "main",
-                                      "validated_artifacts", columnName,
-                                      nullptr, nullptr, nullptr, nullptr,
-                                      nullptr) == SQLITE_OK) {
+    Statement columns;
+    auto prepared = columns.prepare(*database.value(),
+                                    "PRAGMA table_info(validated_artifacts)");
+    if (!prepared.ok()) {
+      return prepared.error();
+    }
+    auto columnExists = false;
+    while (true) {
+      const auto step = columns.step();
+      if (step == SQLITE_DONE) {
+        break;
+      }
+      if (step != SQLITE_ROW) {
+        return database.value()->error(
+            "Unable to inspect Result catalog schema");
+      }
+      const auto *const name = sqlite3_column_text(columns.handle(), 1);
+      const auto nameBytes = sqlite3_column_bytes(columns.handle(), 1);
+      if (name != nullptr && nameBytes >= 0 &&
+          std::string_view{reinterpret_cast<const char *>(name),
+                           static_cast<std::size_t>(nameBytes)} == columnName) {
+        columnExists = true;
+        break;
+      }
+    }
+    if (columnExists) {
       continue;
     }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    observeCatalogMigrationCheck();
+#endif
     auto altered = database.value()->execute(alterSql);
     if (!altered.ok()) {
       return altered.error();
     }
   }
-  return {};
+  return database.value()->execute("COMMIT");
 }
 
 struct IndexedResultSummary final {
@@ -2806,13 +2856,25 @@ core::Result<void> deleteCatalog(const std::filesystem::path &root,
   if (!database.ok()) {
     return database.error();
   }
-  Statement statement;
-  auto prepared = statement.prepare(*database.value(),
-                                    "DELETE FROM results WHERE result_id=?1");
-  if (!prepared.ok() || !statement.text(1, resultId).ok()) {
-    return database.value()->error("Unable to bind catalog deletion");
+  auto transaction = database.value()->execute("BEGIN IMMEDIATE");
+  if (!transaction.ok()) {
+    return transaction.error();
   }
-  return statement.done();
+  for (const auto *const sql : {
+           "DELETE FROM validated_artifacts WHERE result_id=?1",
+           "DELETE FROM results WHERE result_id=?1",
+       }) {
+    Statement statement;
+    auto prepared = statement.prepare(*database.value(), sql);
+    if (!prepared.ok() || !statement.text(1, resultId).ok()) {
+      return database.value()->error("Unable to bind catalog deletion");
+    }
+    auto deleted = statement.done();
+    if (!deleted.ok()) {
+      return deleted.error();
+    }
+  }
+  return database.value()->execute("COMMIT");
 }
 
 struct ResultStoreLocations final {
@@ -3305,6 +3367,11 @@ void forceNextResultId(std::string resultId) {
 void cancelNextOpenResultWithDataAfterReaderOpen(
     core::CancellationSource *source) noexcept {
   openResultWithDataCancellationSource().store(source);
+}
+
+void setCatalogMigrationCheckHook(std::function<void()> hook) {
+  const std::scoped_lock lock{catalogMigrationCheckHookMutex()};
+  catalogMigrationCheckHook() = std::move(hook);
 }
 
 void resetCatalogSummaryIndexCounts() noexcept {

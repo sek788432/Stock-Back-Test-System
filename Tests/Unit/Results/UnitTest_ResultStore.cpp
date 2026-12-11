@@ -21,8 +21,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -32,12 +34,14 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -4930,7 +4934,23 @@ TEST_F(ResultStoreFixture,
       {.finalEquityMicrodollars = 100'009'900'000, .pnlMicrodollars = 9'900});
   ASSERT_TRUE(finalized.ok()) << finalized.error().message;
 
+  const auto catalog = store.value()->list();
+  ASSERT_TRUE(catalog.ok()) << catalog.error().message;
+  ASSERT_EQ(catalog.value().size(), 1U);
+
+  const auto summaryIndexPath = root_ / "ResultsStore" / "Catalog.sqlite3";
+  ASSERT_EQ(queryInteger(summaryIndexPath,
+                         "SELECT COUNT(*) FROM validated_artifacts WHERE "
+                         "result_id='" +
+                             finalized.value().resultId + "'"),
+            1);
+
   ASSERT_TRUE(store.value()->moveToTrash(finalized.value().resultId).ok());
+  EXPECT_EQ(queryInteger(summaryIndexPath,
+                         "SELECT COUNT(*) FROM validated_artifacts WHERE "
+                         "result_id='" +
+                             finalized.value().resultId + "'"),
+            0);
   EXPECT_TRUE(
       std::filesystem::exists(root_ / "ResultsStore" / "Trash" /
                               (finalized.value().resultId + ".bteresult")));
@@ -4941,6 +4961,11 @@ TEST_F(ResultStoreFixture,
   ASSERT_TRUE(store.value()->restore(finalized.value().resultId).ok());
   ASSERT_TRUE(store.value()->moveToTrash(finalized.value().resultId).ok());
   ASSERT_TRUE(store.value()->purge(finalized.value().resultId).ok());
+  EXPECT_EQ(queryInteger(summaryIndexPath,
+                         "SELECT COUNT(*) FROM validated_artifacts WHERE "
+                         "result_id='" +
+                             finalized.value().resultId + "'"),
+            0);
   EXPECT_FALSE(
       std::filesystem::exists(root_ / "ResultsStore" / "Trash" /
                               (finalized.value().resultId + ".bteresult")));
@@ -5748,6 +5773,56 @@ TEST_F(ResultStoreFixture,
   EXPECT_EQ(cached.value().front().strategyId, "strategy-legacy-index");
   EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(), 0U);
   EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 1U);
+}
+
+TEST_F(ResultStoreFixture,
+       concurrentLegacyCatalogMigrationsSerializeColumnChanges) {
+  const auto storeRoot = root_ / "ConcurrentLegacyMetadataIndex";
+  {
+    auto store = bte::results::ResultStore::open(storeRoot, root_ / "Data");
+    ASSERT_TRUE(store.ok()) << store.error().message;
+  }
+  executeSql(storeRoot / "Catalog.sqlite3",
+             "ALTER TABLE validated_artifacts DROP COLUMN metadata_json; "
+             "ALTER TABLE validated_artifacts DROP COLUMN metadata_sha256");
+
+  std::mutex hookMutex;
+  std::condition_variable hookChanged;
+  std::uint32_t columnChecks = 0;
+  bte::results::testing::setCatalogMigrationCheckHook([&] {
+    std::unique_lock lock{hookMutex};
+    ++columnChecks;
+    hookChanged.notify_all();
+    if (columnChecks == 1) {
+      static_cast<void>(
+          hookChanged.wait_for(lock, std::chrono::milliseconds{500},
+                               [&] { return columnChecks >= 2; }));
+    }
+  });
+
+  std::atomic_uint32_t readyCount{0};
+  const auto openStore = [&] {
+    readyCount.fetch_add(1);
+    while (readyCount.load() < 2) {
+      std::this_thread::yield();
+    }
+    return bte::results::ResultStore::open(storeRoot, root_ / "Data");
+  };
+  auto first = std::async(std::launch::async, openStore);
+  auto second = std::async(std::launch::async, openStore);
+  auto firstStore = first.get();
+  auto secondStore = second.get();
+  bte::results::testing::setCatalogMigrationCheckHook({});
+
+  EXPECT_EQ(columnChecks, 2U);
+  ASSERT_TRUE(firstStore.ok()) << firstStore.error().message;
+  ASSERT_TRUE(secondStore.ok()) << secondStore.error().message
+                                << "; migration column checks=" << columnChecks;
+  EXPECT_EQ(queryInteger(storeRoot / "Catalog.sqlite3",
+                         "SELECT COUNT(*) FROM pragma_table_info("
+                         "'validated_artifacts') WHERE name IN "
+                         "('metadata_json','metadata_sha256')"),
+            2);
 }
 
 TEST_F(ResultStoreFixture,
