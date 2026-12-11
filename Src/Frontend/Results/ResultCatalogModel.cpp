@@ -7,7 +7,9 @@
 #include <QtGlobal>
 
 #include <algorithm> // IWYU pragma: keep
+#include <compare>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <utility>
 

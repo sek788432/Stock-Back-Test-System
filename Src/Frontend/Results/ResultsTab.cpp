@@ -43,6 +43,7 @@
 #include <algorithm> // IWYU pragma: keep
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 #include <memory>
 #include <optional>
 #include <string>
