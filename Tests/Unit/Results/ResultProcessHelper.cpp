@@ -2,13 +2,16 @@
 #include "Bte/Core/Time.h"
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Results/ResultStore.h"
+#include "ResultStoreTestHooks.h"
 
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -58,6 +61,63 @@ createFixture(const std::filesystem::path &root) {
 bte::core::Result<void> run(const std::string &mode,
                             const std::filesystem::path &root,
                             const std::string &argument) {
+  if (mode == "migrate") {
+    const auto readyPath = std::filesystem::path{argument};
+    std::filesystem::create_directories(readyPath.parent_path());
+    std::ofstream ready{readyPath};
+    if (!ready) {
+      return bte::core::makeError(
+          bte::core::ErrorCode::internal,
+          "could not create migration readiness marker");
+    }
+    ready.close();
+    const auto startPath = readyPath.parent_path() / "start";
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (!std::filesystem::exists(startPath)) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        return bte::core::makeError(
+            bte::core::ErrorCode::resourceBusy,
+            "timed out waiting for migration start barrier");
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    const auto migrationReadyPath =
+        readyPath.parent_path() /
+        (readyPath.stem().string() + ".migration-ready");
+    const auto beginMigrationPath = readyPath.parent_path() / "begin-migration";
+    bte::results::testing::setCatalogMigrationBeforeBeginHook(
+        [migrationReadyPath, beginMigrationPath] {
+          std::ofstream migrationReady{migrationReadyPath};
+          if (!migrationReady) {
+            throw std::runtime_error(
+                "could not create migration boundary marker");
+          }
+          migrationReady.close();
+          const auto migrationDeadline =
+              std::chrono::steady_clock::now() + std::chrono::seconds{10};
+          while (!std::filesystem::exists(beginMigrationPath)) {
+            if (std::chrono::steady_clock::now() >= migrationDeadline) {
+              throw std::runtime_error(
+                  "timed out waiting for concurrent migration release");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+          }
+        });
+    auto migrationChecks = 0;
+    bte::results::testing::setCatalogMigrationCheckHook([&migrationChecks] {
+      ++migrationChecks;
+      std::this_thread::sleep_for(std::chrono::seconds{1});
+    });
+    auto store = bte::results::ResultStore::open(root / "Store", root / "Data");
+    bte::results::testing::setCatalogMigrationBeforeBeginHook({});
+    bte::results::testing::setCatalogMigrationCheckHook({});
+    if (!store.ok()) {
+      return store.error();
+    }
+    std::cout << "migrated:" << migrationChecks << std::endl;
+    return {};
+  }
   if (mode == "hold") {
     auto descriptor = createFixture(root);
     if (!descriptor.ok()) {

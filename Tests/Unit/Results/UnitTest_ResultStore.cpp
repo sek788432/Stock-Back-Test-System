@@ -6189,6 +6189,8 @@ TEST_F(ResultStoreFixture,
       .savedUtcMillis = 1,
       .selectionJson = "{}",
       .selectionHash = std::string(64, 'c'),
+      .metadataJson = "{}",
+      .metadataHash = {},
       .entryHash = std::string(64, 'd'),
   };
 

@@ -659,6 +659,11 @@ endif()
 
 add_executable(bte_result_process_helper Unit/Results/ResultProcessHelper.cpp)
 target_link_libraries(bte_result_process_helper PRIVATE bte::results)
+target_include_directories(
+  bte_result_process_helper
+  PRIVATE "${PROJECT_SOURCE_DIR}/Src/Backend/Results/Private")
+target_compile_definitions(
+  bte_result_process_helper PRIVATE BTE_ENABLE_TEST_HOOKS)
 add_test(
   NAME bte_result_process_tests
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/Tools/TestResultProcesses.py"

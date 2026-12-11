@@ -38,6 +38,7 @@ void clearFailure();
 void forceNextResultId(std::string resultId);
 void cancelNextOpenResultWithDataAfterReaderOpen(
     core::CancellationSource *source) noexcept;
+void setCatalogMigrationBeforeBeginHook(std::function<void()> hook);
 void setCatalogMigrationCheckHook(std::function<void()> hook);
 void resetCatalogSummaryIndexCounts() noexcept;
 void resetCatalogSummaryIndexTimings() noexcept;

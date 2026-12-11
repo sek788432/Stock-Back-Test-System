@@ -127,6 +127,27 @@ std::atomic<std::uint64_t> &catalogFullValidationCount() {
   return value;
 }
 
+std::mutex &catalogMigrationBeforeBeginHookMutex() {
+  static std::mutex value;
+  return value;
+}
+
+std::function<void()> &catalogMigrationBeforeBeginHook() {
+  static std::function<void()> value;
+  return value;
+}
+
+void observeCatalogMigrationBeforeBegin() {
+  auto hook = std::function<void()>{};
+  {
+    const std::scoped_lock lock{catalogMigrationBeforeBeginHookMutex()};
+    hook = catalogMigrationBeforeBeginHook();
+  }
+  if (hook) {
+    hook();
+  }
+}
+
 std::mutex &catalogMigrationCheckHookMutex() {
   static std::mutex value;
   return value;
@@ -2606,6 +2627,9 @@ core::Result<void> initializeCatalog(const std::filesystem::path &root) {
       return executed.error();
     }
   }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  observeCatalogMigrationBeforeBegin();
+#endif
   auto migrationTransaction = database.value()->execute("BEGIN IMMEDIATE");
   if (!migrationTransaction.ok()) {
     return migrationTransaction.error();
@@ -3388,6 +3412,11 @@ void cancelNextOpenResultWithDataAfterReaderOpen(
   openResultWithDataCancellationSource().store(source);
 }
 
+void setCatalogMigrationBeforeBeginHook(std::function<void()> hook) {
+  const std::scoped_lock lock{catalogMigrationBeforeBeginHookMutex()};
+  catalogMigrationBeforeBeginHook() = std::move(hook);
+}
+
 void setCatalogMigrationCheckHook(std::function<void()> hook) {
   const std::scoped_lock lock{catalogMigrationCheckHookMutex()};
   catalogMigrationCheckHook() = std::move(hook);
@@ -3761,7 +3790,12 @@ ResultWriter::finalize(const RunStatus status, const FinalSummary &summary,
                                     .status = status,
                                     .savedUtcMillis = saved,
                                     .available = true,
-                                    .unavailableReason = {}});
+                                    .unavailableReason = {},
+                                    .strategyId = {},
+                                    .universe = {},
+                                    .timeframe = {},
+                                    .runRangeStartUtcMillis = 0,
+                                    .runRangeEndUtcMillis = 0});
     if (!cataloged.ok()) {
       return cataloged.error();
     }
@@ -3954,7 +3988,12 @@ ResultSummary unavailableSummary(const std::string &resultId,
                        .status = RunStatus::incomplete,
                        .savedUtcMillis = 0,
                        .available = false,
-                       .unavailableReason = reason};
+                       .unavailableReason = reason,
+                       .strategyId = {},
+                       .universe = {},
+                       .timeframe = {},
+                       .runRangeStartUtcMillis = 0,
+                       .runRangeEndUtcMillis = 0};
 }
 
 class ArtifactSummaryLoader final {
@@ -4289,6 +4328,11 @@ ResultStore::publishDraft(const std::string &resultId,
       .savedUtcMillis = opened.value().savedUtcMillis,
       .available = true,
       .unavailableReason = {},
+      .strategyId = {},
+      .universe = {},
+      .timeframe = {},
+      .runRangeStartUtcMillis = 0,
+      .runRangeEndUtcMillis = 0,
   };
   if (consumeFailure(testing::FailurePoint::catalogVisibility)) {
     return injectedFailure("catalog visibility");
@@ -4468,7 +4512,12 @@ core::Result<void> ResultStore::restore(const std::string &resultId) const {
               .status = opened.value().status,
               .savedUtcMillis = nowUtcMillis(),
               .available = true,
-              .unavailableReason = {}});
+              .unavailableReason = {},
+              .strategyId = {},
+              .universe = {},
+              .timeframe = {},
+              .runRangeStartUtcMillis = 0,
+              .runRangeEndUtcMillis = 0});
 }
 
 core::Result<void> ResultStore::purge(const std::string &resultId) const {
@@ -4675,7 +4724,12 @@ ResultStore::importResult(const std::filesystem::path &source) const {
               .status = validated.value().status,
               .savedUtcMillis = saved,
               .available = true,
-              .unavailableReason = {}});
+              .unavailableReason = {},
+              .strategyId = {},
+              .universe = {},
+              .timeframe = {},
+              .runRangeStartUtcMillis = 0,
+              .runRangeEndUtcMillis = 0});
   if (!cataloged.ok()) {
     return cataloged.error();
   }
@@ -4947,7 +5001,12 @@ promoteMigratedCopy(const MigrationPromotion &promotion) {
                        .status = promotion.status,
                        .savedUtcMillis = promotion.savedUtcMillis,
                        .available = true,
-                       .unavailableReason = {}});
+                       .unavailableReason = {},
+                       .strategyId = {},
+                       .universe = {},
+                       .timeframe = {},
+                       .runRangeStartUtcMillis = 0,
+                       .runRangeEndUtcMillis = 0});
   if (!cataloged.ok()) {
     return rollBackPromotion(cataloged.error());
   }
