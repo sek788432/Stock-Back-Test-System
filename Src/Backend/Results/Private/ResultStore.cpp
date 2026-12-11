@@ -39,6 +39,7 @@
 #include <random>
 #include <ranges> // IWYU pragma: keep
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -2541,6 +2542,45 @@ core::Result<OpenedResult> readManagedResult(
   return result;
 }
 
+bool sqliteTextEquals(const unsigned char *const value, const int valueBytes,
+                      const std::string_view expected) {
+  if (value == nullptr || valueBytes < 0 ||
+      static_cast<std::size_t>(valueBytes) != expected.size()) {
+    return false;
+  }
+  return std::ranges::equal(
+      expected,
+      std::span<const unsigned char>{value,
+                                     static_cast<std::size_t>(valueBytes)},
+      [](const char expectedByte, const unsigned char valueByte) {
+        return static_cast<unsigned char>(expectedByte) == valueByte;
+      });
+}
+
+core::Result<bool> catalogHasColumn(Database &database,
+                                    const std::string_view columnName) {
+  Statement columns;
+  auto prepared =
+      columns.prepare(database, "PRAGMA table_info(validated_artifacts)");
+  if (!prepared.ok()) {
+    return prepared.error();
+  }
+  while (true) {
+    const auto step = columns.step();
+    if (step == SQLITE_DONE) {
+      return false;
+    }
+    if (step != SQLITE_ROW) {
+      return database.error("Unable to inspect Result catalog schema");
+    }
+    if (sqliteTextEquals(sqlite3_column_text(columns.handle(), 1),
+                         sqlite3_column_bytes(columns.handle(), 1),
+                         columnName)) {
+      return true;
+    }
+  }
+}
+
 core::Result<void> initializeCatalog(const std::filesystem::path &root) {
   auto database = openDatabase(root / "Catalog.sqlite3");
   if (!database.ok()) {
@@ -2577,32 +2617,11 @@ core::Result<void> initializeCatalog(const std::filesystem::path &root) {
         std::pair{"metadata_sha256", "ALTER TABLE validated_artifacts ADD "
                                      "COLUMN metadata_sha256 TEXT NOT NULL "
                                      "DEFAULT ''"}}) {
-    Statement columns;
-    auto prepared = columns.prepare(*database.value(),
-                                    "PRAGMA table_info(validated_artifacts)");
-    if (!prepared.ok()) {
-      return prepared.error();
+    auto columnExists = catalogHasColumn(*database.value(), columnName);
+    if (!columnExists.ok()) {
+      return columnExists.error();
     }
-    auto columnExists = false;
-    while (true) {
-      const auto step = columns.step();
-      if (step == SQLITE_DONE) {
-        break;
-      }
-      if (step != SQLITE_ROW) {
-        return database.value()->error(
-            "Unable to inspect Result catalog schema");
-      }
-      const auto *const name = sqlite3_column_text(columns.handle(), 1);
-      const auto nameBytes = sqlite3_column_bytes(columns.handle(), 1);
-      if (name != nullptr && nameBytes >= 0 &&
-          std::string_view{reinterpret_cast<const char *>(name),
-                           static_cast<std::size_t>(nameBytes)} == columnName) {
-        columnExists = true;
-        break;
-      }
-    }
-    if (columnExists) {
+    if (columnExists.value()) {
       continue;
     }
 #if defined(BTE_ENABLE_TEST_HOOKS)
