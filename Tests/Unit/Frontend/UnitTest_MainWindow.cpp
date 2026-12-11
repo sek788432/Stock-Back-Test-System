@@ -6,6 +6,7 @@
 #include "Bte/Frontend/StrategyTab.h"
 
 #include "ColorContrastTest.h"
+#include "WaitUntil.h"
 
 #include <QAction>
 #include <QByteArray>
@@ -242,7 +243,8 @@ void MainWindowTest::strategyPrimaryActionMeetsContrastTargetsInsideAppShell() {
           hoverContrast)));
 
   useInBacktest->setFocus(Qt::OtherFocusReason);
-  QTRY_COMPARE(QApplication::focusWidget(), useInBacktest);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return QApplication::focusWidget() == useInBacktest; }));
   QCoreApplication::processEvents();
   const auto focusImage = capture();
   QVERIFY(!focusImage.isNull());

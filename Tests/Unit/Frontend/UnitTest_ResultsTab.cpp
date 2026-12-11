@@ -884,11 +884,12 @@ void ResultsTabTest::
   for (auto page = 0; page < 4; ++page) {
     QTest::keyClick(details, Qt::Key_PageDown);
   }
-  QTRY_COMPARE(scrollBar->value(), scrollBar->maximum());
+  QVERIFY(bte::test::waitUntil(
+      [&] { return scrollBar->value() == scrollBar->maximum(); }));
   for (auto page = 0; page < 4; ++page) {
     QTest::keyClick(details, Qt::Key_PageUp);
   }
-  QTRY_COMPARE(scrollBar->value(), 0);
+  QVERIFY(bte::test::waitUntil([&] { return scrollBar->value() == 0; }));
 
   scrollBar->setValue(scrollBar->maximum());
   const auto previousDetails = details->toPlainText();

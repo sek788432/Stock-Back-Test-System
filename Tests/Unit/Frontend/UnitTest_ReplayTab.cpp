@@ -1178,7 +1178,8 @@ void ReplayTabTest::setupToggleShowsAContrastingKeyboardFocusIndicator() {
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
   setupToggle->setFocus(Qt::OtherFocusReason);
-  QTRY_COMPARE(QApplication::focusWidget(), setupToggle);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return QApplication::focusWidget() == setupToggle; }));
   QApplication::processEvents();
 
   const auto image =
@@ -1198,7 +1199,8 @@ void ReplayTabTest::replayPageShowsAContrastingKeyboardFocusIndicator() {
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
   tab.setFocus(Qt::OtherFocusReason);
-  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+  QVERIFY(bte::test::waitUntil(
+      [&] { return QApplication::focusWidget() == &tab; }));
   QApplication::processEvents();
   const auto *indicator = tab.findChild<QWidget *>("replayPageFocusIndicator");
   QVERIFY(indicator != nullptr);
@@ -1230,15 +1232,18 @@ void ReplayTabTest::replayPageFocusIndicatorTracksKeyboardFocusLoss() {
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
   tab.setFocus(Qt::OtherFocusReason);
-  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+  QVERIFY(bte::test::waitUntil(
+      [&] { return QApplication::focusWidget() == &tab; }));
   QVERIFY(indicator->isVisible());
 
   setupToggle->setFocus(Qt::OtherFocusReason);
-  QTRY_COMPARE(QApplication::focusWidget(), setupToggle);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return QApplication::focusWidget() == setupToggle; }));
   QVERIFY(!indicator->isVisible());
 
   tab.setFocus(Qt::OtherFocusReason);
-  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+  QVERIFY(bte::test::waitUntil(
+      [&] { return QApplication::focusWidget() == &tab; }));
   QVERIFY(indicator->isVisible());
 }
 
@@ -1250,7 +1255,8 @@ void ReplayTabTest::replayPageShowEventPreservesFocusIndicator() {
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
   tab.setFocus(Qt::OtherFocusReason);
-  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+  QVERIFY(bte::test::waitUntil(
+      [&] { return QApplication::focusWidget() == &tab; }));
 
   auto *indicator = tab.findChild<QWidget *>("replayPageFocusIndicator");
   QVERIFY(indicator != nullptr);
@@ -1262,7 +1268,8 @@ void ReplayTabTest::replayPageShowEventPreservesFocusIndicator() {
   QVERIFY(indicator->isVisible());
 
   setupToggle->setFocus(Qt::OtherFocusReason);
-  QTRY_COMPARE(QApplication::focusWidget(), setupToggle);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return QApplication::focusWidget() == setupToggle; }));
   QVERIFY(!indicator->isVisible());
 
   QShowEvent showEventWithoutPageFocus;
@@ -1281,7 +1288,8 @@ void ReplayTabTest::
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
   tab.setFocus(Qt::OtherFocusReason);
-  QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&tab));
+  QVERIFY(bte::test::waitUntil(
+      [&] { return QApplication::focusWidget() == &tab; }));
 
   const auto *indicator = tab.findChild<QWidget *>("replayPageFocusIndicator");
   QVERIFY(indicator != nullptr);
@@ -1470,7 +1478,8 @@ void ReplayTabTest::previewLoadsOnlyOnExplicitRequestAndReportsFailure() {
 
   QTest::mouseClick(load, Qt::LeftButton);
   QCOMPARE(bte::bindings::testing::replayPreviewRequestCount(), 1U);
-  QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("bars"), 5000);
+  QVERIFY(bte::test::waitUntil([&] { return status->text().contains("bars"); },
+                               std::chrono::milliseconds{5'000}));
 
   symbol->addItem("NOT_A_TRACKED_SYMBOL");
   symbol->setCurrentText("NOT_A_TRACKED_SYMBOL");
@@ -1478,8 +1487,9 @@ void ReplayTabTest::previewLoadsOnlyOnExplicitRequestAndReportsFailure() {
   QCOMPARE(bte::bindings::testing::replayPreviewRequestCount(), 1U);
   QTest::mouseClick(load, Qt::LeftButton);
   QCOMPARE(bte::bindings::testing::replayPreviewRequestCount(), 2U);
-  QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("Cannot load preview"),
-                           5000);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return status->text().contains("Cannot load preview"); },
+      std::chrono::milliseconds{5'000}));
   bte::bindings::testing::clearReplayPreviewRequestHooks();
 }
 

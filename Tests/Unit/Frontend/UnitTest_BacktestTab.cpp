@@ -1117,7 +1117,8 @@ void BacktestTabTest::focusedPrimaryActionHasAContrastingFocusRing() {
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
   run->setFocus(Qt::OtherFocusReason);
-  QTRY_COMPARE(QApplication::focusWidget(), run);
+  QVERIFY(
+      bte::test::waitUntil([&] { return QApplication::focusWidget() == run; }));
   QApplication::processEvents();
 
   const auto image =
