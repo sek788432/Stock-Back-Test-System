@@ -11,14 +11,18 @@
 #include <QTimer>
 #include <QtConcurrentRun>
 
+#if defined(__linux__)
+#include <algorithm>
+#endif
 #include <atomic>
 #include <cstdint>
 #include <memory>
-#include <string>
 #if defined(BTE_ENABLE_TEST_HOOKS)
 #include <thread>
 #endif
-#include <tuple>
+#if defined(__linux__)
+#include <type_traits>
+#endif
 #include <utility>
 #include <vector>
 
