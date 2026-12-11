@@ -197,6 +197,14 @@ class ProjectScriptsTest(unittest.TestCase):
         self.install_fake_command(
             "cmake", 'printf "cmake %s\n" "$*" >> "$BTE_SCRIPT_TEST_LOG"\n'
         )
+        self.install_fake_command(
+            "open",
+            'printf "open" >> "$BTE_SCRIPT_TEST_LOG"\n'
+            'for argument in "$@"; do '
+            'printf " <%s>" "$argument" >> "$BTE_SCRIPT_TEST_LOG"; '
+            'done\n'
+            'printf "\\n" >> "$BTE_SCRIPT_TEST_LOG"\n',
+        )
         self.install_fake_snapshot_builder()
         app = (
             self.root
@@ -215,6 +223,20 @@ class ProjectScriptsTest(unittest.TestCase):
             f"-DBTE_PYTHON_RUNTIME_ARTIFACTS_DIR={self.root / 'Output/PythonRuntimeArtifacts'}",
             configure_command,
         )
+        app_bundle = self.root / "Output/qt-dev/Src/App/stockBacktester.app"
+        app_digest = hashlib.sha256(app.read_bytes()).hexdigest()
+        launch_command = self.logged_commands()[-1]
+        self.assertIn("<-n> <-W>", launch_command)
+        self.assertIn(
+            f"<BTE_DATA_STORE={self.root / 'Output/DevData'}>", launch_command
+        )
+        self.assertIn(f"<BTE_DATA_SNAPSHOT_ID={'a' * 64}>", launch_command)
+        self.assertIn(f"<BTE_LAUNCH_CHECKOUT={self.root}>", launch_command)
+        self.assertIn("<BTE_LAUNCH_BRANCH=unavailable>", launch_command)
+        self.assertIn("<BTE_LAUNCH_COMMIT=unavailable>", launch_command)
+        self.assertIn("<BTE_LAUNCH_DIRTY=unknown>", launch_command)
+        self.assertIn(f"<BTE_LAUNCH_APP_SHA256={app_digest}>", launch_command)
+        self.assertIn(f"<{app_bundle}>", launch_command)
 
     def test_launch_configures_builds_and_starts_qt_app_from_any_directory(self) -> None:
         script = self.copy_script("Launch.sh")
