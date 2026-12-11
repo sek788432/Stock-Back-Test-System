@@ -1892,7 +1892,7 @@ void StrategyTabTest::shutdownWaitsForConcurrentWriterBeforeAutosave() {
 
   std::atomic_bool releaseWriter{false};
   std::atomic_bool writerLocked{false};
-  std::thread lockHolder([&] {
+  auto lockHolder = std::async(std::launch::async, [&] {
     QLockFile otherWindowLock{
         QString::fromStdString((drafts / "python-draft.lock").string())};
     if (!otherWindowLock.tryLock(0)) {
@@ -1906,18 +1906,18 @@ void StrategyTabTest::shutdownWaitsForConcurrentWriterBeforeAutosave() {
   if (!bte::test::waitUntil([&writerLocked] { return writerLocked.load(); },
                             std::chrono::milliseconds{1000})) {
     releaseWriter.store(true);
-    lockHolder.join();
+    lockHolder.wait();
     QVERIFY(writerLocked.load());
     return;
   }
 
-  std::thread delayedRelease([&releaseWriter] {
+  auto delayedRelease = std::async(std::launch::async, [&releaseWriter] {
     std::this_thread::sleep_for(std::chrono::milliseconds{150});
     releaseWriter.store(true);
   });
   tab.reset();
-  delayedRelease.join();
-  lockHolder.join();
+  delayedRelease.get();
+  lockHolder.get();
 
   QFile current{
       QString::fromStdString((drafts / "python-draft.json").string())};
