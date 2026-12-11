@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -5871,8 +5872,7 @@ TEST_F(ResultStoreFixture,
   EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 1U);
 }
 
-TEST_F(ResultStoreFixture,
-       concurrentLegacyCatalogMigrationsSerializeColumnChanges) {
+TEST_F(ResultStoreFixture, concurrentCatalogWalInitializationIsSerialized) {
   const auto storeRoot = root_ / "ConcurrentLegacyMetadataIndex";
   {
     auto store = bte::results::ResultStore::open(storeRoot, root_ / "Data");
@@ -5884,36 +5884,62 @@ TEST_F(ResultStoreFixture,
 
   std::mutex hookMutex;
   std::condition_variable hookChanged;
+  std::uint32_t initializationCount = 0;
+  std::uint32_t activeInitializations = 0;
+  std::uint32_t maximumActiveInitializations = 0;
+  std::uint32_t lockAttemptCount = 0;
   std::uint32_t columnChecks = 0;
-  bte::results::testing::setCatalogMigrationCheckHook([&] {
+  bte::results::testing::setCatalogWalInitializationLockAttemptHook([&] {
     std::unique_lock lock{hookMutex};
-    ++columnChecks;
+    ++lockAttemptCount;
     hookChanged.notify_all();
-    if (columnChecks == 1) {
+    if (lockAttemptCount == 1) {
       static_cast<void>(
-          hookChanged.wait_for(lock, std::chrono::milliseconds{500},
-                               [&] { return columnChecks >= 2; }));
+          hookChanged.wait_for(lock, std::chrono::seconds{1},
+                               [&] { return lockAttemptCount >= 2; }));
     }
   });
-
-  std::atomic_uint32_t readyCount{0};
-  const auto openStore = [&] {
-    readyCount.fetch_add(1);
-    while (readyCount.load() < 2) {
-      std::this_thread::yield();
+  bte::results::testing::setCatalogWalInitializationHook([&] {
+    std::unique_lock lock{hookMutex};
+    ++initializationCount;
+    ++activeInitializations;
+    if (activeInitializations > maximumActiveInitializations) {
+      maximumActiveInitializations = activeInitializations;
     }
+    hookChanged.notify_all();
+    if (initializationCount == 1) {
+      static_cast<void>(
+          hookChanged.wait_for(lock, std::chrono::seconds{1},
+                               [&] { return initializationCount >= 2; }));
+    }
+    --activeInitializations;
+  });
+  bte::results::testing::setCatalogMigrationCheckHook([&] {
+    const std::scoped_lock lock{hookMutex};
+    ++columnChecks;
+  });
+
+  std::barrier<> startTogether{2};
+  const auto openStore = [&] {
+    startTogether.arrive_and_wait();
     return bte::results::ResultStore::open(storeRoot, root_ / "Data");
   };
   auto first = std::async(std::launch::async, openStore);
   auto second = std::async(std::launch::async, openStore);
   auto firstStore = first.get();
   auto secondStore = second.get();
+  bte::results::testing::setCatalogWalInitializationLockAttemptHook({});
+  bte::results::testing::setCatalogWalInitializationHook({});
   bte::results::testing::setCatalogMigrationCheckHook({});
 
+  EXPECT_EQ(initializationCount, 2U);
+  EXPECT_EQ(maximumActiveInitializations, 1U);
+  EXPECT_EQ(lockAttemptCount, 2U);
   EXPECT_EQ(columnChecks, 2U);
   ASSERT_TRUE(firstStore.ok()) << firstStore.error().message;
-  ASSERT_TRUE(secondStore.ok()) << secondStore.error().message
-                                << "; migration column checks=" << columnChecks;
+  ASSERT_TRUE(secondStore.ok())
+      << secondStore.error().message
+      << "; catalog initialization count=" << initializationCount;
   EXPECT_EQ(queryInteger(storeRoot / "Catalog.sqlite3",
                          "SELECT COUNT(*) FROM pragma_table_info("
                          "'validated_artifacts') WHERE name IN "

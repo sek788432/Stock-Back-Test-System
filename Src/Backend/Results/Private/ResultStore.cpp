@@ -15,11 +15,10 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #if defined(BTE_ENABLE_TEST_HOOKS)
 #include <atomic>
-#include <mutex>
 #endif
+#include <charconv>
 #include <chrono>
 #include <compare>
 #include <cstddef>
@@ -30,6 +29,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <nlohmann/detail/input/json_sax.hpp>      // IWYU pragma: keep
 #include <nlohmann/detail/iterators/iter_impl.hpp> // IWYU pragma: keep
 #include <nlohmann/detail/json_ref.hpp>
@@ -142,6 +142,48 @@ void observeCatalogMigrationBeforeBegin() {
   {
     const std::scoped_lock lock{catalogMigrationBeforeBeginHookMutex()};
     hook = catalogMigrationBeforeBeginHook();
+  }
+  if (hook) {
+    hook();
+  }
+}
+
+std::mutex &catalogWalInitializationLockAttemptHookMutex() {
+  static std::mutex value;
+  return value;
+}
+
+std::function<void()> &catalogWalInitializationLockAttemptHook() {
+  static std::function<void()> value;
+  return value;
+}
+
+void observeCatalogWalInitializationLockAttempt() {
+  auto hook = std::function<void()>{};
+  {
+    const std::scoped_lock lock{catalogWalInitializationLockAttemptHookMutex()};
+    hook = catalogWalInitializationLockAttemptHook();
+  }
+  if (hook) {
+    hook();
+  }
+}
+
+std::mutex &catalogWalInitializationHookMutex() {
+  static std::mutex value;
+  return value;
+}
+
+std::function<void()> &catalogWalInitializationHook() {
+  static std::function<void()> value;
+  return value;
+}
+
+void observeCatalogWalInitialization() {
+  auto hook = std::function<void()>{};
+  {
+    const std::scoped_lock lock{catalogWalInitializationHookMutex()};
+    hook = catalogWalInitializationHook();
   }
   if (hook) {
     hook();
@@ -2602,13 +2644,65 @@ core::Result<bool> catalogHasColumn(Database &database,
   }
 }
 
+struct CatalogWalInitializationLockRegistry final {
+  std::mutex mutex;
+  std::unordered_map<std::filesystem::path, std::weak_ptr<std::mutex>> locks;
+};
+
+CatalogWalInitializationLockRegistry &catalogWalInitializationLockRegistry() {
+  static CatalogWalInitializationLockRegistry registry;
+  return registry;
+}
+
+core::Result<std::shared_ptr<std::mutex>>
+catalogWalInitializationMutexFor(const std::filesystem::path &catalogPath) {
+  auto pathError = std::error_code{};
+  const auto canonicalPath =
+      std::filesystem::weakly_canonical(catalogPath, pathError);
+  if (pathError) {
+    return core::makeError(core::ErrorCode::permissionDenied,
+                           "Unable to resolve Result catalog path: " +
+                               pathError.message());
+  }
+
+  auto &registry = catalogWalInitializationLockRegistry();
+  const std::scoped_lock lock{registry.mutex};
+  std::erase_if(registry.locks,
+                [](const auto &entry) { return entry.second.expired(); });
+  auto &weakMutex = registry.locks[canonicalPath];
+  if (auto mutex = weakMutex.lock()) {
+    return mutex;
+  }
+  auto mutex = std::make_shared<std::mutex>();
+  weakMutex = mutex;
+  return mutex;
+}
+
 core::Result<void> initializeCatalog(const std::filesystem::path &root) {
+  auto walInitializationMutex =
+      catalogWalInitializationMutexFor(root / "Catalog.sqlite3");
+  if (!walInitializationMutex.ok()) {
+    return walInitializationMutex.error();
+  }
   auto database = openDatabase(root / "Catalog.sqlite3");
   if (!database.ok()) {
     return database.error();
   }
+  {
+    // SQLite's WAL shared-memory header is not safe during concurrent opens.
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    observeCatalogWalInitializationLockAttempt();
+#endif
+    const std::scoped_lock lock{*walInitializationMutex.value()};
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    observeCatalogWalInitialization();
+#endif
+    auto walMode = database.value()->execute("PRAGMA journal_mode=WAL");
+    if (!walMode.ok()) {
+      return walMode.error();
+    }
+  }
   for (const auto *const sql : {
-           "PRAGMA journal_mode=WAL",
            "PRAGMA synchronous=FULL",
            "CREATE TABLE IF NOT EXISTS results(result_id TEXT PRIMARY KEY, "
            "canonical_hash TEXT NOT NULL, status INTEGER NOT NULL, "
@@ -3415,6 +3509,16 @@ void cancelNextOpenResultWithDataAfterReaderOpen(
 void setCatalogMigrationBeforeBeginHook(std::function<void()> hook) {
   const std::scoped_lock lock{catalogMigrationBeforeBeginHookMutex()};
   catalogMigrationBeforeBeginHook() = std::move(hook);
+}
+
+void setCatalogWalInitializationLockAttemptHook(std::function<void()> hook) {
+  const std::scoped_lock lock{catalogWalInitializationLockAttemptHookMutex()};
+  catalogWalInitializationLockAttemptHook() = std::move(hook);
+}
+
+void setCatalogWalInitializationHook(std::function<void()> hook) {
+  const std::scoped_lock lock{catalogWalInitializationHookMutex()};
+  catalogWalInitializationHook() = std::move(hook);
 }
 
 void setCatalogMigrationCheckHook(std::function<void()> hook) {
