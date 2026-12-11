@@ -500,8 +500,11 @@ Each window tracks the on-disk draft version it loaded or last saved. Saves
 hold a cross-process lock and compare that version before rotating recovery or
 replacing the current file. A stale window refuses the write, keeps its local
 edits, and leaves the newer current and previous files untouched. Reopen the
-current draft before saving a new generation. Unchanged explicit saves also
-leave the current and previous files untouched.
+current draft before saving a new generation. A temporary cross-process lock
+collision keeps the dirty buffer and schedules another autosave attempt; an
+orderly close waits up to two seconds for the current writer before reporting
+failure. Unchanged explicit saves also leave the current and previous files
+untouched.
 Load accepts only `.py`, performs strict UTF-8 normalization and the 1 MiB
 limit before changing the buffer, and preserves the previous draft generation.
 Export writes the exact editor source as UTF-8/LF using an atomic replace.

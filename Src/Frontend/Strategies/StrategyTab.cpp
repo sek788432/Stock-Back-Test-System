@@ -66,6 +66,7 @@ constexpr std::size_t maximumStrategySourceBytes =
     std::size_t{1024} * std::size_t{1024};
 constexpr std::size_t maximumDraftJsonBytes =
     maximumStrategySourceBytes * 6U + 1024U;
+constexpr auto draftShutdownLockWaitMilliseconds = 2'000;
 constexpr auto draftSchemaVersion = 1;
 
 constexpr auto sampleSource = R"PY(import stockbt
@@ -141,8 +142,14 @@ draftDiskFingerprint(const std::filesystem::path &path) {
     return core::makeError(core::ErrorCode::permissionDenied,
                            "Unable to read the Strategy draft file");
   }
-  const auto bytes = file.readAll();
-  if (file.error() != QFileDevice::NoError) {
+  const auto fileSize = file.size();
+  if (fileSize < 0 || fileSize > static_cast<qint64>(maximumDraftJsonBytes)) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Strategy draft exceeds the maximum supported size");
+  }
+  const auto bytes = file.read(static_cast<qint64>(maximumDraftJsonBytes) + 1);
+  if (file.error() != QFileDevice::NoError || bytes.size() != fileSize ||
+      static_cast<std::size_t>(bytes.size()) > maximumDraftJsonBytes) {
     return core::makeError(core::ErrorCode::permissionDenied,
                            "Unable to read the complete Strategy draft file");
   }
@@ -151,12 +158,20 @@ draftDiskFingerprint(const std::filesystem::path &path) {
 
 std::optional<StrategyDraft> readDraft(const std::filesystem::path &path) {
   QFile file{QString::fromStdString(path.string())};
-  if (!file.open(QIODevice::ReadOnly) ||
-      file.size() > static_cast<qint64>(maximumDraftJsonBytes)) {
+  if (!file.open(QIODevice::ReadOnly)) {
+    return std::nullopt;
+  }
+  const auto fileSize = file.size();
+  if (fileSize < 0 || fileSize > static_cast<qint64>(maximumDraftJsonBytes)) {
+    return std::nullopt;
+  }
+  const auto bytes = file.read(static_cast<qint64>(maximumDraftJsonBytes) + 1);
+  if (file.error() != QFileDevice::NoError || bytes.size() != fileSize ||
+      static_cast<std::size_t>(bytes.size()) > maximumDraftJsonBytes) {
     return std::nullopt;
   }
   const auto parsed =
-      nlohmann::json::parse(file.readAll().toStdString(), nullptr, false);
+      nlohmann::json::parse(bytes.toStdString(), nullptr, false);
   if (parsed.is_discarded() || !parsed.is_object() ||
       !parsed.contains("schemaVersion") ||
       !parsed["schemaVersion"].is_number_integer() ||
@@ -313,6 +328,7 @@ struct StrategyTab::State final {
   std::uint64_t draftGeneration = 0;
   std::uint64_t validationGeneration = 0;
   bool loadingDraft = false;
+  bool closing = false;
   bool preserveUnrecoverableDrafts = false;
 };
 
@@ -770,8 +786,10 @@ void StrategyTab::restoreSavedDraft() {
                    "valid generation.");
     } else if (currentExists || std::filesystem::exists(previousPath)) {
       preserveUnrecoverableDrafts = true;
-      warning = tr("Saved drafts could not be validated. The source files "
-                   "were preserved for diagnosis.");
+      if (warning.isEmpty()) {
+        warning = tr("Saved drafts could not be validated. The source files "
+                     "were preserved for diagnosis.");
+      }
     }
   }
   state_->loadingDraft = true;
@@ -937,10 +955,14 @@ void StrategyTab::useDraftInBacktest() {
 }
 
 StrategyTab::~StrategyTab() {
+  state_->closing = true;
   QObject::disconnect(state_->editor, nullptr, this, nullptr);
   try {
     if (fingerprint(currentDraft(*state_)) != state_->savedFingerprint) {
-      static_cast<void>(autosaveDraft());
+      if (!autosaveDraft()) {
+        qWarning()
+            << "Failed to autosave Python Strategy draft during shutdown";
+      }
     }
   } catch (const std::exception &error) {
     qWarning() << "Failed to autosave Python Strategy draft during shutdown:"
@@ -988,10 +1010,14 @@ bool StrategyTab::saveDraft() {
   }
   QLockFile writeLock{QString::fromStdString(
       (state_->draftDirectory / "python-draft.lock").string())};
-  if (!writeLock.tryLock(0)) {
+  if (!writeLock.tryLock(state_->closing ? draftShutdownLockWaitMilliseconds
+                                         : 0)) {
     state_->draftStatus->setText(
         tr("Draft was not saved because another window is saving it; retry "
            "shortly"));
+    if (!state_->closing) {
+      state_->draftTimer->start();
+    }
     return false;
   }
   const auto currentDiskFingerprint = draftDiskFingerprint(currentPath);
