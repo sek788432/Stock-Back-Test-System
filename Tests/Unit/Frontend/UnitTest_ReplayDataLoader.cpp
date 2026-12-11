@@ -2,6 +2,7 @@
 #include "Bte/Bindings/ReplayPreviewRequests.h"
 #include "Bte/Core/Digest.h"
 #include "ReplayPreviewRequestsTestHooks.h"
+#include "WaitUntil.h"
 
 #include <QDate>
 #include <QTemporaryDir>
@@ -463,7 +464,7 @@ void ReplayDataLoaderTest::previewRequestPublishesTypedResultOnOwnerThread() {
                      result = std::move(value);
                    });
 
-  QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+  QVERIFY(bte::test::waitUntil([&] { return result.has_value(); }));
   QCOMPARE(callbackThread, QThread::currentThread());
   QVERIFY(result->ok());
   QVERIFY(!result->value().empty());
@@ -472,7 +473,7 @@ void ReplayDataLoaderTest::previewRequestPublishesTypedResultOnOwnerThread() {
   requests.request("NOT_A_TRACKED_SYMBOL", "ohlcv-1h", QDate{2018, 5, 1},
                    QDate{2018, 5, 1},
                    [&](auto value) { result = std::move(value); });
-  QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+  QVERIFY(bte::test::waitUntil([&] { return result.has_value(); }));
   QVERIFY(!result->ok());
   QCOMPARE(result->error().code, bte::core::ErrorCode::notFound);
 }
@@ -485,15 +486,15 @@ void ReplayDataLoaderTest::previewRequestSupersedesAndCancelsOlderLoad() {
   bool latestCallbackCalled = false;
   requests.request("AAPL", "ohlcv-1h", QDate{2018, 5, 1}, QDate{2018, 5, 1},
                    [&](auto) { staleCallbackCalled = true; });
-  QTRY_VERIFY_WITH_TIMEOUT(bte::bindings::testing::replayPreviewWorkerStarted(),
-                           5000);
+  QVERIFY(bte::test::waitUntil(
+      [] { return bte::bindings::testing::replayPreviewWorkerStarted(); }));
   requests.request("AAPL", "ohlcv-1h", QDate{2018, 5, 2}, QDate{2018, 5, 2},
                    [&](auto result) {
                      latestCallbackCalled =
                          result.ok() && !result.value().empty();
                    });
 
-  QTRY_VERIFY_WITH_TIMEOUT(latestCallbackCalled, 5000);
+  QVERIFY(bte::test::waitUntil([&] { return latestCallbackCalled; }));
   QTest::qWait(50);
   QVERIFY(!staleCallbackCalled);
   QCOMPARE(bte::bindings::testing::replayPreviewRequestCount(), 2U);
