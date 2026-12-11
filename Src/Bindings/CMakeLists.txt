@@ -40,9 +40,13 @@ add_library(
     Include/Bte/Bindings/BacktestSessionVm.h
     Include/Bte/Bindings/ReplayDataLoader.h
     Include/Bte/Bindings/ReplaySessionVm.h
+    Include/Bte/Bindings/ReplayPreviewRequests.h
     Backtest/BacktestSessionVm.cpp
     Backtest/BacktestSessionVmTestHooks.h
     Replay/ReplayDataLoader.cpp
+    Replay/ReplayDataLoaderTestHooks.h
+    Replay/ReplayPreviewRequests.cpp
+    Replay/ReplayPreviewRequestsTestHooks.h
     Replay/ReplaySessionVm.cpp)
 
 add_library(bte::bindings ALIAS bte_bindings)

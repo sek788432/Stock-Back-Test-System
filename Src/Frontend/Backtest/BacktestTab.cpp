@@ -1,5 +1,7 @@
 #include "Bte/Frontend/BacktestTab.h"
 
+#include "BacktestSnapshotSummaryWorker.h"
+#include "DesktopTabStyle.h"
 #include "ResultRecoveryNoticeLabel.h"
 
 #include "Bte/Bindings/BacktestSessionVm.h"
@@ -35,7 +37,9 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSettings>
+#include <QSizePolicy>
 #include <QStandardPaths>
 #include <QString>
 #include <QStyle>
@@ -52,7 +56,9 @@
 #include <QtGui/qkeysequence.h>
 #include <algorithm>
 
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -242,51 +248,354 @@ enum class ConditionMetric : std::uint8_t {
   volume,
 };
 
+enum class MetricPeriodMeaning : std::uint8_t {
+  identityOnly,
+  previousDataDayMetadata,
+  indicatorBars,
+  macdSlowBars,
+  utcDataDays,
+};
+
+enum class MetricComparisonSet : std::uint8_t {
+  standard,
+  previousDataDayDirection,
+  upAtLeast,
+  downAtLeast,
+  breakPeriodHigh,
+  breakPeriodLow,
+};
+
+enum class MetricDomainSource : std::uint8_t {
+  indicatorOutput,
+  barFieldOutput,
+  fixed,
+};
+
+struct MetricDefinition final {
+  ConditionMetric metric = ConditionMetric::close;
+  const char *label = "";
+  const char *suffix = "";
+  const char *meaning = "";
+  const char *example = "";
+  strategy::ConditionSource source = strategy::ConditionSource::indicator;
+  indicators::IndicatorKind indicator = indicators::IndicatorKind::sma;
+  indicators::IndicatorOutput output = indicators::IndicatorOutput::value;
+  indicators::BarField barField = indicators::BarField::close;
+  MetricDomainSource domainSource = MetricDomainSource::indicatorOutput;
+  indicators::NumericDomain domain = indicators::NumericDomain::price;
+  MetricPeriodMeaning periodMeaning = MetricPeriodMeaning::indicatorBars;
+  MetricComparisonSet comparisonSet = MetricComparisonSet::standard;
+  int defaultPeriodOnSelection = 0;
+  bool usesPeriod = true;
+  bool positiveMagnitude = false;
+  bool fixedThreshold = false;
+  bool fixedComparison = false;
+  bool comparisonSelectsDirection = false;
+  strategy::Comparison requiredComparison = strategy::Comparison::greaterThan;
+};
+
+MetricDefinition indicatorMetric(const ConditionMetric metric,
+                                 const char *label,
+                                 const indicators::IndicatorKind indicator,
+                                 const indicators::IndicatorOutput output,
+                                 const char *suffix, const char *meaning,
+                                 const char *example, const bool usesPeriod) {
+  auto periodMeaning = MetricPeriodMeaning::identityOnly;
+  if (metric == ConditionMetric::macdHistogram) {
+    periodMeaning = MetricPeriodMeaning::macdSlowBars;
+  } else if (usesPeriod) {
+    periodMeaning = MetricPeriodMeaning::indicatorBars;
+  }
+  return {.metric = metric,
+          .label = label,
+          .suffix = suffix,
+          .meaning = meaning,
+          .example = example,
+          .source = strategy::ConditionSource::indicator,
+          .indicator = indicator,
+          .output = output,
+          .domainSource = MetricDomainSource::indicatorOutput,
+          .periodMeaning = periodMeaning,
+          .usesPeriod = usesPeriod};
+}
+
+MetricDefinition barFieldMetric(const ConditionMetric metric, const char *label,
+                                const indicators::BarField field,
+                                const char *suffix, const char *meaning,
+                                const char *example) {
+  return {.metric = metric,
+          .label = label,
+          .suffix = suffix,
+          .meaning = meaning,
+          .example = example,
+          .source = strategy::ConditionSource::barField,
+          .barField = field,
+          .domainSource = MetricDomainSource::barFieldOutput,
+          .periodMeaning = MetricPeriodMeaning::identityOnly,
+          .usesPeriod = false};
+}
+
+MetricDefinition historicalMetric(const ConditionMetric metric,
+                                  const char *label,
+                                  const strategy::ConditionSource source,
+                                  const char *suffix, const char *meaning,
+                                  const char *example,
+                                  const MetricComparisonSet comparisonSet,
+                                  const bool fixedComparison,
+                                  const strategy::Comparison requiredComparison,
+                                  const bool fixedThreshold = false) {
+  return {.metric = metric,
+          .label = label,
+          .suffix = suffix,
+          .meaning = meaning,
+          .example = example,
+          .source = source,
+          .domainSource = MetricDomainSource::fixed,
+          .domain = fixedThreshold ? indicators::NumericDomain::scalar
+                                   : indicators::NumericDomain::percent,
+          .periodMeaning = MetricPeriodMeaning::utcDataDays,
+          .comparisonSet = comparisonSet,
+          .defaultPeriodOnSelection =
+              metric == ConditionMetric::dataDayGainPercent ? 30 : 21,
+          .usesPeriod = true,
+          .positiveMagnitude = !fixedThreshold,
+          .fixedThreshold = fixedThreshold,
+          .fixedComparison = fixedComparison,
+          .requiredComparison = requiredComparison};
+}
+
+MetricDefinition previousDataDayMetric() {
+  return {
+      .metric = ConditionMetric::previousDataDayCloseChangePercent,
+      .label = "Previous data-day close change %",
+      .suffix = " %",
+      .meaning = "Change from the previous CSV/UTC data day close, the last "
+                 "source close including extended-hours rows. The current UTC "
+                 "date is excluded. Down and Up thresholds are inclusive. "
+                 "Missing history does not match.",
+      .example = "Enter a positive percent magnitude, such as 5 for "
+                 "Down 5% or Up 5%.",
+      .source = strategy::ConditionSource::previousDataDayCloseChangePercent,
+      .domainSource = MetricDomainSource::fixed,
+      .domain = indicators::NumericDomain::percent,
+      .periodMeaning = MetricPeriodMeaning::previousDataDayMetadata,
+      .comparisonSet = MetricComparisonSet::previousDataDayDirection,
+      .usesPeriod = false,
+      .positiveMagnitude = true,
+      .comparisonSelectsDirection = true};
+}
+
+const std::array<MetricDefinition, 24> &metricDefinitions() {
+  static const std::array<MetricDefinition, 24> definitions{
+      MetricDefinition{.metric = ConditionMetric::closeChangePercent,
+                       .label = "Close change %",
+                       .suffix = " %",
+                       .meaning = "Signed change from the previous actual bar "
+                                  "close in percent points.",
+                       .example = "5 means a 5% rise; -5 means a 5% fall.",
+                       .source = strategy::ConditionSource::closeChangePercent,
+                       .domainSource = MetricDomainSource::fixed,
+                       .domain = indicators::NumericDomain::percent,
+                       .periodMeaning = MetricPeriodMeaning::identityOnly,
+                       .usesPeriod = false},
+      previousDataDayMetric(),
+      historicalMetric(
+          ConditionMetric::dataDayGainPercent, "Up X% over selected period",
+          strategy::ConditionSource::dataDayGainPercent, " %",
+          "Compares the current close with the close exactly N "
+          "available prior CSV/UTC data days earlier. Each data "
+          "day uses its last source close including "
+          "extended-hours rows. The current UTC date is "
+          "excluded; missing history does not match.",
+          "Enter a positive percent magnitude.", MetricComparisonSet::upAtLeast,
+          true, strategy::Comparison::greaterThanOrEqual),
+      historicalMetric(ConditionMetric::periodHighDrawdownPercent,
+                       "Down X% from period high",
+                       strategy::ConditionSource::periodHighDrawdownPercent,
+                       " %",
+                       "Compares the current close with the highest source "
+                       "high in the prior N complete CSV/UTC data days, "
+                       "including extended-hours rows. The current UTC date "
+                       "is excluded; missing history does not match.",
+                       "Enter a positive drawdown magnitude.",
+                       MetricComparisonSet::downAtLeast, true,
+                       strategy::Comparison::greaterThanOrEqual),
+      historicalMetric(
+          ConditionMetric::periodLowReboundPercent, "Up X% from period low",
+          strategy::ConditionSource::periodLowReboundPercent, " %",
+          "Compares the current close with the lowest source "
+          "low in the prior N complete CSV/UTC data days, "
+          "including extended-hours rows. The current UTC date "
+          "is excluded; missing history does not match.",
+          "Enter a positive rebound magnitude.", MetricComparisonSet::upAtLeast,
+          true, strategy::Comparison::greaterThanOrEqual),
+      historicalMetric(ConditionMetric::breakPeriodHigh, "Break period high",
+                       strategy::ConditionSource::breakPeriodHigh, "",
+                       "Every bar matches only when its close is strictly "
+                       "above the highest source high in the prior N "
+                       "complete CSV/UTC data days, including extended-hours "
+                       "rows. The current UTC date is excluded; missing "
+                       "history does not match.",
+                       "Equality with the prior high does not match.",
+                       MetricComparisonSet::breakPeriodHigh, true,
+                       strategy::Comparison::greaterThan, true),
+      historicalMetric(ConditionMetric::breakPeriodLow, "Break period low",
+                       strategy::ConditionSource::breakPeriodLow, "",
+                       "Every bar matches only when its close is strictly "
+                       "below the lowest source low in the prior N complete "
+                       "CSV/UTC data days, including extended-hours rows. "
+                       "The current UTC date is excluded; missing history "
+                       "does not match.",
+                       "Equality with the prior low does not match.",
+                       MetricComparisonSet::breakPeriodLow, true,
+                       strategy::Comparison::greaterThan, true),
+      barFieldMetric(
+          ConditionMetric::close, "Close", indicators::BarField::close, " USD",
+          "Current close price in USD.", "100 means $100 per share."),
+      indicatorMetric(
+          ConditionMetric::sma, "SMA", indicators::IndicatorKind::sma,
+          indicators::IndicatorOutput::value, " USD", "Indicator price in USD.",
+          "100 means $100 per share.", true),
+      indicatorMetric(
+          ConditionMetric::ema, "EMA", indicators::IndicatorKind::ema,
+          indicators::IndicatorOutput::value, " USD", "Indicator price in USD.",
+          "100 means $100 per share.", true),
+      indicatorMetric(
+          ConditionMetric::wma, "WMA", indicators::IndicatorKind::wma,
+          indicators::IndicatorOutput::value, " USD", "Indicator price in USD.",
+          "100 means $100 per share.", true),
+      indicatorMetric(
+          ConditionMetric::rsi, "RSI", indicators::IndicatorKind::rsi,
+          indicators::IndicatorOutput::value, " level",
+          "Dimensionless oscillator level from 0 to 100, not a "
+          "price change.",
+          "30 means oscillator level 30, not a 30% price drop.", true),
+      indicatorMetric(ConditionMetric::macdHistogram, "MACD histogram",
+                      indicators::IndicatorKind::macd,
+                      indicators::IndicatorOutput::histogram, " USD",
+                      "Signed price difference in USD, not a percentage.",
+                      "-2 means a $2 negative difference.", true),
+      indicatorMetric(ConditionMetric::bollingerUpper, "Bollinger upper",
+                      indicators::IndicatorKind::bollingerBands,
+                      indicators::IndicatorOutput::upper, " USD",
+                      "Indicator price in USD.", "100 means $100 per share.",
+                      true),
+      indicatorMetric(ConditionMetric::atr, "ATR",
+                      indicators::IndicatorKind::atr,
+                      indicators::IndicatorOutput::value, " USD",
+                      "Average price range in USD, not a percentage.",
+                      "2 means a $2 range.", true),
+      indicatorMetric(
+          ConditionMetric::adx, "ADX", indicators::IndicatorKind::adx,
+          indicators::IndicatorOutput::value, " level",
+          "Dimensionless oscillator level from 0 to 100, not a "
+          "price change.",
+          "30 means oscillator level 30, not a 30% price drop.", true),
+      indicatorMetric(ConditionMetric::stochasticPercentK, "Stochastic %K",
+                      indicators::IndicatorKind::stochastic,
+                      indicators::IndicatorOutput::percentK, " level",
+                      "Dimensionless oscillator level from 0 to 100, not a "
+                      "price change.",
+                      "30 means oscillator level 30, not a 30% price drop.",
+                      true),
+      indicatorMetric(ConditionMetric::donchianUpper, "Donchian upper",
+                      indicators::IndicatorKind::donchian,
+                      indicators::IndicatorOutput::upper, " USD",
+                      "Indicator price in USD.", "100 means $100 per share.",
+                      true),
+      indicatorMetric(
+          ConditionMetric::vwap, "VWAP", indicators::IndicatorKind::vwap,
+          indicators::IndicatorOutput::value, " USD", "Indicator price in USD.",
+          "100 means $100 per share.", true),
+      indicatorMetric(ConditionMetric::obv, "OBV",
+                      indicators::IndicatorKind::obv,
+                      indicators::IndicatorOutput::value, " shares",
+                      "Signed cumulative on-balance volume in shares, not "
+                      "dollars.",
+                      "-100 means net negative 100 shares.", false),
+      indicatorMetric(ConditionMetric::roc, "ROC",
+                      indicators::IndicatorKind::roc,
+                      indicators::IndicatorOutput::value, " %",
+                      "Signed rate of change over the selected bar lookback "
+                      "in percent points.",
+                      "5 means a 5% rise, not 0.05%.", true),
+      indicatorMetric(ConditionMetric::momentum, "Momentum",
+                      indicators::IndicatorKind::momentum,
+                      indicators::IndicatorOutput::value, " USD",
+                      "Signed price difference in USD, not a percentage.",
+                      "-2 means a $2 negative difference.", true),
+      indicatorMetric(ConditionMetric::trueRange, "True range",
+                      indicators::IndicatorKind::trueRange,
+                      indicators::IndicatorOutput::value, " USD",
+                      "Current bar true range in USD, not a percentage.",
+                      "2 means a $2 range.", false),
+      barFieldMetric(ConditionMetric::volume, "Volume",
+                     indicators::BarField::volume, " shares",
+                     "Current bar trading volume in shares.",
+                     "100 means 100 shares.")};
+  return definitions;
+}
+
+const MetricDefinition &metricDefinition(const ConditionMetric metric) {
+  return metricDefinitions().at(static_cast<std::size_t>(metric));
+}
+
 void addConditionMetricItems(QComboBox *combo) {
-  const auto add = [combo](const QString &text, const ConditionMetric metric) {
-    combo->addItem(text, static_cast<int>(metric));
-  };
-  add(BacktestTab::tr("Close change %"), ConditionMetric::closeChangePercent);
-  add(BacktestTab::tr("Previous data-day close change %"),
-      ConditionMetric::previousDataDayCloseChangePercent);
-  add(BacktestTab::tr("Up X% over selected period"),
-      ConditionMetric::dataDayGainPercent);
-  add(BacktestTab::tr("Down X% from period high"),
-      ConditionMetric::periodHighDrawdownPercent);
-  add(BacktestTab::tr("Up X% from period low"),
-      ConditionMetric::periodLowReboundPercent);
-  add(BacktestTab::tr("Break period high"), ConditionMetric::breakPeriodHigh);
-  add(BacktestTab::tr("Break period low"), ConditionMetric::breakPeriodLow);
-  add(BacktestTab::tr("Close"), ConditionMetric::close);
-  add(BacktestTab::tr("SMA"), ConditionMetric::sma);
-  add(BacktestTab::tr("EMA"), ConditionMetric::ema);
-  add(BacktestTab::tr("WMA"), ConditionMetric::wma);
-  add(BacktestTab::tr("RSI"), ConditionMetric::rsi);
-  add(BacktestTab::tr("MACD histogram"), ConditionMetric::macdHistogram);
-  add(BacktestTab::tr("Bollinger upper"), ConditionMetric::bollingerUpper);
-  add(BacktestTab::tr("ATR"), ConditionMetric::atr);
-  add(BacktestTab::tr("ADX"), ConditionMetric::adx);
-  add(BacktestTab::tr("Stochastic %K"), ConditionMetric::stochasticPercentK);
-  add(BacktestTab::tr("Donchian upper"), ConditionMetric::donchianUpper);
-  add(BacktestTab::tr("VWAP"), ConditionMetric::vwap);
-  add(BacktestTab::tr("OBV"), ConditionMetric::obv);
-  add(BacktestTab::tr("ROC"), ConditionMetric::roc);
-  add(BacktestTab::tr("Momentum"), ConditionMetric::momentum);
-  add(BacktestTab::tr("True range"), ConditionMetric::trueRange);
-  add(BacktestTab::tr("Volume"), ConditionMetric::volume);
+  for (const auto &definition : metricDefinitions()) {
+    combo->addItem(BacktestTab::tr(definition.label),
+                   static_cast<int>(definition.metric));
+  }
+}
+
+struct ComparisonOption final {
+  const char *label;
+  strategy::Comparison comparison;
+};
+
+std::span<const ComparisonOption>
+comparisonOptions(const MetricComparisonSet comparisonSet) {
+  static constexpr std::array standard{
+      ComparisonOption{"is greater than", strategy::Comparison::greaterThan},
+      ComparisonOption{"is at least", strategy::Comparison::greaterThanOrEqual},
+      ComparisonOption{"is less than", strategy::Comparison::lessThan},
+      ComparisonOption{"is at most", strategy::Comparison::lessThanOrEqual},
+      ComparisonOption{"equals", strategy::Comparison::equal},
+      ComparisonOption{"does not equal", strategy::Comparison::notEqual}};
+  static constexpr std::array previousDataDay{
+      ComparisonOption{"Down at least", strategy::Comparison::lessThanOrEqual},
+      ComparisonOption{"Up at least",
+                       strategy::Comparison::greaterThanOrEqual}};
+  static constexpr std::array upAtLeast{ComparisonOption{
+      "Up at least", strategy::Comparison::greaterThanOrEqual}};
+  static constexpr std::array downAtLeast{ComparisonOption{
+      "Down at least", strategy::Comparison::greaterThanOrEqual}};
+  static constexpr std::array breakPeriodHigh{
+      ComparisonOption{"Strictly above", strategy::Comparison::greaterThan}};
+  static constexpr std::array breakPeriodLow{
+      ComparisonOption{"Strictly below", strategy::Comparison::greaterThan}};
+
+  switch (comparisonSet) {
+  case MetricComparisonSet::standard:
+    return standard;
+  case MetricComparisonSet::previousDataDayDirection:
+    return previousDataDay;
+  case MetricComparisonSet::upAtLeast:
+    return upAtLeast;
+  case MetricComparisonSet::downAtLeast:
+    return downAtLeast;
+  case MetricComparisonSet::breakPeriodHigh:
+    return breakPeriodHigh;
+  case MetricComparisonSet::breakPeriodLow:
+    return breakPeriodLow;
+  }
+  return standard;
 }
 
 void addComparisonItems(QComboBox *combo) {
-  const auto add = [combo](const QString &text,
-                           const strategy::Comparison comparison) {
-    combo->addItem(text, static_cast<int>(comparison));
-  };
-  add(BacktestTab::tr("is greater than"), strategy::Comparison::greaterThan);
-  add(BacktestTab::tr("is at least"), strategy::Comparison::greaterThanOrEqual);
-  add(BacktestTab::tr("is less than"), strategy::Comparison::lessThan);
-  add(BacktestTab::tr("is at most"), strategy::Comparison::lessThanOrEqual);
-  add(BacktestTab::tr("equals"), strategy::Comparison::equal);
-  add(BacktestTab::tr("does not equal"), strategy::Comparison::notEqual);
+  for (const auto &option : comparisonOptions(MetricComparisonSet::standard)) {
+    combo->addItem(BacktestTab::tr(option.label),
+                   static_cast<int>(option.comparison));
+  }
 }
 
 void updateComparisonItems(const ConditionMetric metric,
@@ -294,44 +603,11 @@ void updateComparisonItems(const ConditionMetric metric,
   const auto selectedComparison =
       static_cast<strategy::Comparison>(comparison->currentData().toInt());
   comparison->clear();
-  if (metric == ConditionMetric::previousDataDayCloseChangePercent) {
-    comparison->addItem(
-        BacktestTab::tr("Down at least"),
-        static_cast<int>(strategy::Comparison::lessThanOrEqual));
-    comparison->addItem(
-        BacktestTab::tr("Up at least"),
-        static_cast<int>(strategy::Comparison::greaterThanOrEqual));
-    const auto selectedIndex =
-        comparison->findData(static_cast<int>(selectedComparison));
-    comparison->setCurrentIndex(selectedIndex >= 0 ? selectedIndex : 0);
-    return;
+  const auto &definition = metricDefinition(metric);
+  for (const auto &option : comparisonOptions(definition.comparisonSet)) {
+    comparison->addItem(BacktestTab::tr(option.label),
+                        static_cast<int>(option.comparison));
   }
-
-  if (metric == ConditionMetric::dataDayGainPercent ||
-      metric == ConditionMetric::periodLowReboundPercent) {
-    comparison->addItem(
-        BacktestTab::tr("Up at least"),
-        static_cast<int>(strategy::Comparison::greaterThanOrEqual));
-    return;
-  }
-  if (metric == ConditionMetric::periodHighDrawdownPercent) {
-    comparison->addItem(
-        BacktestTab::tr("Down at least"),
-        static_cast<int>(strategy::Comparison::greaterThanOrEqual));
-    return;
-  }
-  if (metric == ConditionMetric::breakPeriodHigh) {
-    comparison->addItem(BacktestTab::tr("Strictly above"),
-                        static_cast<int>(strategy::Comparison::greaterThan));
-    return;
-  }
-  if (metric == ConditionMetric::breakPeriodLow) {
-    comparison->addItem(BacktestTab::tr("Strictly below"),
-                        static_cast<int>(strategy::Comparison::greaterThan));
-    return;
-  }
-
-  addComparisonItems(comparison);
   const auto selectedIndex =
       comparison->findData(static_cast<int>(selectedComparison));
   comparison->setCurrentIndex(selectedIndex >= 0 ? selectedIndex : 0);
@@ -340,8 +616,9 @@ void updateComparisonItems(const ConditionMetric metric,
 strategy::Condition makeCondition(const ConditionMetric metric,
                                   const strategy::Comparison comparison,
                                   const double threshold, const int period) {
+  const auto &definition = metricDefinition(metric);
   auto condition = strategy::Condition{
-      .source = strategy::ConditionSource::indicator,
+      .source = definition.source,
       .comparison = comparison,
       .threshold = threshold,
       .indicator =
@@ -349,126 +626,54 @@ strategy::Condition makeCondition(const ConditionMetric metric,
               .period = period,
           },
   };
-  switch (metric) {
-  case ConditionMetric::closeChangePercent:
-    condition.source = strategy::ConditionSource::closeChangePercent;
-    condition.thresholdDomain = indicators::NumericDomain::percent;
-    break;
-  case ConditionMetric::previousDataDayCloseChangePercent:
-    condition.source =
-        strategy::ConditionSource::previousDataDayCloseChangePercent;
-    condition.thresholdDomain = indicators::NumericDomain::percent;
-    condition.threshold = comparison == strategy::Comparison::lessThanOrEqual
-                              ? -threshold
-                              : threshold;
-    break;
-  case ConditionMetric::dataDayGainPercent:
-    condition.source = strategy::ConditionSource::dataDayGainPercent;
-    condition.thresholdDomain = indicators::NumericDomain::percent;
-    condition.lookbackPeriod = period;
-    condition.indicator = {};
-    break;
-  case ConditionMetric::periodHighDrawdownPercent:
-    condition.source = strategy::ConditionSource::periodHighDrawdownPercent;
-    condition.thresholdDomain = indicators::NumericDomain::percent;
-    condition.lookbackPeriod = period;
-    condition.indicator = {};
-    break;
-  case ConditionMetric::periodLowReboundPercent:
-    condition.source = strategy::ConditionSource::periodLowReboundPercent;
-    condition.thresholdDomain = indicators::NumericDomain::percent;
-    condition.lookbackPeriod = period;
-    condition.indicator = {};
-    break;
-  case ConditionMetric::breakPeriodHigh:
-    condition.source = strategy::ConditionSource::breakPeriodHigh;
-    condition.comparison = strategy::Comparison::greaterThan;
-    condition.threshold = 0.0;
-    condition.thresholdDomain = indicators::NumericDomain::scalar;
-    condition.lookbackPeriod = period;
-    condition.indicator = {};
-    break;
-  case ConditionMetric::breakPeriodLow:
-    condition.source = strategy::ConditionSource::breakPeriodLow;
-    condition.comparison = strategy::Comparison::greaterThan;
-    condition.threshold = 0.0;
-    condition.thresholdDomain = indicators::NumericDomain::scalar;
-    condition.lookbackPeriod = period;
-    condition.indicator = {};
-    break;
-  case ConditionMetric::close:
-    condition.source = strategy::ConditionSource::barField;
-    condition.barField = indicators::BarField::close;
-    break;
-  case ConditionMetric::sma:
-    condition.indicator.kind = indicators::IndicatorKind::sma;
-    break;
-  case ConditionMetric::ema:
-    condition.indicator.kind = indicators::IndicatorKind::ema;
-    break;
-  case ConditionMetric::wma:
-    condition.indicator.kind = indicators::IndicatorKind::wma;
-    break;
-  case ConditionMetric::rsi:
-    condition.indicator.kind = indicators::IndicatorKind::rsi;
-    break;
-  case ConditionMetric::macdHistogram: {
+  if (definition.source == strategy::ConditionSource::indicator) {
+    condition.indicator = {
+        .kind = definition.indicator,
+        .period = period,
+        .output = definition.output,
+    };
+  } else if (definition.source == strategy::ConditionSource::barField) {
+    condition.barField = definition.barField;
+  }
+
+  if (definition.periodMeaning == MetricPeriodMeaning::macdSlowBars) {
     const auto slowPeriod = std::max(period, 2);
     condition.indicator = {
-        .kind = indicators::IndicatorKind::macd,
+        .kind = definition.indicator,
         .period = std::max(1, slowPeriod / 2),
         .secondaryPeriod = slowPeriod,
         .signalPeriod = std::max(1, slowPeriod / 3),
-        .output = indicators::IndicatorOutput::histogram,
+        .output = definition.output,
     };
-    break;
+  } else if (definition.periodMeaning == MetricPeriodMeaning::utcDataDays) {
+    condition.lookbackPeriod = period;
+    condition.indicator = {};
   }
-  case ConditionMetric::bollingerUpper:
-    condition.indicator.kind = indicators::IndicatorKind::bollingerBands;
-    condition.indicator.output = indicators::IndicatorOutput::upper;
-    break;
-  case ConditionMetric::atr:
-    condition.indicator.kind = indicators::IndicatorKind::atr;
-    break;
-  case ConditionMetric::adx:
-    condition.indicator.kind = indicators::IndicatorKind::adx;
-    break;
-  case ConditionMetric::stochasticPercentK:
-    condition.indicator.kind = indicators::IndicatorKind::stochastic;
-    condition.indicator.output = indicators::IndicatorOutput::percentK;
-    break;
-  case ConditionMetric::donchianUpper:
-    condition.indicator.kind = indicators::IndicatorKind::donchian;
-    condition.indicator.output = indicators::IndicatorOutput::upper;
-    break;
-  case ConditionMetric::vwap:
-    condition.indicator.kind = indicators::IndicatorKind::vwap;
-    break;
-  case ConditionMetric::obv:
-    condition.indicator.kind = indicators::IndicatorKind::obv;
-    break;
-  case ConditionMetric::roc:
-    condition.indicator.kind = indicators::IndicatorKind::roc;
-    break;
-  case ConditionMetric::momentum:
-    condition.indicator.kind = indicators::IndicatorKind::momentum;
-    break;
-  case ConditionMetric::trueRange:
-    condition.indicator.kind = indicators::IndicatorKind::trueRange;
-    break;
-  case ConditionMetric::volume:
-    condition.source = strategy::ConditionSource::barField;
-    condition.barField = indicators::BarField::volume;
-    break;
+  if (definition.fixedComparison) {
+    condition.comparison = definition.requiredComparison;
   }
-  if (condition.source == strategy::ConditionSource::indicator) {
+  if (definition.fixedThreshold) {
+    condition.threshold = 0.0;
+  } else if (definition.comparisonSelectsDirection) {
+    condition.threshold = comparison == strategy::Comparison::lessThanOrEqual
+                              ? -threshold
+                              : threshold;
+  }
+
+  switch (definition.domainSource) {
+  case MetricDomainSource::fixed:
+    condition.thresholdDomain = definition.domain;
+    break;
+  case MetricDomainSource::indicatorOutput:
     condition.thresholdDomain =
         indicators::indicatorOutputDomain(condition.indicator);
-  } else if (condition.source == strategy::ConditionSource::barField) {
+    break;
+  case MetricDomainSource::barFieldOutput:
     condition.thresholdDomain = indicators::indicatorOutputDomain({
         .kind = indicators::IndicatorKind::barField,
         .field = condition.barField,
     });
+    break;
   }
   return condition;
 }
@@ -486,17 +691,13 @@ ConditionMetric metricFrom(const QComboBox *combo) {
   return static_cast<ConditionMetric>(combo->currentData().toInt());
 }
 
-bool isHistoricalDataDayMetric(const ConditionMetric metric) noexcept {
-  return metric == ConditionMetric::dataDayGainPercent ||
-         metric == ConditionMetric::periodHighDrawdownPercent ||
-         metric == ConditionMetric::periodLowReboundPercent ||
-         metric == ConditionMetric::breakPeriodHigh ||
-         metric == ConditionMetric::breakPeriodLow;
+bool isHistoricalDataDayMetric(const ConditionMetric metric) {
+  return metricDefinition(metric).periodMeaning ==
+         MetricPeriodMeaning::utcDataDays;
 }
 
-bool isBreakoutMetric(const ConditionMetric metric) noexcept {
-  return metric == ConditionMetric::breakPeriodHigh ||
-         metric == ConditionMetric::breakPeriodLow;
+bool isBreakoutMetric(const ConditionMetric metric) {
+  return metricDefinition(metric).fixedThreshold;
 }
 
 struct MetricDisplay {
@@ -507,117 +708,10 @@ struct MetricDisplay {
 };
 
 MetricDisplay displayFor(const ConditionMetric metric) {
-  switch (metric) {
-  case ConditionMetric::closeChangePercent:
-    return {" %",
-            BacktestTab::tr("Signed change from the previous actual bar close "
-                            "in percent points."),
-            BacktestTab::tr("Example: 5 means a 5% rise; -5 means a 5% fall."),
-            false};
-  case ConditionMetric::previousDataDayCloseChangePercent:
-    return {" %",
-            BacktestTab::tr(
-                "Change from the previous CSV/UTC data day close, the last "
-                "source close including extended-hours rows. The current UTC "
-                "date is excluded. Down and Up thresholds are inclusive. "
-                "Missing history does not match."),
-            BacktestTab::tr(
-                "Enter a positive percent magnitude, such as 5 for Down 5% "
-                "or Up 5%."),
-            false};
-  case ConditionMetric::dataDayGainPercent:
-    return {" %",
-            BacktestTab::tr(
-                "Compares the current close with the close exactly N "
-                "available prior CSV/UTC data days earlier. Each data day "
-                "uses its last source close including extended-hours rows. "
-                "The current UTC date is excluded; missing history does not "
-                "match."),
-            BacktestTab::tr("Enter a positive percent magnitude."), true};
-  case ConditionMetric::periodHighDrawdownPercent:
-    return {" %",
-            BacktestTab::tr(
-                "Compares the current close with the highest source high in "
-                "the prior N complete CSV/UTC data days, including "
-                "extended-hours rows. The current UTC date is excluded; "
-                "missing history does not match."),
-            BacktestTab::tr("Enter a positive drawdown magnitude."), true};
-  case ConditionMetric::periodLowReboundPercent:
-    return {" %",
-            BacktestTab::tr(
-                "Compares the current close with the lowest source low in "
-                "the prior N complete CSV/UTC data days, including "
-                "extended-hours rows. The current UTC date is excluded; "
-                "missing history does not match."),
-            BacktestTab::tr("Enter a positive rebound magnitude."), true};
-  case ConditionMetric::breakPeriodHigh:
-    return {"",
-            BacktestTab::tr(
-                "Every bar matches only when its close is strictly above the "
-                "highest source high in the prior N complete CSV/UTC data "
-                "days, including extended-hours rows. The current UTC date "
-                "is excluded; missing history does not match."),
-            BacktestTab::tr("Equality with the prior high does not match."),
-            true};
-  case ConditionMetric::breakPeriodLow:
-    return {"",
-            BacktestTab::tr(
-                "Every bar matches only when its close is strictly below the "
-                "lowest source low in the prior N complete CSV/UTC data "
-                "days, including extended-hours rows. The current UTC date "
-                "is excluded; missing history does not match."),
-            BacktestTab::tr("Equality with the prior low does not match."),
-            true};
-  case ConditionMetric::close:
-    return {" USD", BacktestTab::tr("Current close price in USD."),
-            BacktestTab::tr("Example: 100 means $100 per share."), false};
-  case ConditionMetric::sma:
-  case ConditionMetric::ema:
-  case ConditionMetric::wma:
-  case ConditionMetric::bollingerUpper:
-  case ConditionMetric::donchianUpper:
-  case ConditionMetric::vwap:
-    return {" USD", BacktestTab::tr("Indicator price in USD."),
-            BacktestTab::tr("Example: 100 means $100 per share."), true};
-  case ConditionMetric::macdHistogram:
-  case ConditionMetric::momentum:
-    return {
-        " USD",
-        BacktestTab::tr("Signed price difference in USD, not a percentage."),
-        BacktestTab::tr("Example: -2 means a $2 negative difference."), true};
-  case ConditionMetric::atr:
-    return {" USD",
-            BacktestTab::tr("Average price range in USD, not a percentage."),
-            BacktestTab::tr("Example: 2 means a $2 range."), true};
-  case ConditionMetric::trueRange:
-    return {" USD",
-            BacktestTab::tr("Current bar true range in USD, not a percentage."),
-            BacktestTab::tr("Example: 2 means a $2 range."), false};
-  case ConditionMetric::rsi:
-  case ConditionMetric::adx:
-  case ConditionMetric::stochasticPercentK:
-    return {" level",
-            BacktestTab::tr("Dimensionless oscillator level from 0 to 100, not "
-                            "a price change."),
-            BacktestTab::tr(
-                "Example: 30 means oscillator level 30, not a 30% price drop."),
-            true};
-  case ConditionMetric::obv:
-    return {" shares",
-            BacktestTab::tr(
-                "Signed cumulative on-balance volume in shares, not dollars."),
-            BacktestTab::tr("Example: -100 means net negative 100 shares."),
-            false};
-  case ConditionMetric::roc:
-    return {" %",
-            BacktestTab::tr("Signed rate of change over the selected bar "
-                            "lookback in percent points."),
-            BacktestTab::tr("Example: 5 means a 5% rise, not 0.05%."), true};
-  case ConditionMetric::volume:
-    return {" shares", BacktestTab::tr("Current bar trading volume in shares."),
-            BacktestTab::tr("Example: 100 means 100 shares."), false};
-  }
-  return {};
+  const auto &definition = metricDefinition(metric);
+  return {QString::fromLatin1(definition.suffix),
+          BacktestTab::tr(definition.meaning),
+          BacktestTab::tr(definition.example), definition.usesPeriod};
 }
 
 void updateMetricDisplay(QComboBox *metric, QDoubleSpinBox *threshold,
@@ -626,11 +720,10 @@ void updateMetricDisplay(QComboBox *metric, QDoubleSpinBox *threshold,
   const auto selectedMetricValue = static_cast<int>(selectedMetric);
   const auto previousMetricValue =
       metric->property("lastConditionMetric").toInt();
+  const auto &definition = metricDefinition(selectedMetric);
   if (previousMetricValue != selectedMetricValue) {
-    if (selectedMetric == ConditionMetric::dataDayGainPercent) {
-      period->setValue(30);
-    } else if (isHistoricalDataDayMetric(selectedMetric)) {
-      period->setValue(21);
+    if (definition.defaultPeriodOnSelection > 0) {
+      period->setValue(definition.defaultPeriodOnSelection);
     }
     metric->setProperty("lastConditionMetric", selectedMetricValue);
   }
@@ -642,11 +735,7 @@ void updateMetricDisplay(QComboBox *metric, QDoubleSpinBox *threshold,
   metric->setToolTip(explanation);
   metric->setAccessibleDescription(explanation);
   threshold->setSuffix(display.suffix);
-  const bool positiveMagnitude =
-      selectedMetric == ConditionMetric::previousDataDayCloseChangePercent ||
-      selectedMetric == ConditionMetric::dataDayGainPercent ||
-      selectedMetric == ConditionMetric::periodHighDrawdownPercent ||
-      selectedMetric == ConditionMetric::periodLowReboundPercent;
+  const bool positiveMagnitude = definition.positiveMagnitude;
   if (isBreakoutMetric(selectedMetric)) {
     threshold->setRange(0.0, 0.0);
     threshold->setValue(0.0);
@@ -654,12 +743,7 @@ void updateMetricDisplay(QComboBox *metric, QDoubleSpinBox *threshold,
     threshold->setRange(positiveMagnitude ? 0.0001 : -1'000'000'000.0,
                         1'000'000'000.0);
   }
-  const bool fixedComparison =
-      selectedMetric == ConditionMetric::dataDayGainPercent ||
-      selectedMetric == ConditionMetric::periodHighDrawdownPercent ||
-      selectedMetric == ConditionMetric::periodLowReboundPercent ||
-      isBreakoutMetric(selectedMetric);
-  comparison->setEnabled(metric->isEnabled() && !fixedComparison);
+  comparison->setEnabled(metric->isEnabled() && !definition.fixedComparison);
   threshold->setEnabled(metric->isEnabled() &&
                         !isBreakoutMetric(selectedMetric));
   threshold->setToolTip(explanation);
@@ -672,8 +756,8 @@ void updateMetricDisplay(QComboBox *metric, QDoubleSpinBox *threshold,
         "Uses the prior N available CSV/UTC dates with source rows. Empty "
         "dates are skipped, all N dates are required, and extended-hours "
         "rows are included. The current UTC date is excluded.");
-  } else if (selectedMetric ==
-             ConditionMetric::previousDataDayCloseChangePercent) {
+  } else if (definition.periodMeaning ==
+             MetricPeriodMeaning::previousDataDayMetadata) {
     period->setSuffix({});
     period->setAccessibleName(BacktestTab::tr("Strategy period metadata"));
     periodHelp = BacktestTab::tr(
@@ -685,7 +769,7 @@ void updateMetricDisplay(QComboBox *metric, QDoubleSpinBox *threshold,
     periodHelp = BacktestTab::tr(
         "This metric does not use a period in its formula. The editable value "
         "remains part of the strategy identity for compatibility.");
-  } else if (selectedMetric == ConditionMetric::macdHistogram) {
+  } else if (definition.periodMeaning == MetricPeriodMeaning::macdSlowBars) {
     period->setSuffix({});
     period->setAccessibleName(BacktestTab::tr("Indicator period"));
     periodHelp = BacktestTab::tr(
@@ -702,22 +786,37 @@ void updateMetricDisplay(QComboBox *metric, QDoubleSpinBox *threshold,
   period->setAccessibleDescription(period->toolTip());
 }
 
-strategy::ConditionGroup makeConditionGroup(
-    const QComboBox *logic, const QComboBox *metric,
-    const QComboBox *comparison, const QDoubleSpinBox *threshold,
-    const QSpinBox *period, const QCheckBox *secondEnabled,
-    const QComboBox *secondMetric, const QComboBox *secondComparison,
-    const QDoubleSpinBox *secondThreshold, const QSpinBox *secondPeriod) {
+struct ConditionRowControls final {
+  QComboBox *logic{};
+  QComboBox *metric{};
+  QComboBox *comparison{};
+  QDoubleSpinBox *threshold{};
+  QSpinBox *period{};
+  QCheckBox *secondEnabled{};
+  QComboBox *secondMetric{};
+  QComboBox *secondComparison{};
+  QDoubleSpinBox *secondThreshold{};
+  QSpinBox *secondPeriod{};
+};
+
+struct SelectableConditionControls final {
+  ConditionRowControls buy;
+  ConditionRowControls sell;
+};
+
+strategy::ConditionGroup
+makeConditionGroup(const ConditionRowControls &controls) {
   auto group = strategy::ConditionGroup{
-      .logic = logicFrom(logic),
-      .conditions = {makeCondition(metricFrom(metric),
-                                   comparisonFrom(comparison),
-                                   threshold->value(), period->value())},
+      .logic = logicFrom(controls.logic),
+      .conditions = {makeCondition(
+          metricFrom(controls.metric), comparisonFrom(controls.comparison),
+          controls.threshold->value(), controls.period->value())},
   };
-  if (secondEnabled->isChecked()) {
+  if (controls.secondEnabled->isChecked()) {
     group.conditions.push_back(makeCondition(
-        metricFrom(secondMetric), comparisonFrom(secondComparison),
-        secondThreshold->value(), secondPeriod->value()));
+        metricFrom(controls.secondMetric),
+        comparisonFrom(controls.secondComparison),
+        controls.secondThreshold->value(), controls.secondPeriod->value()));
   }
   return group;
 }
@@ -761,6 +860,8 @@ struct BacktestTab::RunState final {
   QString pythonParametersJson;
   BacktestTab::VerificationRunner verificationRunner;
   BacktestTab::ConsentProvider consentProvider;
+  bool dataSourceReady = true;
+  SelectableConditionControls conditionControls;
 };
 
 namespace {
@@ -1036,7 +1137,8 @@ void connectDraftDiscard(const DraftActionWidgets &controls,
   QObject::connect(
       controls.discardWatcher, &QFutureWatcher<DiscardResult>::finished,
       controls.owner, [controls, refresh] {
-        controls.run->setEnabled(true);
+        controls.run->setEnabled(
+            controls.run->property("dataSourceReady").toBool());
         const auto discarded = controls.discardWatcher->result();
         if (!discarded.ok()) {
           setLabelText(controls.status, QObject::tr("Cannot discard draft — %1")
@@ -1100,7 +1202,8 @@ void connectDraftPublish(const DraftActionWidgets &controls,
   QObject::connect(
       controls.publishWatcher, &QFutureWatcher<PublishResult>::finished,
       controls.owner, [controls, refresh] {
-        controls.run->setEnabled(true);
+        controls.run->setEnabled(
+            controls.run->property("dataSourceReady").toBool());
         const auto published = controls.publishWatcher->result();
         if (!published.ok()) {
           const auto hasResult =
@@ -1218,6 +1321,76 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
                           .resourcesRoot = resources,
                           .workerBootstrapPath = bootstrap,
                       }));
+
+  tab->runState_->dataSourceReady = false;
+  auto *run = tab->findChild<QPushButton *>("backtestRunButton");
+  auto *verify =
+      tab->findChild<QPushButton *>("backtestVerifyReproducibilityButton");
+  auto *symbol = tab->findChild<QComboBox *>("backtestSymbolCombo");
+  auto *sourceStatus = tab->findChild<QLabel *>("backtestSourceStatusLabel");
+  run->setProperty("dataSourceReady", false);
+  run->setEnabled(false);
+  verify->setEnabled(false);
+  symbol->clear();
+  if (storage.snapshotId.empty()) {
+    setLabelText(
+        sourceStatus,
+        QObject::tr("No data snapshot is configured. Start the app with "
+                    "Launch.sh to build and select a local snapshot."));
+    return tab;
+  }
+
+  setLabelText(sourceStatus, QObject::tr("Verifying data snapshot…"));
+  using SnapshotSummaryResult =
+      core::Result<bindings::BacktestDataSnapshotSummary>;
+  auto *sourceWatcher =
+      std::make_unique<QFutureWatcher<SnapshotSummaryResult>>(tab.get())
+          .release();
+  QObject::connect(
+      sourceWatcher, &QFutureWatcher<SnapshotSummaryResult>::finished,
+      tab.get(),
+      [tabPointer = tab.get(), sourceWatcher, run, verify, symbol,
+       sourceStatus] {
+        const auto result = sourceWatcher->result();
+        if (!result.ok()) {
+          setLabelText(
+              sourceStatus,
+              QObject::tr("Data snapshot is unavailable — %1. Run Launch.sh "
+                          "to rebuild the local snapshot.")
+                  .arg(QString::fromStdString(result.error().message)));
+          return;
+        }
+        const auto &summary = result.value();
+        if (summary.barCount == 0U || summary.symbols.empty()) {
+          setLabelText(
+              sourceStatus,
+              QObject::tr("The selected snapshot is valid but contains no "
+                          "market bars. Run Launch.sh to build a populated "
+                          "snapshot."));
+          return;
+        }
+        for (const auto &availableSymbol : summary.symbols) {
+          symbol->addItem(QString::fromStdString(availableSymbol));
+        }
+        tabPointer->runState_->dataSourceReady = true;
+        run->setProperty("dataSourceReady", true);
+        run->setEnabled(true);
+        verify->setEnabled(
+            tabPointer->findChild<QComboBox *>("backtestStrategyCombo")
+                    ->currentIndex() == 2 &&
+            static_cast<bool>(tabPointer->runState_->verificationRunner));
+        setLabelText(
+            sourceStatus,
+            QObject::tr("Verified %1 — %2 symbols, %3 hourly bars")
+                .arg(QString::fromStdString(summary.snapshotId.substr(0, 8)))
+                .arg(summary.symbols.size())
+                .arg(static_cast<qulonglong>(summary.barCount)));
+      });
+  using SnapshotSummaryLoader = detail::SnapshotSummaryResult (*)(
+      const bindings::PersistedBacktestStorage &) noexcept;
+  const auto snapshotSummaryLoader = static_cast<SnapshotSummaryLoader>(
+      &detail::loadSnapshotSummaryWithoutExceptions);
+  sourceWatcher->setFuture(QtConcurrent::run(snapshotSummaryLoader, storage));
   return tab;
 }
 
@@ -1256,25 +1429,56 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
     : QWidget(parent), runState_(std::make_unique<RunState>()) {
   setObjectName("backtestTab");
   setAccessibleName("Backtest tab");
-  setStyleSheet(R"(
-    #backtestTab { background: #07111b; color: #dce9f5; }
-    QGroupBox { border: 1px solid #28435e; border-radius: 6px; margin-top: 10px; padding-top: 12px; }
-    QGroupBox::title { color: #8ed6df; left: 12px; padding: 0 5px; }
-    QComboBox, QDateEdit, QDoubleSpinBox, QSpinBox, QLineEdit, QTableWidget { background: #0d1d2c; border: 1px solid #34536e; color: #e8f1f8; padding: 5px; }
-    QPushButton { background: #19344a; border: 1px solid #34536e; border-radius: 4px; color: #dce9f5; font-weight: 500; padding: 7px 14px; }
-    QPushButton:hover { background: #22455d; }
-    QPushButton[actionEmphasis="primary"] { background: #087e8b; border: 1px solid #39b8c2; color: white; font-weight: 700; }
-    QPushButton[actionEmphasis="primary"]:hover { background: #0a919f; }
-    QPushButton:disabled { background: #17232f; border: 1px solid #263746; color: #708191; }
-    QPushButton:disabled:hover { background: #17232f; }
-    QLabel[summaryEmphasis="primary"] { color: #f0f7fc; font-size: 16px; font-weight: 700; }
-    QLabel[summaryEmphasis="secondary"] { color: #9eb2c5; font-size: 12px; }
-    #backtestTradeLogEmptyStateLabel { background: #0d1d2c; border: 1px solid #28435e; border-radius: 6px; color: #9eb2c5; padding: 10px; }
-  )");
+  setStyleSheet(desktopTabStyleSheet() + QStringLiteral(R"(
+    #backtestSaveResultButton:enabled,
+    #backtestSaveAndReplayButton:enabled,
+    #backtestDiscardDraftButton:enabled,
+    #backtestRefreshUnsavedRunsButton:enabled,
+    #backtestVerifyReproducibilityButton:enabled {
+      background: #263747;
+      border-color: #71899a;
+    }
+    QPushButton[actionEmphasis="primary"]:enabled {
+      background: #176e78;
+      border-color: #76c7ce;
+      color: #ffffff;
+      font-weight: 700;
+    }
+    QLabel[summaryEmphasis="secondary"] {
+      color: #9bb2c8;
+      font-size: 12px;
+    }
+    #backtestTradeLogEmptyStateLabel {
+      background: #0d1d2c;
+      border: 1px solid #71899a;
+      border-radius: 6px;
+      color: #9bb2c8;
+      padding: 10px;
+    }
+    #backtestEquityLabel,
+    #backtestPnlLabel {
+      color: #f3f8fc;
+      font-size: 16px;
+      font-weight: 700;
+    }
+  )"));
 
-  auto *root = std::make_unique<QVBoxLayout>(this).release();
+  auto *pageLayout = std::make_unique<QVBoxLayout>(this).release();
+  pageLayout->setContentsMargins(0, 0, 0, 0);
+  auto *scrollArea = std::make_unique<QScrollArea>(this).release();
+  scrollArea->setObjectName("backtestScrollArea");
+  scrollArea->setAccessibleName(tr("Backtest page content"));
+  scrollArea->setWidgetResizable(true);
+  scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+  auto *content = std::make_unique<QWidget>().release();
+  content->setObjectName("backtestScrollContent");
+  content->setAccessibleName(tr("Backtest page content"));
+  content->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+  auto *root = std::make_unique<QVBoxLayout>(content).release();
   root->setContentsMargins(18, 16, 18, 16);
   root->setSpacing(12);
+  pageLayout->addWidget(scrollArea);
+  scrollArea->setWidget(content);
 
   auto *title = makeLabel(tr("Backtest"), "backtestTitleLabel", this);
   auto titleFont = title->font();
@@ -1290,6 +1494,7 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   auto *configuration =
       std::make_unique<QGroupBox>(tr("Run configuration"), this).release();
   configuration->setObjectName("backtestConfigurationBox");
+  configuration->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
   configuration->setAccessibleName("Backtest run configuration");
   auto *form = std::make_unique<QGridLayout>(configuration).release();
 
@@ -1338,6 +1543,7 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   run->setObjectName("backtestRunButton");
   run->setAccessibleName("Run backtest");
   run->setProperty("actionEmphasis", "primary");
+  run->setProperty("dataSourceReady", true);
   run->setShortcut(QKeySequence{tr("Alt+R")});
   auto *verify =
       std::make_unique<QPushButton>(tr("Verify Reproducibility"), configuration)
@@ -1374,6 +1580,11 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   form->addWidget(run, 0, 6);
   form->addWidget(verify, 0, 7);
   form->addWidget(cancel, 1, 7);
+  auto *sourceStatus =
+      makeLabel(tr("Data source readiness is provided by the selected runner."),
+                "backtestSourceStatusLabel", configuration);
+  sourceStatus->setWordWrap(true);
+  form->addWidget(sourceStatus, 2, 0, 1, 8);
   root->addWidget(configuration);
 
   auto *conditionEditor =
@@ -1499,6 +1710,29 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   sellSecondPeriod->setRange(1, indicators::maximumIndicatorPeriod);
   sellSecondPeriod->setValue(14);
 
+  runState_->conditionControls = {
+      .buy = {.logic = buyLogic,
+              .metric = buyMetric,
+              .comparison = buyComparison,
+              .threshold = buyThreshold,
+              .period = buyPeriod,
+              .secondEnabled = buySecondEnabled,
+              .secondMetric = buySecondMetric,
+              .secondComparison = buySecondComparison,
+              .secondThreshold = buySecondThreshold,
+              .secondPeriod = buySecondPeriod},
+      .sell = {.logic = sellLogic,
+               .metric = sellMetric,
+               .comparison = sellComparison,
+               .threshold = sellThreshold,
+               .period = sellPeriod,
+               .secondEnabled = sellSecondEnabled,
+               .secondMetric = sellSecondMetric,
+               .secondComparison = sellSecondComparison,
+               .secondThreshold = sellSecondThreshold,
+               .secondPeriod = sellSecondPeriod},
+  };
+
   conditionLayout->addWidget(
       makeLabel(tr("Buy logic"), "backtestBuyLogicLabel", conditionEditor), 0,
       0);
@@ -1593,11 +1827,13 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   auto *unsavedRuns =
       std::make_unique<QGroupBox>(tr("Unsaved Runs"), this).release();
   unsavedRuns->setObjectName("backtestUnsavedRunsBox");
+  unsavedRuns->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
   unsavedRuns->setAccessibleName("Unsaved Backtest runs");
   auto *unsavedLayout = std::make_unique<QHBoxLayout>(unsavedRuns).release();
   auto *drafts = std::make_unique<QComboBox>(unsavedRuns).release();
   drafts->setObjectName("backtestUnsavedRunsCombo");
   drafts->setAccessibleName("Unsaved Backtest runs");
+  drafts->setPlaceholderText(tr("No unsaved runs"));
   auto *refreshDrafts =
       std::make_unique<QPushButton>(tr("Refresh"), unsavedRuns).release();
   refreshDrafts->setObjectName("backtestRefreshUnsavedRunsButton");
@@ -1695,36 +1931,8 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
 
 void BacktestTab::connectConditionControls() {
   auto *strategyCombo = findChild<QComboBox *>("backtestStrategyCombo");
-  auto *buyMetric = findChild<QComboBox *>("backtestBuyMetricCombo");
-  auto *buyComparison = findChild<QComboBox *>("backtestBuyComparisonCombo");
-  auto *buyThreshold =
-      findChild<QDoubleSpinBox *>("backtestBuyThresholdSpinBox");
-  auto *buyPeriod = findChild<QSpinBox *>("backtestBuyPeriodSpinBox");
-  auto *buySecondEnabled =
-      findChild<QCheckBox *>("backtestBuySecondEnabledCheckBox");
-  auto *buySecondMetric =
-      findChild<QComboBox *>("backtestBuySecondMetricCombo");
-  auto *buySecondComparison =
-      findChild<QComboBox *>("backtestBuySecondComparisonCombo");
-  auto *buySecondThreshold =
-      findChild<QDoubleSpinBox *>("backtestBuySecondThresholdSpinBox");
-  auto *buySecondPeriod =
-      findChild<QSpinBox *>("backtestBuySecondPeriodSpinBox");
-  auto *sellMetric = findChild<QComboBox *>("backtestSellMetricCombo");
-  auto *sellComparison = findChild<QComboBox *>("backtestSellComparisonCombo");
-  auto *sellThreshold =
-      findChild<QDoubleSpinBox *>("backtestSellThresholdSpinBox");
-  auto *sellPeriod = findChild<QSpinBox *>("backtestSellPeriodSpinBox");
-  auto *sellSecondEnabled =
-      findChild<QCheckBox *>("backtestSellSecondEnabledCheckBox");
-  auto *sellSecondMetric =
-      findChild<QComboBox *>("backtestSellSecondMetricCombo");
-  auto *sellSecondComparison =
-      findChild<QComboBox *>("backtestSellSecondComparisonCombo");
-  auto *sellSecondThreshold =
-      findChild<QDoubleSpinBox *>("backtestSellSecondThresholdSpinBox");
-  auto *sellSecondPeriod =
-      findChild<QSpinBox *>("backtestSellSecondPeriodSpinBox");
+  const auto &buy = runState_->conditionControls.buy;
+  const auto &sell = runState_->conditionControls.sell;
 
   const auto setSecondConditionEnabled =
       [](const bool enabled, QComboBox *metric, QComboBox *comparison,
@@ -1746,31 +1954,28 @@ void BacktestTab::connectConditionControls() {
                      this, [refresh](int) { refresh(); });
     refresh();
   };
-  connectMetricDisplay(buyMetric, buyComparison, buyThreshold, buyPeriod);
-  connectMetricDisplay(buySecondMetric, buySecondComparison, buySecondThreshold,
-                       buySecondPeriod);
-  connectMetricDisplay(sellMetric, sellComparison, sellThreshold, sellPeriod);
-  connectMetricDisplay(sellSecondMetric, sellSecondComparison,
-                       sellSecondThreshold, sellSecondPeriod);
-  setSecondConditionEnabled(false, buySecondMetric, buySecondComparison,
-                            buySecondThreshold, buySecondPeriod);
-  setSecondConditionEnabled(false, sellSecondMetric, sellSecondComparison,
-                            sellSecondThreshold, sellSecondPeriod);
-  QObject::connect(
-      buySecondEnabled, &QCheckBox::toggled, this,
-      [setSecondConditionEnabled, buySecondMetric, buySecondComparison,
-       buySecondThreshold, buySecondPeriod](const bool enabled) {
-        setSecondConditionEnabled(enabled, buySecondMetric, buySecondComparison,
-                                  buySecondThreshold, buySecondPeriod);
-      });
-  QObject::connect(
-      sellSecondEnabled, &QCheckBox::toggled, this,
-      [setSecondConditionEnabled, sellSecondMetric, sellSecondComparison,
-       sellSecondThreshold, sellSecondPeriod](const bool enabled) {
-        setSecondConditionEnabled(enabled, sellSecondMetric,
-                                  sellSecondComparison, sellSecondThreshold,
-                                  sellSecondPeriod);
-      });
+  const auto connectRow = [this, &connectMetricDisplay,
+                           &setSecondConditionEnabled](
+                              const ConditionRowControls &row) {
+    connectMetricDisplay(row.metric, row.comparison, row.threshold, row.period);
+    connectMetricDisplay(row.secondMetric, row.secondComparison,
+                         row.secondThreshold, row.secondPeriod);
+    setSecondConditionEnabled(false, row.secondMetric, row.secondComparison,
+                              row.secondThreshold, row.secondPeriod);
+    auto *secondMetric = row.secondMetric;
+    auto *secondComparison = row.secondComparison;
+    auto *secondThreshold = row.secondThreshold;
+    auto *secondPeriod = row.secondPeriod;
+    QObject::connect(row.secondEnabled, &QCheckBox::toggled, this,
+                     [setSecondConditionEnabled, secondMetric, secondComparison,
+                      secondThreshold, secondPeriod](const bool enabled) {
+                       setSecondConditionEnabled(enabled, secondMetric,
+                                                 secondComparison,
+                                                 secondThreshold, secondPeriod);
+                     });
+  };
+  connectRow(buy);
+  connectRow(sell);
   QObject::connect(strategyCombo,
                    qOverload<int>(&QComboBox::currentIndexChanged), this,
                    &BacktestTab::handleStrategySelectionChanged);
@@ -1814,6 +2019,7 @@ void BacktestTab::handleStrategySelectionChanged(const int index) {
   conditionEditor->setVisible(index == 1);
   verify->setVisible(index == 2);
   verify->setEnabled(!operationActive && index == 2 &&
+                     runState_->dataSourceReady &&
                      static_cast<bool>(runState_->verificationRunner));
   strategyCombo->setEnabled(!operationActive);
   quantity->setEnabled(index != 2);
@@ -1847,12 +2053,13 @@ void BacktestTab::handleBacktestFinished(
   auto *diagnosticsBox = findChild<QGroupBox *>("backtestDiagnosticsBox");
   auto *strategyCombo = findChild<QComboBox *>("backtestStrategyCombo");
 
-  run->setEnabled(true);
+  run->setEnabled(runState_->dataSourceReady);
   strategyCombo->setEnabled(true);
   cancel->setEnabled(false);
   setActionEmphasis(*run, QStringLiteral("primary"));
   setActionEmphasis(*cancel, QStringLiteral("secondary"));
   verify->setEnabled(strategyCombo->currentIndex() == 2 &&
+                     runState_->dataSourceReady &&
                      static_cast<bool>(runState_->verificationRunner));
   const auto result = runState_->watcher.result();
   if (!result.ok()) {
@@ -2008,47 +2215,10 @@ BacktestTab::backtestConfigurationFromWidgets() const {
 
 void BacktestTab::addSelectableConditions(
     bindings::BacktestConfiguration &configuration) {
-  auto *buyLogic = findChild<QComboBox *>("backtestBuyLogicCombo");
-  auto *buyMetric = findChild<QComboBox *>("backtestBuyMetricCombo");
-  auto *buyComparison = findChild<QComboBox *>("backtestBuyComparisonCombo");
-  auto *buyThreshold =
-      findChild<QDoubleSpinBox *>("backtestBuyThresholdSpinBox");
-  auto *buyPeriod = findChild<QSpinBox *>("backtestBuyPeriodSpinBox");
-  auto *buySecondEnabled =
-      findChild<QCheckBox *>("backtestBuySecondEnabledCheckBox");
-  auto *buySecondMetric =
-      findChild<QComboBox *>("backtestBuySecondMetricCombo");
-  auto *buySecondComparison =
-      findChild<QComboBox *>("backtestBuySecondComparisonCombo");
-  auto *buySecondThreshold =
-      findChild<QDoubleSpinBox *>("backtestBuySecondThresholdSpinBox");
-  auto *buySecondPeriod =
-      findChild<QSpinBox *>("backtestBuySecondPeriodSpinBox");
-  auto *sellLogic = findChild<QComboBox *>("backtestSellLogicCombo");
-  auto *sellMetric = findChild<QComboBox *>("backtestSellMetricCombo");
-  auto *sellComparison = findChild<QComboBox *>("backtestSellComparisonCombo");
-  auto *sellThreshold =
-      findChild<QDoubleSpinBox *>("backtestSellThresholdSpinBox");
-  auto *sellPeriod = findChild<QSpinBox *>("backtestSellPeriodSpinBox");
-  auto *sellSecondEnabled =
-      findChild<QCheckBox *>("backtestSellSecondEnabledCheckBox");
-  auto *sellSecondMetric =
-      findChild<QComboBox *>("backtestSellSecondMetricCombo");
-  auto *sellSecondComparison =
-      findChild<QComboBox *>("backtestSellSecondComparisonCombo");
-  auto *sellSecondThreshold =
-      findChild<QDoubleSpinBox *>("backtestSellSecondThresholdSpinBox");
-  auto *sellSecondPeriod =
-      findChild<QSpinBox *>("backtestSellSecondPeriodSpinBox");
+  const auto &controls = runState_->conditionControls;
   configuration.selectableStrategy = strategy::SelectableStrategyPlan{
-      .buy = makeConditionGroup(buyLogic, buyMetric, buyComparison,
-                                buyThreshold, buyPeriod, buySecondEnabled,
-                                buySecondMetric, buySecondComparison,
-                                buySecondThreshold, buySecondPeriod),
-      .sell = makeConditionGroup(sellLogic, sellMetric, sellComparison,
-                                 sellThreshold, sellPeriod, sellSecondEnabled,
-                                 sellSecondMetric, sellSecondComparison,
-                                 sellSecondThreshold, sellSecondPeriod),
+      .buy = makeConditionGroup(controls.buy),
+      .sell = makeConditionGroup(controls.sell),
   };
 }
 
@@ -2125,6 +2295,11 @@ void BacktestTab::startBacktest(bindings::BacktestConfiguration configuration,
 void BacktestTab::handleBacktestRequested(const BacktestRunner &runner) {
   if (runState_->watcher.isRunning() ||
       runState_->verificationWatcher.isRunning()) {
+    return;
+  }
+  if (!runState_->dataSourceReady) {
+    setLabelText(findChild<QLabel *>("backtestStatusLabel"),
+                 tr("Cannot run — verify or configure a data snapshot first"));
     return;
   }
   auto *strategyCombo = findChild<QComboBox *>("backtestStrategyCombo");
@@ -2237,12 +2412,13 @@ void BacktestTab::handleVerificationFinished(
       findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
   auto *diagnosticsBox = findChild<QGroupBox *>("backtestDiagnosticsBox");
   auto *strategyCombo = findChild<QComboBox *>("backtestStrategyCombo");
-  run->setEnabled(true);
+  run->setEnabled(runState_->dataSourceReady);
   strategyCombo->setEnabled(true);
   cancel->setEnabled(false);
   setActionEmphasis(*run, QStringLiteral("primary"));
   setActionEmphasis(*cancel, QStringLiteral("secondary"));
   verify->setEnabled(strategyCombo->currentIndex() == 2 &&
+                     runState_->dataSourceReady &&
                      static_cast<bool>(runState_->verificationRunner));
   const auto result = runState_->verificationWatcher.result();
   if (!result.ok()) {
@@ -2316,6 +2492,7 @@ void BacktestTab::setVerificationRunner(VerificationRunner runner) {
           findChild<QPushButton *>("backtestVerifyReproducibilityButton")) {
     const auto *strategy = findChild<QComboBox *>("backtestStrategyCombo");
     verify->setEnabled(strategy != nullptr && strategy->currentIndex() == 2 &&
+                       runState_->dataSourceReady &&
                        static_cast<bool>(runState_->verificationRunner));
   }
 }

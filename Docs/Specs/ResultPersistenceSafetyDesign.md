@@ -38,9 +38,12 @@ canonical identity.
 
 ## 2.1 Approaches considered
 
-- A process-local mutex/path registry is insufficient by itself: a second app
-  process cannot observe it, and process death erases its state. Retain only a
-  short-held in-process registry as a same-process supplement.
+- A process-local mutex/path registry is insufficient by itself for
+  cross-process coordination: a second app process cannot observe it, and
+  process death erases its state. A per-catalog in-process mutex serializes
+  same-process open and initialization of one canonical catalog path,
+  including WAL and synchronous pragmas, table creation, and schema migrations.
+  SQLite locking remains responsible for cross-process migration coordination.
 - One lifetime transaction on the global catalog database would serialize
   unrelated Result IDs and couple catalog availability to a long Backtest.
 - **Selected:** a per-Result SQLite lease file, with a separate short retention
@@ -95,8 +98,10 @@ This is why the lease database and artifact WAL transactions are separate.
 Hold the lease through initialization, execution, terminal validation, promotion
 and cleanup. Close the artifact connection before releasing the lease. Retain
 the lease file after release so every process locks the same file identity;
-never unlink and replace a lease another process may have open. No process-wide
-application mutex spans disk I/O or the lifetime of a Backtest.
+never unlink and replace a lease another process may have open. No global,
+cross-catalog application mutex spans disk I/O or the lifetime of a Backtest.
+The per-catalog initialization mutex described in §2.1 is released when
+`initializeCatalog` completes, before staging recovery and backtest work.
 
 Lease sidecars therefore remain as small tombstones after a Result is purged.
 This intentional per-result metadata growth avoids an unlink/recreate race that
@@ -126,6 +131,13 @@ Reuse `SegmentRetentionStore::acquire`, which validates content hashes and
 coordinates references with `BEGIN IMMEDIATE`. Keep pin ownership under the
 same Result ID through Staging, Drafts, Results and Trash. Ordinary Save and
 rename neither release nor change those references.
+
+Managed catalog, open, and lifecycle operations require the embedded Result ID
+to match the requested filename identity. A mismatch is unavailable and cannot
+be mutated; import remains the explicit operation that creates a fresh ID.
+Catalog scans skip symbolic links and entries whose status cannot be inspected;
+directory iteration failures return a typed error instead of interrupting the
+request without a completion.
 
 Recoverable files become visible only after their references are confirmed.
 Recovery must not move a file and then attempt its first acquisition. A failed
@@ -275,6 +287,41 @@ Do not put SQLite types into public headers, let Frontend inspect Staging paths,
 or introduce a second execution/accounting authority. A private concrete RAII
 lease is shared by writer/recovery/lifecycle operations, not a hypothetical
 polymorphic lock interface with one implementation.
+
+### 7.1 Rebuildable validated-summary index
+
+`Catalog.sqlite3` may retain a rebuildable `validated_artifacts` summary index
+to reduce repeated SQLite parsing during Results, Drafts, and Trash scans. An
+entry is written only after the `.bteresult` has passed SQLite integrity,
+filename identity, canonical-record/hash, and exact immutable-selection
+validation. It contains the raw artifact SHA-256, the display summary, the
+canonical selection identity, verified Strategy ID, universe/symbols,
+timeframe, UTC run range, and integrity digests for the cached fields. The
+metadata-bearing index representation uses digest version 2.
+
+Each list scan computes the current artifact SHA-256 and accepts cached summary
+fields only when that digest matches a previously validated entry and the
+selection still validates against its published snapshot. Missing or invalid
+index entries fall back to full artifact validation; failures never produce an
+available summary. A successful full validation rebuilds the cache only when
+the artifact digest is stable across the validation. When an existing catalog
+index lacks the metadata columns, initialization adds empty columns; those old
+entries fail the version-2 integrity check and are rebuilt after full
+validation. Authoritative Result
+opens and lifecycle actions always validate SQLite integrity, all canonical
+records, the canonical hash, and referenced data rather than relying on the
+summary index. The index has no authority over retention, publication, or
+canonical result identity and may be deleted and regenerated at any time.
+Legacy index-column migration acquires an immediate SQLite write transaction
+before inspecting the schema, so concurrent application starts serialize and
+recheck the columns before applying changes. Moving a Result to Trash or
+purging it removes its `results` and `validated_artifacts` rows together in one
+transaction; a removed summary entry is not retained as stale scan metadata.
+
+The 100-artifact acceptance fixture measures list p95, full-validation count,
+snapshot segment reads, and exact-open latency. Cached summaries do not bypass
+selection validation or make Pending, corrupt, stale, or replaced artifacts
+appear verified.
 
 ## 8. Required evidence before acceptance
 

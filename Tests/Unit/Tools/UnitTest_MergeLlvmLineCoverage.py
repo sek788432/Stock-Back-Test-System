@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import tempfile
 import unittest
@@ -19,6 +20,44 @@ SPECIFICATION.loader.exec_module(coverage_merge)
 
 
 class LlvmLineCoverageMergeTest(unittest.TestCase):
+    def test_adds_llvm_lines_missing_from_gcovr_and_keeps_uncovered_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            source = root / "Src" / "Example.cpp"
+            source.parent.mkdir(parents=True)
+            source_lines = [
+                "void covered() { performWork(); }",
+                "void uncovered() { performWork(); }",
+            ]
+            source.write_text("\n".join(source_lines) + "\n", encoding="utf-8")
+            report = {
+                "files": [{
+                    "file": "Src/Example.cpp",
+                    "lines": [{"line_number": 1, "count": 3, "branches": []}],
+                }]
+            }
+
+            coverage_merge.merge_line_hits(
+                report,
+                f"SF:{source}\nDA:1,3\nDA:2,0\nend_of_record\n",
+                root,
+            )
+
+            self.assertEqual(
+                report["files"][0]["lines"],
+                [
+                    {"line_number": 1, "count": 3, "branches": []},
+                    {
+                        "line_number": 2,
+                        "count": 0,
+                        "branches": [],
+                        "gcovr/md5": hashlib.md5(
+                            source_lines[1].encode(), usedforsecurity=False
+                        ).hexdigest(),
+                    },
+                ],
+            )
+
     def test_preserves_compiler_line_numbers_across_non_newline_whitespace(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -42,9 +81,16 @@ class LlvmLineCoverageMergeTest(unittest.TestCase):
                     coverage_merge.merge_line_hits(
                         report, f"SF:{source}\nDA:1,1\nend_of_record\n", root
                     )
-                    self.assertEqual(report, original)
+                    self.assertEqual(
+                        [line["line_number"] for line in report["files"][0]["lines"]],
+                        [1, 3],
+                    )
+                    self.assertEqual(
+                        [line["count"] for line in report["files"][0]["lines"]],
+                        [1, 0],
+                    )
 
-    def test_preserves_files_with_ambiguous_multiline_lexical_context(self) -> None:
+    def test_uses_llvm_records_with_ambiguous_multiline_lexical_context(self) -> None:
         sources = (
             'void uncovered() { const char *text = R"(\n//)"; performWork(); }\n',
             'void uncovered() { const char *text = R"(\n#)"; performWork(); }\n',
@@ -69,7 +115,14 @@ class LlvmLineCoverageMergeTest(unittest.TestCase):
                     coverage_merge.merge_line_hits(
                         report, f"SF:{source}\nDA:1,1\nend_of_record\n", root
                     )
-                    self.assertEqual(report, original)
+                    self.assertEqual(
+                        [line["line_number"] for line in report["files"][0]["lines"]],
+                        [1, 2],
+                    )
+                    self.assertEqual(
+                        [line["count"] for line in report["files"][0]["lines"]],
+                        [1, 0],
+                    )
 
     def test_removes_only_unmapped_comment_and_directive_records(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

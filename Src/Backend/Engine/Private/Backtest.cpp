@@ -168,7 +168,8 @@ sellPriceWithDefaultSlippage(const std::int64_t openNanodollars) {
 
 core::Result<void>
 validateActualBars(const std::vector<core::Bar> &bars,
-                   const core::CancellationToken &cancellation) {
+                   const core::CancellationToken &cancellation,
+                   const bool exactInput) {
   for (std::size_t index = 0; index < bars.size(); ++index) {
     if (cancellation.isCancellationRequested()) {
       return cancelled();
@@ -179,7 +180,7 @@ validateActualBars(const std::vector<core::Bar> &bars,
     }
     for (const auto price :
          std::array{bar.open, bar.high, bar.low, bar.close}) {
-      if (!checkedPriceNanodollars(price).ok()) {
+      if (!exactInput && !checkedPriceNanodollars(price).ok()) {
         return invalidArgument(
             "all bar prices must fit the fixed-point engine range");
       }
@@ -241,7 +242,42 @@ validateRequest(const BacktestRequest &request,
   if (request.symbol.empty()) {
     return invalidArgument("backtest symbol is required");
   }
-  const auto actualBars = validateActualBars(request.bars, cancellation);
+  if (!request.authoritativeBars.empty()) {
+    if (request.authoritativeBars.size() != request.bars.size()) {
+      return invalidArgument(
+          "exact snapshot bars do not match the Backtest input");
+    }
+    for (std::size_t index = 0; index < request.bars.size(); ++index) {
+      if (cancellation.isCancellationRequested()) {
+        return cancelled();
+      }
+      const auto &exact = request.authoritativeBars[index];
+      const auto &view = request.bars[index];
+      if (exact.timestamp != view.ts || exact.openNanodollars <= 0 ||
+          exact.lowNanodollars <= 0 || exact.volumeMicroshares < 0 ||
+          exact.highNanodollars <
+              std::max({exact.openNanodollars, exact.lowNanodollars,
+                        exact.closeNanodollars}) ||
+          exact.lowNanodollars >
+              std::min({exact.openNanodollars, exact.highNanodollars,
+                        exact.closeNanodollars}) ||
+          view.open != static_cast<double>(exact.openNanodollars) /
+                           nanodollarsPerDollar ||
+          view.high != static_cast<double>(exact.highNanodollars) /
+                           nanodollarsPerDollar ||
+          view.low != static_cast<double>(exact.lowNanodollars) /
+                          nanodollarsPerDollar ||
+          view.close != static_cast<double>(exact.closeNanodollars) /
+                            nanodollarsPerDollar ||
+          view.volume != static_cast<double>(exact.volumeMicroshares) /
+                             microsharesPerShare) {
+        return invalidArgument(
+            "exact snapshot bars do not match the Backtest input");
+      }
+    }
+  }
+  const auto actualBars = validateActualBars(
+      request.bars, cancellation, !request.authoritativeBars.empty());
   if (!actualBars.ok()) {
     return actualBars.error();
   }
@@ -255,7 +291,9 @@ validateRequest(const BacktestRequest &request,
 
 BacktestResult makeInitialResult(const BacktestRequest &request) {
   const auto finalPrice =
-      checkedPriceNanodollars(request.bars.back().close).value();
+      request.authoritativeBars.empty()
+          ? checkedPriceNanodollars(request.bars.back().close).value()
+          : request.authoritativeBars.back().closeNanodollars;
   return BacktestResult{
       .orderStatus = StarterOrderStatus::cancelledNoFutureMarketData,
       .fill = {},
@@ -383,19 +421,11 @@ void appendTerminalDiagnostic(BacktestResult &result,
 }
 
 core::Result<void> updatePortfolioMark(BacktestResult &result,
-                                       const core::Bar &bar) {
-  const auto close = checkedPriceNanodollars(bar.close);
-  // Pre-run validation checks every close with the same conversion.
-  // GCOVR_EXCL_START
-  if (!close.ok()) {
-    return close.error();
-  }
-  // GCOVR_EXCL_STOP
-  result.finalPriceNanodollars = close.value();
+                                       const std::int64_t close) {
+  result.finalPriceNanodollars = close;
   result.marketValueMicrodollars = 0;
   if (result.positionShares > 0) {
-    const auto marketValue =
-        moneyForWholeShares(close.value(), result.positionShares);
+    const auto marketValue = moneyForWholeShares(close, result.positionShares);
     if (!marketValue.ok()) {
       return marketValue.error();
     }
@@ -507,8 +537,8 @@ executeSellAtOpen(BacktestResult &result, const core::Bar &bar,
 
 core::Result<PendingOrderExecution>
 executePendingOrder(const BacktestOrderSide side, BacktestResult &result,
-                    const core::Bar &bar, const std::int64_t quantityShares) {
-  const auto open = checkedPriceNanodollars(bar.open).value();
+                    const core::Bar &bar, const std::int64_t quantityShares,
+                    const std::int64_t open) {
   if (side == BacktestOrderSide::buy) {
     return executeBuyAtOpen(
         result, bar,
@@ -890,9 +920,11 @@ struct BacktestExecution::Impl final {
       return {};
     }
     const auto order = pendingOrder.value();
-    const auto open = checkedPriceNanodollars(bar.open).value();
-    auto execution =
-        executePendingOrder(order.side, result, bar, order.quantityShares);
+    const auto open = request.authoritativeBars.empty()
+                          ? checkedPriceNanodollars(bar.open).value()
+                          : request.authoritativeBars[nextBar].openNanodollars;
+    auto execution = executePendingOrder(order.side, result, bar,
+                                         order.quantityShares, open);
     if (!execution.ok()) {
       return execution.error();
     }
@@ -1003,7 +1035,11 @@ struct BacktestExecution::Impl final {
     if (!indicatorsUpdated.ok()) {
       return indicatorsUpdated.error();
     }
-    const auto marked = updatePortfolioMark(result, bar);
+    const auto close =
+        request.authoritativeBars.empty()
+            ? checkedPriceNanodollars(bar.close).value()
+            : request.authoritativeBars[nextBar].closeNanodollars;
+    const auto marked = updatePortfolioMark(result, close);
     if (!marked.ok()) {
       return marked.error();
     }
@@ -1224,7 +1260,10 @@ BacktestExecution::startRecordedWithStrategy(
     return invalidArgument(
         "Result descriptor does not identify the validated Backtest request");
   }
-  auto normalized = normalizeBars(validated.bars);
+  auto normalized = validated.authoritativeBars.empty()
+                        ? normalizeBars(validated.bars)
+                        : core::Result<std::vector<data::SnapshotBar>>{
+                              validated.authoritativeBars};
   if (!normalized.ok()) {
     return normalized.error();
   }

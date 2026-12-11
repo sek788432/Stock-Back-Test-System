@@ -1,3 +1,4 @@
+#include "../Support/ScopedTemporaryDirectory.h"
 #include "ManagedWorkerProcess.h"
 
 #include <Bte/Core/Digest.h>
@@ -414,6 +415,8 @@ def create_strategy(params):
 
 TEST(PythonWorkerBootstrapTest,
      rejectsForbiddenImportsBeforeExecutingTheModule) {
+  bte::test_support::ScopedTemporaryDirectory temporaryDirectory{
+      "bte-python-forbidden-import"};
   const std::array<std::string, 4> forbiddenImports{
       "import os",
       "from os import path",
@@ -422,7 +425,7 @@ TEST(PythonWorkerBootstrapTest,
   };
   for (std::size_t index = 0; index < forbiddenImports.size(); ++index) {
     const auto marker =
-        std::filesystem::temp_directory_path() /
+        temporaryDirectory.path() /
         ("bte-python-forbidden-import-marker-" + std::to_string(index));
     std::error_code ignored;
     std::filesystem::remove(marker, ignored);
@@ -460,6 +463,8 @@ TEST(PythonWorkerBootstrapTest,
 
 TEST(PythonWorkerBootstrapTest,
      rejectsReflectiveDynamicImportsBeforeExecutingTheModule) {
+  bte::test_support::ScopedTemporaryDirectory temporaryDirectory{
+      "bte-python-reflective-import"};
   const std::array<std::string, 14> dynamicImports{
       "getattr(__builtins__, '__import__')('os')",
       "vars(__builtins__)['__import__']('os')",
@@ -521,7 +526,7 @@ TEST(PythonWorkerBootstrapTest,
   };
   for (std::size_t index = 0; index < dynamicImports.size(); ++index) {
     const auto marker =
-        std::filesystem::temp_directory_path() /
+        temporaryDirectory.path() /
         ("bte-python-reflective-import-marker-" + std::to_string(index));
     std::error_code ignored;
     std::filesystem::remove(marker, ignored);

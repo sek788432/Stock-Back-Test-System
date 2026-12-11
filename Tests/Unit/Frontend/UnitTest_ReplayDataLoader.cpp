@@ -1,15 +1,21 @@
 #include "Bte/Bindings/ReplayDataLoader.h"
-
+#include "Bte/Bindings/ReplayPreviewRequests.h"
 #include "Bte/Core/Digest.h"
+#include "ReplayPreviewRequestsTestHooks.h"
+#include "WaitUntil.h"
 
 #include <QDate>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -49,6 +55,55 @@ private slots:
   void loadBacktestBarsFrom_rejectsUnsupportedTimeframes();
   void availableReplaySourcesUsesTheManifestBoundSymbolCatalog();
   void availableReplaySourcesPropagatesCatalogFailures();
+  void loadBacktestBars_resolvesVerifiedDottedSymbolThroughPreviewLoader();
+  void loadBacktestBars_distinguishesDeclaredDailyAndHourlySources();
+  void loadBacktestBars_rejectsUnsupportedAndMismatchedSourceIdentity();
+  void loadBacktestSymbolsUsesOnlyDeclaredCatalogSymbols();
+  void previewRequestPublishesTypedResultOnOwnerThread();
+  void previewRequestSupersedesAndCancelsOlderLoad();
+};
+
+class ScopedCsvSource final {
+public:
+  ScopedCsvSource(const std::string &filename, const std::string &timeframe,
+                  const std::string &contents, const std::string &symbols)
+      : temporary_{}, originalDirectory_{std::filesystem::current_path()} {
+    if (!temporary_.isValid()) {
+      throw std::runtime_error{"Unable to create temporary CSV source"};
+    }
+    const auto dataDirectory =
+        std::filesystem::path{temporary_.path().toStdString()} / "StockData";
+    csvDirectory_ = dataDirectory / "Extracted";
+    std::filesystem::create_directories(csvDirectory_);
+    std::ofstream csv{csvDirectory_ / filename, std::ios::binary};
+    csv << contents;
+    if (!csv) {
+      throw std::runtime_error{"Unable to write temporary CSV source"};
+    }
+    std::ofstream manifest{csvDirectory_ / "SourceManifest.btesource",
+                           std::ios::binary};
+    manifest << "BTE-SOURCE-MANIFEST-V1\nfile=" << filename << '|' << timeframe
+             << '|' << bte::core::sha256(std::string_view{contents}) << '\n';
+    std::ofstream symbolList{dataDirectory / "Symbols.txt"};
+    symbolList << symbols;
+    if (!manifest || !symbolList) {
+      throw std::runtime_error{"Unable to write temporary source catalog"};
+    }
+    std::filesystem::current_path(temporary_.path().toStdString());
+  }
+
+  ~ScopedCsvSource() { std::filesystem::current_path(originalDirectory_); }
+  ScopedCsvSource(const ScopedCsvSource &) = delete;
+  ScopedCsvSource &operator=(const ScopedCsvSource &) = delete;
+
+  [[nodiscard]] const std::filesystem::path &csvDirectory() const noexcept {
+    return csvDirectory_;
+  }
+
+private:
+  QTemporaryDir temporary_;
+  std::filesystem::path originalDirectory_;
+  std::filesystem::path csvDirectory_;
 };
 
 void ReplayDataLoaderTest::
@@ -286,6 +341,164 @@ void ReplayDataLoaderTest::availableReplaySourcesPropagatesCatalogFailures() {
 
   QVERIFY(!sources.ok());
   QCOMPARE(sources.error().code, bte::core::ErrorCode::schemaMismatch);
+}
+
+void ReplayDataLoaderTest::
+    loadBacktestBars_resolvesVerifiedDottedSymbolThroughPreviewLoader() {
+  const std::string contents =
+      "symbol,ts,open,high,low,close,volume\n"
+      "BRK.B,2024-01-02 14:00:00+00:00,100,105,99,104,1000\n";
+  const ScopedCsvSource source{"BRK_B.csv", "ohlcv-1h", contents, "BRK.B\n"};
+
+  const auto result = bte::bindings::loadBacktestBars(
+      "BRK.B", "ohlcv-1h", QDate{2024, 1, 2}, QDate{2024, 1, 2});
+
+  QVERIFY(result.ok());
+  QCOMPARE(result.value().size(), 1U);
+  QCOMPARE(result.value().front().close, 104.0);
+}
+
+void ReplayDataLoaderTest::
+    loadBacktestBars_distinguishesDeclaredDailyAndHourlySources() {
+  const std::string contents =
+      "symbol,ts,open,high,low,close,volume\n"
+      "AAPL,2024-01-02 14:00:00+00:00,100,105,99,104,1000\n"
+      "AAPL,2024-01-02 15:00:00+00:00,104,108,103,107,2000\n";
+  const std::string symbols = "AAPL\n";
+  std::vector<bte::core::Bar> aggregated;
+  {
+    const ScopedCsvSource source{"AAPL.csv", "ohlcv-1h", contents, symbols};
+    const auto result = bte::bindings::loadBacktestBars(
+        "AAPL", "ohlcv-1d", QDate{2024, 1, 2}, QDate{2024, 1, 2});
+    QVERIFY(result.ok());
+    aggregated = result.value();
+  }
+  {
+    const ScopedCsvSource source{"AAPL.csv", "ohlcv-1d", contents, symbols};
+    const auto result = bte::bindings::loadBacktestBars(
+        "AAPL", "ohlcv-1d", QDate{2024, 1, 2}, QDate{2024, 1, 2});
+    QVERIFY(result.ok());
+    QCOMPARE(result.value().size(), 2U);
+  }
+
+  QCOMPARE(aggregated.size(), 1U);
+  QCOMPARE(aggregated.front().volume, 3000.0);
+  QCOMPARE(aggregated.front().high, 108.0);
+}
+
+void ReplayDataLoaderTest::
+    loadBacktestBars_rejectsUnsupportedAndMismatchedSourceIdentity() {
+  const std::string unsupportedContents =
+      "symbol,ts,open,high,low,close,volume\n"
+      "AAPL,2024-01-02 14:00:00+00:00,100,105,99,104,1000\n";
+  {
+    const ScopedCsvSource source{"AAPL.csv", "ohlcv-1s", unsupportedContents,
+                                 "AAPL\n"};
+    const auto result = bte::bindings::loadBacktestBars(
+        "AAPL", "ohlcv-1h", QDate{2024, 1, 2}, QDate{2024, 1, 2});
+    QVERIFY(!result.ok());
+    QCOMPARE(result.error().code, bte::core::ErrorCode::schemaMismatch);
+    QVERIFY(result.error().message.find("unsupported") != std::string::npos);
+    const auto availableSymbols = bte::bindings::loadBacktestSymbols();
+    QVERIFY(availableSymbols.ok());
+    QVERIFY(availableSymbols.value().empty());
+  }
+  {
+    const auto unsupportedRequest = bte::bindings::loadBacktestBars(
+        "AAPL", "ohlcv-5m", QDate{2024, 1, 2}, QDate{2024, 1, 2});
+    QVERIFY(!unsupportedRequest.ok());
+    QCOMPARE(unsupportedRequest.error().code,
+             bte::core::ErrorCode::schemaMismatch);
+    QVERIFY(unsupportedRequest.error().message.find(
+                "requested replay timeframe") != std::string::npos);
+  }
+  {
+    const auto dailyContents =
+        std::string{"symbol,ts,open,high,low,close,volume\n"} +
+        "AAPL,2024-01-02 14:00:00+00:00,100,105,99,104,1000\n";
+    const ScopedCsvSource source{"AAPL.csv", "ohlcv-1d", dailyContents,
+                                 "AAPL\n"};
+    const auto result = bte::bindings::loadBacktestBars(
+        "AAPL", "ohlcv-1h", QDate{2024, 1, 2}, QDate{2024, 1, 2});
+    QVERIFY(!result.ok());
+    QCOMPARE(result.error().code, bte::core::ErrorCode::schemaMismatch);
+    QVERIFY(result.error().message.find("Daily CSV source") !=
+            std::string::npos);
+  }
+  {
+    const auto mismatchedContents =
+        std::string{"symbol,ts,open,high,low,close,volume\n"} +
+        "AAPL,2024-01-02 14:00:00+00:00,100,105,99,104,1000\n";
+    const ScopedCsvSource source{"BRK_B.csv", "ohlcv-1h", mismatchedContents,
+                                 "BRK.B\n"};
+    const auto result = bte::bindings::loadBacktestBars(
+        "BRK.B", "ohlcv-1h", QDate{2024, 1, 2}, QDate{2024, 1, 2});
+    QVERIFY(!result.ok());
+    QCOMPARE(result.error().code, bte::core::ErrorCode::invalidArgument);
+    QVERIFY(result.error().message.find("requested symbol") !=
+            std::string::npos);
+  }
+}
+
+void ReplayDataLoaderTest::loadBacktestSymbolsUsesOnlyDeclaredCatalogSymbols() {
+  const std::string contents =
+      "symbol,ts,open,high,low,close,volume\n"
+      "BRK.B,2024-01-02 14:00:00+00:00,100,105,99,104,1000\n";
+  const ScopedCsvSource source{"BRK_B.csv", "ohlcv-1h", contents,
+                               "AAPL\nBRK.B\n"};
+
+  const auto symbols = bte::bindings::loadBacktestSymbols();
+
+  QVERIFY2(symbols.ok(), symbols.ok() ? "" : symbols.error().message.c_str());
+  QCOMPARE(symbols.value().size(), 1U);
+  QCOMPARE(symbols.value().front(), QStringLiteral("BRK.B"));
+}
+
+void ReplayDataLoaderTest::previewRequestPublishesTypedResultOnOwnerThread() {
+  bte::bindings::ReplayPreviewRequests requests;
+  std::optional<bte::bindings::ReplayPreviewRequests::PreviewResult> result;
+  QThread *callbackThread = nullptr;
+  requests.request("AAPL", "ohlcv-1h", QDate{2018, 5, 1}, QDate{2018, 5, 1},
+                   [&](auto value) {
+                     callbackThread = QThread::currentThread();
+                     result = std::move(value);
+                   });
+
+  QVERIFY(bte::test::waitUntil([&] { return result.has_value(); }));
+  QCOMPARE(callbackThread, QThread::currentThread());
+  QVERIFY(result->ok());
+  QVERIFY(!result->value().empty());
+
+  result.reset();
+  requests.request("NOT_A_TRACKED_SYMBOL", "ohlcv-1h", QDate{2018, 5, 1},
+                   QDate{2018, 5, 1},
+                   [&](auto value) { result = std::move(value); });
+  QVERIFY(bte::test::waitUntil([&] { return result.has_value(); }));
+  QVERIFY(!result->ok());
+  QCOMPARE(result->error().code, bte::core::ErrorCode::notFound);
+}
+
+void ReplayDataLoaderTest::previewRequestSupersedesAndCancelsOlderLoad() {
+  bte::bindings::testing::clearReplayPreviewRequestHooks();
+  bte::bindings::ReplayPreviewRequests requests;
+  bte::bindings::testing::blockNextReplayPreviewUntilCancelled();
+  bool staleCallbackCalled = false;
+  bool latestCallbackCalled = false;
+  requests.request("AAPL", "ohlcv-1h", QDate{2018, 5, 1}, QDate{2018, 5, 1},
+                   [&](auto) { staleCallbackCalled = true; });
+  QVERIFY(bte::test::waitUntil(
+      [] { return bte::bindings::testing::replayPreviewWorkerStarted(); }));
+  requests.request("AAPL", "ohlcv-1h", QDate{2018, 5, 2}, QDate{2018, 5, 2},
+                   [&](auto result) {
+                     latestCallbackCalled =
+                         result.ok() && !result.value().empty();
+                   });
+
+  QVERIFY(bte::test::waitUntil([&] { return latestCallbackCalled; }));
+  QTest::qWait(50);
+  QVERIFY(!staleCallbackCalled);
+  QCOMPARE(bte::bindings::testing::replayPreviewRequestCount(), 2U);
+  bte::bindings::testing::clearReplayPreviewRequestHooks();
 }
 
 } // namespace

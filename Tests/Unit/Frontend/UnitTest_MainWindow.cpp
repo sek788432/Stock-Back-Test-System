@@ -5,6 +5,9 @@
 #include "Bte/Frontend/ResultsTab.h"
 #include "Bte/Frontend/StrategyTab.h"
 
+#include "ColorContrastTest.h"
+#include "WaitUntil.h"
+
 #include <QAction>
 #include <QByteArray>
 #include <QComboBox>
@@ -12,16 +15,22 @@
 #include <QFile>
 #include <QGroupBox>
 #include <QLabel>
+#include <QLockFile>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QStandardPaths>
+#include <QStatusBar>
 #include <QTabWidget>
 #include <QTest>
+#include <QTimer>
 #include <QWidget>
 
 #include <array>
 #include <filesystem>
+#include <memory>
 
 namespace {
 
@@ -32,9 +41,16 @@ private slots:
   void initTestCase();
   void mountsBacktestAsTheSelectedApplicationPage();
   void backtestConfigurationAndStatusFitAt1024By768WindowSize();
+  void backtestControlsStayClusteredInTallApplicationWindow();
+  void strategyPrimaryActionMeetsContrastTargetsInsideAppShell();
   void exposesOnlyApprovedApplicationPages();
+  void shellShowsOnlyActionableMenuAndNoStaticStatus();
+  void applicationQuitUsesCloseGuard();
   void libraryPagesExplainCurrentDeliveryStatus();
   void strategyHandoffSelectsBacktestAndPageChangesSaveDraft();
+  void windowStaysOpenWhenStrategyDraftCannotBeSaved();
+  void staleStrategyDraftOffersExplicitDiscardOnClose();
+  void unrecoverableDraftDoesNotSilentlyCloseWithNewEdits();
   void resultNavigationSelectsReplayAndPassesExactId();
   void buildInformationShowsLauncherIdentity();
 };
@@ -115,6 +131,134 @@ void MainWindowTest::backtestConfigurationAndStatusFitAt1024By768WindowSize() {
   QVERIFY(visibleWithinPage(status));
 }
 
+void MainWindowTest::backtestControlsStayClusteredInTallApplicationWindow() {
+  bte::app::MainWindow window;
+  window.resize(1440, 900);
+  window.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&window));
+  QCoreApplication::processEvents();
+
+  auto *scroll = window.findChild<QScrollArea *>("backtestScrollArea");
+  auto *title = window.findChild<QLabel *>("backtestTitleLabel");
+  auto *scope = window.findChild<QLabel *>("backtestScopeLabel");
+  auto *configuration =
+      window.findChild<QGroupBox *>("backtestConfigurationBox");
+  auto *sourceStatus = window.findChild<QLabel *>("backtestSourceStatusLabel");
+  auto *status = window.findChild<QLabel *>("backtestStatusLabel");
+  auto *saveActions = window.findChild<QWidget *>("backtestSaveActions");
+  auto *unsavedRuns = window.findChild<QGroupBox *>("backtestUnsavedRunsBox");
+  QVERIFY(scroll != nullptr);
+  QVERIFY(title != nullptr);
+  QVERIFY(scope != nullptr);
+  QVERIFY(configuration != nullptr);
+  QVERIFY(sourceStatus != nullptr);
+  QVERIFY(status != nullptr);
+  QVERIFY(saveActions != nullptr);
+  QVERIFY(unsavedRuns != nullptr);
+
+  QVERIFY2(scroll->widget()->height() <=
+               scroll->widget()->sizeHint().height() + 8,
+           qPrintable(QString{"Backtest content expanded to %1 px (hint %2 px)"}
+                          .arg(scroll->widget()->height())
+                          .arg(scroll->widget()->sizeHint().height())));
+
+  const auto y = [scroll](const QWidget *widget) {
+    return widget->mapTo(scroll->widget(), QPoint{}).y();
+  };
+  const auto gap = [&y](const QWidget *before, const QWidget *after) {
+    return y(after) - y(before) - before->height();
+  };
+  QVERIFY2(title->height() <= title->sizeHint().height() + 4,
+           qPrintable(QString{"Backtest title expanded to %1 px (hint %2 px)"}
+                          .arg(title->height())
+                          .arg(title->sizeHint().height())));
+  QVERIFY2(scope->height() <= scope->sizeHint().height() + 4,
+           qPrintable(QString{"Backtest scope expanded to %1 px (hint %2 px)"}
+                          .arg(scope->height())
+                          .arg(scope->sizeHint().height())));
+  const auto titleToScopeGap = gap(title, scope);
+  QVERIFY2(
+      titleToScopeGap >= 0 && titleToScopeGap <= 24,
+      qPrintable(QString{"Title-to-scope gap is %1 px"}.arg(titleToScopeGap)));
+  const auto scopeToConfigurationGap = gap(scope, configuration);
+  QVERIFY2(scopeToConfigurationGap >= 0 && scopeToConfigurationGap <= 24,
+           qPrintable(QString{"Scope-to-configuration gap is %1 px"}.arg(
+               scopeToConfigurationGap)));
+  QVERIFY2(configuration->height() <= configuration->sizeHint().height() + 8,
+           qPrintable(QString{"Configuration expanded to %1 px (hint %2 px)"}
+                          .arg(configuration->height())
+                          .arg(configuration->sizeHint().height())));
+  const auto configurationToStatusGap = gap(configuration, status);
+  QVERIFY2(configurationToStatusGap >= 0 && configurationToStatusGap <= 24,
+           qPrintable(QString{"Configuration-to-status gap is %1 px"}.arg(
+               configurationToStatusGap)));
+  const auto statusToSaveGap = gap(status, saveActions);
+  QVERIFY2(
+      statusToSaveGap >= 0 && statusToSaveGap <= 32,
+      qPrintable(QString{"Status-to-save gap is %1 px"}.arg(statusToSaveGap)));
+  const auto saveToUnsavedRunsGap = gap(saveActions, unsavedRuns);
+  QVERIFY2(saveToUnsavedRunsGap >= 0 && saveToUnsavedRunsGap <= 32,
+           qPrintable(QString{"Save-to-unsaved-runs gap is %1 px"}.arg(
+               saveToUnsavedRunsGap)));
+}
+
+void MainWindowTest::strategyPrimaryActionMeetsContrastTargetsInsideAppShell() {
+  bte::app::MainWindow window;
+  window.resize(1440, 900);
+  auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
+  auto *useInBacktest =
+      window.findChild<QPushButton *>("pythonStrategyUseInBacktestButton");
+  QVERIFY(tabs != nullptr);
+  QVERIFY(useInBacktest != nullptr);
+  tabs->setCurrentIndex(0);
+  useInBacktest->setEnabled(true);
+
+  window.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&window));
+  QCoreApplication::processEvents();
+
+  const auto capture = [useInBacktest] {
+    return useInBacktest->grab().toImage().convertToFormat(
+        QImage::Format_RGB32);
+  };
+  const auto normalImage = capture();
+  QVERIFY(!normalImage.isNull());
+  const auto normalContrast = bte::test::contrast::ratio(
+      bte::test::contrast::brightestInteriorColor(normalImage),
+      bte::test::contrast::dominantInteriorColor(normalImage));
+  QVERIFY2(normalContrast >= 4.5,
+           qPrintable(QString{"Strategy handoff text contrast is %1:1"}.arg(
+               normalContrast)));
+
+  QTest::mouseMove(useInBacktest, useInBacktest->rect().center());
+  QCoreApplication::processEvents();
+  const auto hoverImage = capture();
+  QVERIFY(!hoverImage.isNull());
+  const auto hoverContrast = bte::test::contrast::ratio(
+      bte::test::contrast::brightestInteriorColor(hoverImage),
+      bte::test::contrast::dominantInteriorColor(hoverImage));
+  QVERIFY2(
+      hoverContrast >= 4.5,
+      qPrintable(QString{"Hovered Strategy handoff text contrast is %1:1"}.arg(
+          hoverContrast)));
+
+  useInBacktest->setFocus(Qt::OtherFocusReason);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return QApplication::focusWidget() == useInBacktest; }));
+  QCoreApplication::processEvents();
+  const auto focusImage = capture();
+  QVERIFY(!focusImage.isNull());
+  const auto fillColor = bte::test::contrast::dominantInteriorColor(focusImage);
+  const auto focusBorderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(focusImage,
+                                                            fillColor);
+  const auto focusContrast =
+      bte::test::contrast::ratio(focusBorderColor, fillColor);
+  QVERIFY2(focusContrast >= 3.0,
+           qPrintable(QString{"Strategy handoff focus contrast is %1:1"}.arg(
+               focusContrast)));
+}
+
 void MainWindowTest::exposesOnlyApprovedApplicationPages() {
   const bte::app::MainWindow window;
 
@@ -129,6 +273,79 @@ void MainWindowTest::exposesOnlyApprovedApplicationPages() {
     QCOMPARE(tabs->tabText(index),
              expectedTabs.at(static_cast<std::size_t>(index)));
   }
+}
+
+void MainWindowTest::shellShowsOnlyActionableMenuAndNoStaticStatus() {
+  const bte::app::MainWindow window;
+  const auto *menuBar = window.findChild<QMenuBar *>();
+
+  QVERIFY(menuBar != nullptr);
+  QCOMPARE(menuBar->actions().size(), 1);
+  QCOMPARE(menuBar->actions().front()->text(), QString{"&Help"});
+  QVERIFY(window.findChild<QStatusBar *>() == nullptr);
+}
+
+void MainWindowTest::applicationQuitUsesCloseGuard() {
+  const auto draftDirectory =
+      std::filesystem::path{
+          QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+              .toStdString()} /
+      "Strategies" / "PythonDraft";
+  std::error_code removeError;
+  std::filesystem::remove_all(draftDirectory, removeError);
+  QVERIFY2(!removeError, removeError.message().c_str());
+
+  bte::app::MainWindow window;
+  auto *const quitAction = window.findChild<QAction *>("applicationQuitAction");
+  QVERIFY(quitAction != nullptr);
+  QCOMPARE(quitAction->menuRole(), QAction::QuitRole);
+
+  auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
+  QVERIFY(tabs != nullptr);
+  auto *strategies =
+      qobject_cast<bte::frontend::StrategyTab *>(tabs->widget(0));
+  QVERIFY(strategies != nullptr);
+  auto *editor =
+      strategies->findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(editor != nullptr);
+  QVERIFY(strategies->saveDraft());
+  editor->setPlainText("# unsaved quit draft\n");
+
+  const auto currentPath = draftDirectory / "python-draft.json";
+  QFile current{QString::fromStdString(currentPath.string())};
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  const auto originalBytes = current.readAll();
+  current.close();
+  {
+    QLockFile otherWindowLock{QString::fromStdString(
+        (draftDirectory / "python-draft.lock").string())};
+    QVERIFY(otherWindowLock.tryLock(0));
+
+    bool closePromptWasShown = false;
+    QTimer::singleShot(0, &window, [&closePromptWasShown] {
+      auto *const dialog =
+          qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (dialog == nullptr) {
+        return;
+      }
+      auto *const keepEditing = dialog->button(QMessageBox::Cancel);
+      closePromptWasShown = keepEditing != nullptr;
+      if (keepEditing != nullptr) {
+        keepEditing->click();
+      } else {
+        dialog->accept();
+      }
+    });
+
+    window.show();
+    quitAction->trigger();
+    QVERIFY(closePromptWasShown);
+    QVERIFY(window.isVisible());
+    QVERIFY(current.open(QIODevice::ReadOnly));
+    QCOMPARE(current.readAll(), originalBytes);
+    current.close();
+  }
+  QVERIFY(window.close());
 }
 
 void MainWindowTest::libraryPagesExplainCurrentDeliveryStatus() {
@@ -189,6 +406,221 @@ void MainWindowTest::strategyHandoffSelectsBacktestAndPageChangesSaveDraft() {
   const auto saved = QString::fromUtf8(savedDraft.readAll());
   QVERIFY(saved.contains("def create_strategy(params):"));
   QVERIFY(saved.contains("\"fastPeriod\":5"));
+}
+
+void MainWindowTest::windowStaysOpenWhenStrategyDraftCannotBeSaved() {
+  const auto draftDirectory =
+      std::filesystem::path{
+          QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+              .toStdString()} /
+      "Strategies" / "PythonDraft";
+  std::error_code removeError;
+  std::filesystem::remove_all(draftDirectory, removeError);
+  QVERIFY2(!removeError, removeError.message().c_str());
+
+  bte::app::MainWindow window;
+  auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
+  QVERIFY(tabs != nullptr);
+  auto *strategies =
+      qobject_cast<bte::frontend::StrategyTab *>(tabs->widget(0));
+  QVERIFY(strategies != nullptr);
+  auto *editor =
+      strategies->findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(editor != nullptr);
+  QVERIFY(strategies->saveDraft());
+  editor->setPlainText("# unsaved shutdown draft\n");
+
+  const auto currentPath = draftDirectory / "python-draft.json";
+  QFile current{QString::fromStdString(currentPath.string())};
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  const auto originalBytes = current.readAll();
+  current.close();
+
+  {
+    QLockFile otherWindowLock{QString::fromStdString(
+        (draftDirectory / "python-draft.lock").string())};
+    QVERIFY(otherWindowLock.tryLock(0));
+    bool closeChoicesWereShown = false;
+    QTimer::singleShot(0, &window, [&closeChoicesWereShown] {
+      auto *const dialog =
+          qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (dialog == nullptr) {
+        return;
+      }
+      auto *const keepEditing = dialog->button(QMessageBox::Cancel);
+      auto *const closeWithoutSaving = dialog->button(QMessageBox::Discard);
+      closeChoicesWereShown = keepEditing != nullptr &&
+                              closeWithoutSaving != nullptr &&
+                              dialog->text().contains("unsaved edits");
+      if (keepEditing != nullptr) {
+        keepEditing->click();
+      } else {
+        dialog->accept();
+      }
+    });
+
+    window.show();
+    QVERIFY(!window.close());
+    QVERIFY(closeChoicesWereShown);
+    QVERIFY(window.isVisible());
+    QVERIFY(current.open(QIODevice::ReadOnly));
+    QCOMPARE(current.readAll(), originalBytes);
+    current.close();
+  }
+  QVERIFY(window.close());
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  QVERIFY(current.readAll().contains("unsaved shutdown draft"));
+}
+
+void MainWindowTest::staleStrategyDraftOffersExplicitDiscardOnClose() {
+  const auto draftDirectory =
+      std::filesystem::path{
+          QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+              .toStdString()} /
+      "Strategies" / "PythonDraft";
+  std::error_code removeError;
+  std::filesystem::remove_all(draftDirectory, removeError);
+  QVERIFY2(!removeError, removeError.message().c_str());
+
+  auto window = std::make_unique<bte::app::MainWindow>();
+  auto *tabs = window->findChild<QTabWidget *>("mainTabWidget");
+  QVERIFY(tabs != nullptr);
+  auto *strategies =
+      qobject_cast<bte::frontend::StrategyTab *>(tabs->widget(0));
+  QVERIFY(strategies != nullptr);
+  auto *editor =
+      strategies->findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(editor != nullptr);
+  QVERIFY(strategies->saveDraft());
+  editor->setPlainText("# local unsaved draft\n");
+
+  bte::frontend::StrategyTab otherWindow{draftDirectory, {}};
+  auto *otherEditor =
+      otherWindow.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(otherEditor != nullptr);
+  otherEditor->setPlainText("# newer disk draft\n");
+  QVERIFY(otherWindow.saveDraft());
+
+  const auto currentPath = draftDirectory / "python-draft.json";
+  QFile current{QString::fromStdString(currentPath.string())};
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  const auto newerBytes = current.readAll();
+  current.close();
+
+  bool closeWithoutSavingWasChosen = false;
+  QTimer::singleShot(0, window.get(), [&closeWithoutSavingWasChosen] {
+    auto *const dialog =
+        qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    if (dialog == nullptr) {
+      return;
+    }
+    auto *const keepEditing = dialog->button(QMessageBox::Cancel);
+    auto *const closeWithoutSaving = dialog->button(QMessageBox::Discard);
+    closeWithoutSavingWasChosen = keepEditing != nullptr &&
+                                  closeWithoutSaving != nullptr &&
+                                  dialog->text().contains("unsaved edits");
+    if (closeWithoutSaving != nullptr) {
+      closeWithoutSaving->click();
+    } else {
+      dialog->accept();
+    }
+  });
+
+  window->show();
+  QVERIFY(window->close());
+  QVERIFY(closeWithoutSavingWasChosen);
+  window.reset();
+  QFile currentAfterDestruction{QString::fromStdString(currentPath.string())};
+  QVERIFY(currentAfterDestruction.open(QIODevice::ReadOnly));
+  QCOMPARE(currentAfterDestruction.readAll(), newerBytes);
+}
+
+void MainWindowTest::unrecoverableDraftDoesNotSilentlyCloseWithNewEdits() {
+  const auto draftDirectory =
+      std::filesystem::path{
+          QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+              .toStdString()} /
+      "Strategies" / "PythonDraft";
+  std::error_code removeError;
+  std::filesystem::remove_all(draftDirectory, removeError);
+  QVERIFY2(!removeError, removeError.message().c_str());
+  std::filesystem::create_directories(draftDirectory, removeError);
+  QVERIFY2(!removeError, removeError.message().c_str());
+
+  const auto currentPath = draftDirectory / "python-draft.json";
+  const auto previousPath = draftDirectory / "python-draft.previous.json";
+  QFile current{QString::fromStdString(currentPath.string())};
+  QVERIFY(current.open(QIODevice::WriteOnly));
+  QCOMPARE(current.write("{broken-current"), qint64{15});
+  current.close();
+  QFile previous{QString::fromStdString(previousPath.string())};
+  QVERIFY(previous.open(QIODevice::WriteOnly));
+  QCOMPARE(previous.write("{broken-previous"), qint64{16});
+  previous.close();
+
+  auto window = std::make_unique<bte::app::MainWindow>();
+  auto *tabs = window->findChild<QTabWidget *>("mainTabWidget");
+  QVERIFY(tabs != nullptr);
+  auto *strategies =
+      qobject_cast<bte::frontend::StrategyTab *>(tabs->widget(0));
+  QVERIFY(strategies != nullptr);
+  auto *editor =
+      strategies->findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(editor != nullptr);
+  editor->setPlainText("# new work after failed recovery\n");
+
+  bool closeChoicesWereShown = false;
+  QTimer::singleShot(0, window.get(), [&closeChoicesWereShown] {
+    auto *const dialog =
+        qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    if (dialog == nullptr) {
+      return;
+    }
+    auto *const keepEditing = dialog->button(QMessageBox::Cancel);
+    closeChoicesWereShown = keepEditing != nullptr &&
+                            dialog->button(QMessageBox::Discard) != nullptr &&
+                            dialog->text().contains("unsaved edits");
+    if (keepEditing != nullptr) {
+      keepEditing->click();
+    } else {
+      dialog->accept();
+    }
+  });
+
+  window->show();
+  QVERIFY(!window->close());
+  QVERIFY(closeChoicesWereShown);
+  QVERIFY(window->isVisible());
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  QCOMPARE(current.readAll(), QByteArray{"{broken-current"});
+  current.close();
+  QVERIFY(previous.open(QIODevice::ReadOnly));
+  QCOMPARE(previous.readAll(), QByteArray{"{broken-previous"});
+  previous.close();
+
+  bool discardWasChosen = false;
+  QTimer::singleShot(0, window.get(), [&discardWasChosen] {
+    auto *const dialog =
+        qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    if (dialog == nullptr) {
+      return;
+    }
+    auto *const discard = dialog->button(QMessageBox::Discard);
+    discardWasChosen = discard != nullptr;
+    if (discard != nullptr) {
+      discard->click();
+    } else {
+      dialog->accept();
+    }
+  });
+  QVERIFY(window->close());
+  QVERIFY(discardWasChosen);
+  window.reset();
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  QCOMPARE(current.readAll(), QByteArray{"{broken-current"});
+  current.close();
+  QVERIFY(previous.open(QIODevice::ReadOnly));
+  QCOMPARE(previous.readAll(), QByteArray{"{broken-previous"});
 }
 
 void MainWindowTest::resultNavigationSelectsReplayAndPassesExactId() {

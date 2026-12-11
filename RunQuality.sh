@@ -73,6 +73,15 @@ if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
 fi
 base="$base_commit"
 head="$head_commit"
+coverage_base="$(git merge-base "$base" "$head")" || {
+  echo "Unable to resolve the changed-code merge base." >&2
+  exit 2
+}
+if [[ -z "$coverage_base" ]]; then
+  echo "Unable to resolve the changed-code merge base." >&2
+  exit 2
+fi
+echo "Changed-code coverage range: ${coverage_base}...${head}"
 
 find_command() {
   local candidate
@@ -475,10 +484,10 @@ if [[ "$coverage_format" == "llvm-source-based" ]]; then
     --html-details "$report_directory/index.html"
 fi
 
-"$diff_cover" "$report_directory/coverage.xml" --compare-branch="$base" --fail-under=98
+"$diff_cover" "$report_directory/coverage.xml" --compare-branch="$coverage_base" --fail-under=98
 "$quality_python" Tools/CheckDiffBranchCoverage.py \
   "$report_directory/coverage.json" \
-  --base "$base" \
+  --base "$coverage_base" \
   --head "$head" \
   --fail-under 90
 

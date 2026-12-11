@@ -63,6 +63,8 @@ There is no emergency bypass. A bad release is withdrawn or followed by a tested
 - Windows CI and complete supported-platform release matrix.
 - Installer generation and clean-machine smoke automation.
 - Code signing, notarization, and signed manifest flow.
+- Release acceptance of the managed runtime on clean supported machines and
+  runtime profiles for other supported platforms.
 - Managed-data licensing and release validation gates.
 - Manual artifact publication and withdrawal procedure.
 

@@ -38,6 +38,8 @@ public:
 
   [[nodiscard]] bool saveDraft();
   [[nodiscard]] bool autosaveDraft();
+  [[nodiscard]] bool prepareForShutdown();
+  void discardDraftForShutdown();
   [[nodiscard]] bool loadSourceFile(const std::filesystem::path &path);
   [[nodiscard]] bool exportSourceFile(const std::filesystem::path &path);
   [[nodiscard]] std::string sourceUtf8() const;

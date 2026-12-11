@@ -246,6 +246,9 @@ if(BTE_BUILD_QT_APP)
       Qt6::Test
       Qt6::Widgets)
 
+  target_include_directories(
+    bte_frontend_tests PRIVATE "${PROJECT_SOURCE_DIR}/Src/Bindings/Replay")
+
   add_test(
     NAME bte_frontend_tests
     COMMAND bte_frontend_tests -platform offscreen)
@@ -295,6 +298,11 @@ if(BTE_BUILD_QT_APP)
       bte::frontend
       Qt6::Test
       Qt6::Widgets)
+
+  target_include_directories(
+    bte_backtest_frontend_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/Src/Frontend/Backtest")
 
   if(BTE_BUNDLE_MANAGED_PYTHON_RUNTIME)
     target_compile_definitions(
@@ -429,6 +437,11 @@ if(BTE_BUILD_QT_APP)
       bte::frontend
       Qt6::Test
       Qt6::Widgets)
+  target_include_directories(
+    bte_results_frontend_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/Src/Bindings/Replay"
+      "${PROJECT_SOURCE_DIR}/Src/Frontend/Results")
   add_test(
     NAME bte_results_frontend_tests
     COMMAND bte_results_frontend_tests -platform offscreen)
@@ -635,6 +648,9 @@ if(BTE_BUILD_QT_APP)
     PRIVATE
       bte::bindings
       Qt6::Test)
+  target_include_directories(
+    bte_frontend_data_loader_tests
+    PRIVATE "${PROJECT_SOURCE_DIR}/Src/Bindings/Replay")
 
   add_test(
     NAME bte_frontend_data_loader_tests
@@ -643,6 +659,11 @@ endif()
 
 add_executable(bte_result_process_helper Unit/Results/ResultProcessHelper.cpp)
 target_link_libraries(bte_result_process_helper PRIVATE bte::results)
+target_include_directories(
+  bte_result_process_helper
+  PRIVATE "${PROJECT_SOURCE_DIR}/Src/Backend/Results/Private")
+target_compile_definitions(
+  bte_result_process_helper PRIVATE BTE_ENABLE_TEST_HOOKS)
 add_test(
   NAME bte_result_process_tests
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/Tools/TestResultProcesses.py"

@@ -25,6 +25,7 @@
 #include <cmath>
 #include <compare> // IWYU pragma: keep
 #include <cstdint>
+#include <exception>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -217,6 +218,7 @@ BacktestSnapshot toSnapshot(const engine::BacktestResult &result) {
 
 struct PreparedPythonBacktest final {
   std::vector<core::Bar> bars;
+  std::vector<data::SnapshotBar> authoritativeBars;
   results::RunDescriptor descriptor;
   bindings::PythonStrategyConfiguration strategy;
   nlohmann::json parameters;
@@ -466,6 +468,7 @@ preparePythonBacktest(const BacktestConfiguration &configuration,
       parameters.value().at("quantity").get<std::int64_t>();
   return PreparedPythonBacktest{
       .bars = std::move(bars),
+      .authoritativeBars = std::move(selection.bars),
       .descriptor = std::move(descriptor),
       .strategy = *configuration.pythonStrategy,
       .parameters = std::move(parameters).value(),
@@ -600,7 +603,8 @@ core::Result<engine::RecordedBacktestOutcome> executePythonAttempt(
        .selectableStrategy = std::nullopt,
        .previousDataDayClose = std::nullopt,
        .previousDataDays = {},
-       .requiredFinalMarkTimestamp = std::nullopt},
+       .requiredFinalMarkTimestamp = std::nullopt,
+       .authoritativeBars = prepared.authoritativeBars},
       std::move(strategy).value(), *store.value(), prepared.descriptor,
       cancellation, onResultCreated);
 }
@@ -764,7 +768,8 @@ recordPersistedBacktest(const BacktestConfiguration &configuration,
        .quantityShares = configuration.quantityShares,
        .selectableStrategy = configuration.selectableStrategy,
        .previousDataDayClose = data.previousDataDayClose,
-       .previousDataDays = std::move(data.previousDataDays)},
+       .previousDataDays = std::move(data.previousDataDays),
+       .authoritativeBars = std::move(data.selection.bars)},
       *store.value(), descriptor, cancellation);
   if (!recorded.ok()) {
     return recorded.error();
@@ -846,6 +851,32 @@ runPersistedSelectableConfiguration(
 
 } // namespace
 
+core::Result<BacktestDataSnapshotSummary>
+loadBacktestDataSnapshotSummary(const std::filesystem::path &dataStore,
+                                const std::string &snapshotId,
+                                const core::CancellationToken &cancellation) {
+  try {
+    auto reader =
+        data::ReleaseSnapshotReader::open(dataStore, snapshotId, cancellation);
+    if (!reader.ok()) {
+      return reader.error();
+    }
+    const auto summary = reader.value()->summary();
+    return BacktestDataSnapshotSummary{
+        .snapshotId = summary.snapshotId,
+        .symbols = summary.symbols,
+        .barCount = summary.barCount,
+    };
+  } catch (const std::exception &error) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           std::string{"Unable to verify data snapshot: "} +
+                               error.what());
+  } catch (...) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Unable to verify data snapshot");
+  }
+}
+
 #if defined(BTE_ENABLE_TEST_HOOKS)
 namespace testing {
 
@@ -912,6 +943,7 @@ runBacktestSession(
       .selectableStrategy = std::move(selectableStrategy),
       .previousDataDayClose = std::nullopt,
       .previousDataDays = {},
+      .authoritativeBars = {},
   };
   auto engineResult = engine::runBacktest(request, cancellation);
   if (!engineResult.ok()) {

@@ -25,12 +25,17 @@ pull requests, pushes to `main`, a weekly schedule, and manual dispatch.
 
 | Workflow job | Verified behavior | Status |
 | --- | --- | --- |
-| `all-tests` | Installs Qt 6.9 with Qt Charts; configures and builds the `qt-dev` preset with tests and compiler warnings as errors; runs every registered CTest test on Ubuntu and macOS. | Implemented / merge-blocking |
+| `all-tests` | Sets up Python 3.12, installs the pinned `DataFetcher/requirements.txt` packages in a venv, then installs Qt 6.9 with Qt Charts; configures and builds the `qt-dev` preset with that venv interpreter, tests, and compiler warnings as errors; runs every registered CTest test on Ubuntu and macOS, then repeats `ManagedWorkerProcessTest.reportsSpawnSetupFailuresAndReleasesEveryDescriptor` three times on macOS. CTest requires the DataFetcher dependencies so its discovered unit tests cannot silently skip. | Implemented / merge-blocking |
 | `project-standards` | Runs `Tools/CheckProjectStandards.py --full-tree --clang-format` against the submitted Git revision on Ubuntu, including repository policy, module-direction, suppression, and formatting checks. | Implemented / merge-blocking |
 | `static-analysis` | Configures the complete Qt source tree with Clang 18 and stronger warnings, then runs clang-tidy (including selected `misc-*` checks), cppcheck, IWYU, and scan-build across every project translation unit on every event. Analyzer findings fail the job; scan-build reports are uploaded. | Implemented / merge-blocking |
 | `sanitizers` | Builds and runs every registered non-Qt CTest test with Clang 18 in separate ASan/UBSan/LSan and TSan matrix entries. Any sanitizer report fails the job. | Implemented / merge-blocking |
 | `coverage` | Builds and runs all registered tests with Clang coverage on macOS arm64, including verified locked managed Python runtime artifacts; requires 98% changed-line coverage and 90% changed-branch coverage; uploads gcovr reports. | Implemented / merge-blocking |
-| `merge-gate` | Fails unless both matrix test runs, project standards, static analysis, both sanitizer entries, and changed-code coverage succeed. Its display name is `Merge gate (all required checks)`. | Implemented / merge-blocking |
+| `merge-gate` | Fails unless both matrix test runs, project standards, static analysis, both sanitizer entries, and changed-code coverage succeed. Its pull-request display name remains `Merge gate (all required checks)`; pushes use `Post-merge verification`. | Implemented / merge-blocking |
+
+The required pull-request check remains the merge blocker. The main-branch push
+run reports the same aggregate checks as `Post-merge verification`, making
+post-merge failures visible as follow-up evidence without changing the already
+completed merge decision.
 
 The workflow does **not** currently run Windows, DataFetcher pytest, mutation
 testing, ruff, Clazy, CodeQL, a custom Clang AST policy plugin, or a determinism
@@ -53,6 +58,17 @@ vcpkg manifest provenance. The same setup is documented in
 Whether GitHub branch protection requires the aggregate status, signed commits,
 reviews, or linear history is **External / unverified**. Those settings must be
 checked in GitHub; repository files alone cannot prove them.
+
+### 2.1 Changed-code coverage range
+
+The local changed-line and changed-branch gates use the same explicit Git
+range: resolve `git merge-base <base> <head>`, then compare that commit with
+`<head>` (the `base...head` review range). `RunQuality.sh` passes the resolved
+merge-base commit to both diff-cover and `CheckDiffBranchCoverage.py`; the
+branch checker also resolves the merge base when invoked directly. This keeps
+the changed-line set and changed-decision denominator aligned for ancestor,
+diverged, and same-tree histories. The submitted head must remain the checked
+out `HEAD`, and the quality workflow requires a clean tree.
 
 ## 3. Implemented project-standards check
 
@@ -354,11 +370,15 @@ instrumented test binaries for gcovr, and applies the same changed-line and
 changed-decision thresholds. It merges the process profiles into one indexed
 aggregate and gives gcovr a single `.profraw` alias for branch and decision
 export, avoiding a repeated export for every test process. For line coverage,
-it also exports LLVM LCOV counts and overlays hits only onto existing,
-non-excluded gcovr source-line records, then regenerates every report from those
-line counts and gcovr's original branch and decision data. This avoids
-interpreting Apple Clang's gcov compatibility output with the GCC-oriented
-decision heuristic while retaining the same coverage thresholds.
+it also exports LLVM LCOV counts and merges compiler-mapped lines into gcovr's
+source-line data. Existing non-excluded rows receive the greater compiler or
+gcovr hit count; LLVM-mapped source lines missing from gcovr are added with
+compiler-reported counts, including zero-hit lines and gcovr line-digest
+metadata. Existing excluded rows are preserved, and branch and decision records
+remain gcovr-authored. Every report is regenerated from the merged line data
+and gcovr's original branch and decision data. This avoids interpreting Apple
+Clang's gcov compatibility output with the GCC-oriented decision heuristic
+while retaining the same coverage thresholds.
 
 The merge removes a non-excluded gcovr line record only when LLVM supplies DA
 records for its readable source file but none for that line, the source line

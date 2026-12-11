@@ -7,6 +7,8 @@ add_library(
     Private/ResultStore.cpp
     Private/ResultProvenanceCodec.cpp
     Private/ResultProvenanceCodec.h
+    Private/ResultCatalogSummaryIndex.cpp
+    Private/ResultCatalogSummaryIndex.h
     Private/ReproducibilityCoordinator.cpp
     Private/ReproducibilityStore.cpp
     Private/ResultStoreTestHooks.h

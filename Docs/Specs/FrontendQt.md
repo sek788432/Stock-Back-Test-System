@@ -59,11 +59,13 @@ checkout path, branch, commit, dirty state, built executable SHA-256 and
 selected immutable snapshot ID. Direct execution without launcher provenance
 shows `unavailable` for missing fields. This is a diagnostic identity display,
 not a verification of market-data quality or a substitute for testing the
-actual launched workflow.
+actual launched workflow. The **Quit** action uses `QAction::QuitRole` and
+routes to `QApplication::closeAllWindows()`, so macOS Quit and the menu action
+run the same Strategy draft save guard as closing the window.
 
 ```
 ┌───────────────────────────────── stockBacktester ─────────────────────┐
-│ File   Strategy   Data   View   Help                                  │
+│ Help                                                                  │
 ├───────────────────────────────────────────────────────────────────────┤
 │ ┌─ Tabs ──────────────────────────────────────────────────────────┐   │
 │ │ [Strategies] [Backtest] [Results] [Replay]                   │   │
@@ -72,7 +74,6 @@ actual launched workflow.
 │ │                  (active tab content)                           │   │
 │ │                                                                 │   │
 │ └─────────────────────────────────────────────────────────────────┘   │
-│ status bar  │  symbol: AAPL  │  schema: ohlcv-1h  │  rows: 25,431     │
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -200,9 +201,18 @@ that run.
 
 The current tab keeps an explicitly labelled **Bar-only preview** keyed by
 symbol, timeframe/range, and placeholder initial capital. It has no Strategy,
-fills, or authoritative accounting. Hourly CSV and UTC-daily aggregation are
-its only supported paths; unsupported timeframe choices are not presented, and
-a preview load failure still becomes an empty collection.
+fills, or authoritative accounting. Declared hourly and daily CSV sources are
+supported. Hourly sources may also be aggregated into UTC-daily output; daily
+sources remain daily and cannot be read as hourly. Other source timeframes are
+not offered.
+CSV preview reads run on an independently cancellable worker and start only
+after the user selects **Load**. Editing preview inputs clears the old bars and
+marks the preview as unloaded without scanning CSVs. Typed failures and valid
+empty ranges have separate messages. Rewind reuses the loaded bars in memory.
+The Preview symbol picker is populated from `Symbols.txt` intersected with the
+source manifest; symbols with unsupported declared timeframes are omitted.
+Loading verifies the selected CSV's exact-byte digest and canonical row symbol
+before presenting bars.
 
 The implemented limited **Result Replay** mode asynchronously lists and opens
 validated `.bteresult` artifacts and retained Data Segments. It supports Hourly
@@ -233,6 +243,12 @@ active. It does not invoke Strategy,
 Python, indicator scheduling, order evaluation, or Engine execution. Complete
 warning/log/metric presentation and marker detail interaction remain planned. A
 limited Results-management page is implemented.
+
+When no candles have been reached, the chart replaces empty axes with an
+actionable message and hides the unused volume pane. Playback, seek, and zoom
+actions that cannot operate stay disabled. A loaded preview explains how to
+reveal its first candle; backward stepping and zoom enable only when reached
+bars support them. Result seeking is enabled only for an opened Result timeline.
 
 Opening, failing to open, or clearing a Result keeps playback isolated from the
 bar-only preview: step, back, play, and preview-capital changes cannot display
@@ -317,8 +333,9 @@ The current Results tab has a limited asynchronous saved/Trash catalog,
 read-only details, same-ID Open Replay, Rename, confirmed Move to Trash and
 Restore. The catalog and detail content stay side by side: the compact catalog
 is on the left, and the detail pane scrolls vertically independently of the
-catalog's row scrolling. A new selection loads its details and starts at the
-top. Refreshing the same location keeps the selected immutable Result ID and
+catalog's row scrolling. A new selection clears the previous detail context;
+**View Details** loads the selected Result and starts its details at the top.
+Refreshing the same location keeps the selected immutable Result ID and
 detail scroll position if that Result remains available; a missing Result or a
 Saved Results/Trash switch clears the old selection and detail context. The
 detail pane is keyboard focusable and supports Page Up/Page Down, and the
@@ -330,9 +347,16 @@ selector; the immutable ID remains visible in the read-only detail content and
 is still used for all navigation and storage operations. The Backtest save
 actions offer an optional name field, and legacy unnamed artifacts display
 their ID.
-It does not yet implement the accepted complete page. That page is separate
-from Strategies. Its proxy-model table shows the
-stored result's Strategy, universe, timeframe, range, status, completion time,
+The current proxy-model catalog filters by case-insensitive name or Result ID,
+status, saved UTC date, verified Strategy ID, universe/symbol, timeframe, and
+overlapping UTC run date. A filter or refresh keeps the exact selected Result
+ID only while it remains visible; hidden or unavailable selections clear their
+details and gated actions. Metadata filters consume fields copied from a fully
+validated Result and its integrity-checked summary index.
+
+The accepted complete page is separate from Strategies. Its proxy-model table
+shows the stored result's Strategy, universe, timeframe, range, status,
+completion time,
 valid total return, result-schema version, canonical-hash state, and data
 availability. Actions are Show Details, Open Replay, Compare, Export, Import,
 Move to Trash, and Restore. Filters cover Strategy, universe/symbol, timeframe,
@@ -346,7 +370,14 @@ The current **View Details** pane lists the persisted capabilities for schema-2
 and schema-3 Results as Supported or Unavailable. It also shows persisted
 warning records as selectable plain text; when no warning was recorded it says
 so explicitly. Unavailable families remain unavailable and are not represented
-by synthesized values.
+by synthesized values. The details heading stays visible above a word-wrapped,
+selectable plain-text viewport. Long unbroken tokens wrap within the viewport
+instead of widening the details pane. The viewport scrolls vertically only when
+its content exceeds the pane, remains keyboard-focusable, and keeps the list
+beside the details. Selecting another Result starts the viewport at the top;
+refreshing the same selected Result preserves its scroll position. Tab from the
+result list reaches the details viewport before the focus sequence returns to
+the toolbar.
 
 ---
 
@@ -484,8 +515,24 @@ their exact paths are not a current contract.
 ## 8. Accessibility
 
 - Every widget has `accessibleName`.
-- Every action is keyboard-accessible. Replay shortcuts include `Space`
-  play/pause and arrow-key stepping.
+- Every action is keyboard-accessible. Tab can focus the Replay page itself
+  and shows a visible focus indicator; while it has focus, Replay shortcuts
+  include `Space` play/pause and arrow-key stepping. Focused controls retain
+  their native keyboard behavior.
+- The Replay chart shows a compact accessible summary that updates
+  with the latest reached bar's UTC time, OHLCV, reached-bar count, and buy/sell
+  fill counts accumulated among reached bars. The summary is hidden while no
+  candles are loaded. Before playback starts, the chart explains how to reach
+  the first bar. The description is available from both the chart adapter and
+  its Qt Charts viewport.
+- The empty chart state gives the next action in visible text and the same
+  accessible description. Playback actions are disabled when no timeline is
+  loaded, and backward stepping or zoom stays disabled until reached bars
+  support those actions.
+- The Replay trade log has the accessible name `Trade log`, is reachable by
+  Tab from the seek control, and supports single-row keyboard navigation.
+  Persisted fill rows expose their buy/sell details through accessible
+  descriptions.
 - Color choices for buy/sell markers also use shape (▲/▼) so colorblind users still distinguish.
 
 ---

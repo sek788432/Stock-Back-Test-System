@@ -118,8 +118,11 @@ fetches or switches branches: invoke it from the checkout you intend to run.
 The printed digest identifies the executable bytes; it does not certify the
 market-data snapshot or convert the developer snapshot into release data.
 
-Both scripts use `qt-dev`, so Qt 6.8+ is required. `RunTest.sh` matches the
-implemented all-tests workflow and fails if no tests are registered. Other
+Both scripts use `qt-dev`, so Qt 6.8+ is required. `RunTest.sh` explicitly
+disables the managed runtime by default, matching the implemented all-tests
+workflow even after `Launch.sh` changed the CMake cache. On macOS Apple Silicon,
+`./RunTest.sh --managed-runtime` explicitly enables the bundled profile and its
+tests. The script reports the selected profile and fails if no tests are registered. Other
 `*.sh` files remain ignored unless explicitly added to `.gitignore`.
 
 ### Bundled Python Strategy runtime (macOS Apple Silicon)

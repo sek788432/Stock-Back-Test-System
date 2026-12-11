@@ -5,15 +5,17 @@
 #include "Bte/Frontend/ResultsTab.h"
 #include "Bte/Frontend/StrategyTab.h"
 
-#include <QMenu>
+#include <QApplication>
+#include <QCloseEvent>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QObject>
-#include <QStatusBar>
+#include <QPushButton>
 #include <QString>
 #include <QtCore/Qt>
 #include <QtCore/qtenvironmentvariables.h>
 #include <QtGui/qaction.h>
+#include <QtWidgets/qmenu.h>
 
 #include <memory>
 
@@ -46,6 +48,36 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   setStyleSheet(R"(
         QMainWindow {
             background: #07111b;
+        }
+        QPushButton, QToolButton {
+            background: #0d1d2c;
+            border: 1px solid #34536e;
+            border-radius: 6px;
+            color: #dce9f5;
+            min-height: 30px;
+            padding: 5px 12px;
+        }
+        QPushButton:hover:enabled, QToolButton:hover:enabled {
+            background: #1a3145;
+            border-color: #52728e;
+        }
+        QPushButton:disabled, QToolButton:disabled {
+            background: #263747;
+            border-color: #3b5062;
+            color: #8394a4;
+        }
+        QPushButton:focus, QToolButton:focus, QComboBox:focus,
+        QDateEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus,
+        QLineEdit:focus, QPlainTextEdit:focus, QTableWidget:focus {
+            border: 2px solid #7ed6c3;
+        }
+        #pythonStrategyUseInBacktestButton:enabled {
+            background: #1e91a0;
+            border-color: #41b5bd;
+            color: #ffffff;
+        }
+        #pythonStrategyUseInBacktestButton:hover:enabled {
+            background: #27aaba;
         }
         QMenuBar {
             background: #07111b;
@@ -87,18 +119,15 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
             background: #0f2030;
             color: #dce9f5;
         }
-        QStatusBar {
-            background: #07111b;
-            border-top: 1px solid #22384f;
-            color: #89a6bd;
-        }
     )");
 
-  menuBar()->addMenu(tr("&File"));
-  menuBar()->addMenu(tr("&Strategy"));
-  menuBar()->addMenu(tr("&Data"));
-  menuBar()->addMenu(tr("&View"));
   auto *helpMenu = menuBar()->addMenu(tr("&Help"));
+  auto *quitAction = helpMenu->addAction(tr("Quit"));
+  quitAction->setObjectName("applicationQuitAction");
+  quitAction->setMenuRole(QAction::QuitRole);
+  QObject::connect(quitAction, &QAction::triggered, this,
+                   [] { QApplication::closeAllWindows(); });
+
   auto *buildInformationAction = helpMenu->addAction(tr("Build Information"));
   buildInformationAction->setObjectName("buildInformationAction");
   QObject::connect(buildInformationAction, &QAction::triggered, this, [this] {
@@ -153,8 +182,37 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
       [strategies](int) { static_cast<void>(strategies->autosaveDraft()); });
   tabs_->setCurrentIndex(1);
   setCentralWidget(tabs_);
+}
 
-  statusBar()->showMessage(tr("Ready"));
+void MainWindow::closeEvent(QCloseEvent *event) {
+  for (auto index = 0; index < tabs_->count(); ++index) {
+    auto *const strategyTab =
+        qobject_cast<frontend::StrategyTab *>(tabs_->widget(index));
+    if (strategyTab == nullptr || strategyTab->prepareForShutdown()) {
+      continue;
+    }
+    QMessageBox dialog{
+        QMessageBox::Warning, tr("Strategy draft not saved"),
+        tr("Your Strategy draft could not be saved. Your unsaved edits remain "
+           "in this window. Keep Editing to export the source or address the "
+           "save issue, or choose Discard to close without saving."),
+        QMessageBox::NoButton, this};
+    auto *const keepEditing = dialog.addButton(QMessageBox::Cancel);
+    keepEditing->setText(tr("Keep Editing"));
+    auto *const discard = dialog.addButton(QMessageBox::Discard);
+    discard->setText(tr("Discard"));
+    dialog.setDefaultButton(keepEditing);
+    dialog.setEscapeButton(keepEditing);
+    dialog.exec();
+    if (dialog.clickedButton() == discard) {
+      strategyTab->discardDraftForShutdown();
+      event->accept();
+      return;
+    }
+    event->ignore();
+    return;
+  }
+  QMainWindow::closeEvent(event);
 }
 
 } // namespace bte::app

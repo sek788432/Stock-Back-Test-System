@@ -77,6 +77,15 @@ jobs:
           BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
         run: ctest --preset qt-dev --no-tests=error --output-on-failure
 
+      - name: Repeat macOS spawn setup failure test
+        if: matrix.os == 'macos-latest'
+        run: >-
+          ctest --preset qt-dev
+          --tests-regex '^ManagedWorkerProcessTest\.reportsSpawnSetupFailuresAndReleasesEveryDescriptor$'
+          --no-tests=error
+          --repeat until-fail:3
+          --output-on-failure
+
   project-standards:
     name: Project standards review
     runs-on: ubuntu-24.04
@@ -313,7 +322,7 @@ jobs:
         run: ctest --preset "${{ matrix.preset }}" --no-tests=error --output-on-failure
 
   merge-gate:
-    name: Merge gate (all required checks)
+    name: ${{ github.event_name == 'push' && 'Post-merge verification' || 'Merge gate (all required checks)' }}
     if: always()
     needs:
       - project-standards

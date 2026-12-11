@@ -3,6 +3,7 @@
 import pathlib
 import os
 import selectors
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,128 @@ HELPER = pathlib.Path(sys.argv.pop(1)).resolve()
 
 
 class ResultProcessTests(unittest.TestCase):
+    def test_concurrent_legacy_catalog_migrations_are_serialized_across_processes(
+        self,
+    ):
+        with tempfile.TemporaryDirectory(prefix="bte-result-migration-") as temporary:
+            root = pathlib.Path(temporary)
+            store = root / "Store"
+            store.mkdir()
+            connection = sqlite3.connect(store / "Catalog.sqlite3")
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute(
+                "CREATE TABLE results("
+                "result_id TEXT PRIMARY KEY,"
+                "canonical_hash TEXT NOT NULL,"
+                "status INTEGER NOT NULL,"
+                "saved_utc_ms INTEGER NOT NULL)"
+            )
+            connection.execute(
+                "CREATE TABLE validated_artifacts("
+                "result_id TEXT PRIMARY KEY,"
+                "artifact_sha256 TEXT NOT NULL,"
+                "display_name TEXT NOT NULL,"
+                "canonical_hash TEXT NOT NULL,"
+                "status INTEGER NOT NULL,"
+                "saved_utc_ms INTEGER NOT NULL,"
+                "selection_json TEXT NOT NULL,"
+                "selection_sha256 TEXT NOT NULL,"
+                "entry_sha256 TEXT NOT NULL)"
+            )
+            connection.commit()
+            connection.close()
+
+            barrier = root / "barrier"
+            barrier.mkdir()
+            children = [
+                subprocess.Popen(
+                    [
+                        str(HELPER),
+                        "migrate",
+                        str(root),
+                        str(barrier / f"{name}.ready"),
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                for name in ("first", "second")
+            ]
+            try:
+                ready_files = [barrier / "first.ready", barrier / "second.ready"]
+                deadline = time.monotonic() + 10
+                while not all(path.exists() for path in ready_files):
+                    failed = [child for child in children if child.poll() is not None]
+                    if failed:
+                        details = "\n".join(
+                            f"exit={child.returncode}, stdout={child.stdout.read()}, "
+                            f"stderr={child.stderr.read()}"
+                            for child in failed
+                        )
+                        self.fail("migration worker exited before barrier: " + details)
+                    if time.monotonic() >= deadline:
+                        self.fail("migration workers did not reach the start barrier")
+                    time.sleep(0.01)
+
+                (barrier / "start").touch()
+                migration_ready_files = [
+                    barrier / "first.migration-ready",
+                    barrier / "second.migration-ready",
+                ]
+                deadline = time.monotonic() + 10
+                while not all(path.exists() for path in migration_ready_files):
+                    failed = [child for child in children if child.poll() is not None]
+                    if failed:
+                        details = "\n".join(
+                            f"exit={child.returncode}, stdout={child.stdout.read()}, "
+                            f"stderr={child.stderr.read()}"
+                            for child in failed
+                        )
+                        self.fail(
+                            "migration workers did not reach the transaction "
+                            "boundary: "
+                            + details
+                        )
+                    if time.monotonic() >= deadline:
+                        self.fail(
+                            "migration workers did not reach the transaction "
+                            "boundary"
+                        )
+                    time.sleep(0.01)
+
+                (barrier / "begin-migration").touch()
+                migration_check_counts = []
+                for child in children:
+                    stdout, stderr = child.communicate(timeout=10)
+                    self.assertEqual(
+                        child.returncode,
+                        0,
+                        f"stdout={stdout!r}, stderr={stderr!r}",
+                    )
+                    output = stdout.strip().split(":")
+                    self.assertEqual(output[0], "migrated")
+                    migration_check_counts.append(int(output[1]))
+                self.assertEqual(sorted(migration_check_counts), [0, 2])
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait(timeout=10)
+                    for stream in (child.stdin, child.stdout, child.stderr):
+                        if stream is not None:
+                            stream.close()
+
+            connection = sqlite3.connect(store / "Catalog.sqlite3")
+            columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(validated_artifacts)"
+                )
+            }
+            connection.close()
+            self.assertIn("metadata_json", columns)
+            self.assertIn("metadata_sha256", columns)
+
     def test_live_empty_writer_survives_second_process_and_recovers_after_death(self):
         self.check_writer(0)
 

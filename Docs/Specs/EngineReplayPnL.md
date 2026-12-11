@@ -26,6 +26,12 @@ preservation of legacy artifacts.
 | **Planned** | Synchronized multi-symbol `MarketSlice`, the complete Strategy/`MarketSlice` interface and authoring beyond the first-milestone Python workflow, general order types, complete broker/portfolio/P&L behavior, short margin, corporate actions, metrics, the complete Results-management UI and migration workflow, and the remaining canonical record families. |
 | **Blocked** | Public product release of the planned engine is blocked until pricing-data redistribution rights, a verified redistribution-cleared split manifest, and exact snapshot hashes are documented. |
 
+Recorded snapshot-backed runs retain the exact fixed-point bars through Engine
+validation, open-price execution, and portfolio marking. Floating-point bar
+views remain available to Strategy and indicators, and must correspond to the
+same exact snapshot values. The developer CSV path continues to normalize its
+floating-point input at the Engine boundary.
+
 The current starter and selectable slices are intentionally single-symbol; the
 selectable path supports only a flat position and whole-quantity long entry or
 exit. They persist only the canonical families they can truthfully produce and

@@ -31,6 +31,7 @@ namespace {
 
 #if defined(BTE_ENABLE_TEST_HOOKS)
 std::atomic_bool blockNextOpen = false;
+std::atomic_bool throwNextCatalog = false;
 std::atomic_bool openWorkerStarted = false;
 std::atomic_uint64_t catalogRequestCount = 0;
 #endif
@@ -39,6 +40,8 @@ std::atomic_uint64_t catalogRequestCount = 0;
 
 #if defined(BTE_ENABLE_TEST_HOOKS)
 namespace testing {
+
+void throwNextReplayCatalogRequest() noexcept { throwNextCatalog.store(true); }
 
 void blockNextResultOpenUntilCancelled() noexcept {
   openWorkerStarted.store(false);
@@ -52,6 +55,7 @@ std::uint64_t resultCatalogRequestCount() noexcept {
 }
 
 void clearResultReplayRequestHooks() noexcept {
+  throwNextCatalog.store(false);
   blockNextOpen.store(false);
   openWorkerStarted.store(false);
 }
@@ -107,6 +111,11 @@ std::uint64_t ResultReplayRequests::requestCatalog(CatalogCallback callback) {
                                               dataStore =
                                                   impl_->dataStore]() mutable {
     const auto loadCatalog = [&]() -> CatalogResult {
+#if defined(BTE_ENABLE_TEST_HOOKS)
+      if (throwNextCatalog.exchange(false)) {
+        throw std::runtime_error{"Injected Replay catalog failure"};
+      }
+#endif
       auto store = results::ResultStore::open(resultStore, dataStore, token);
       if (!store.ok()) {
         return store.error();
@@ -118,7 +127,15 @@ std::uint64_t ResultReplayRequests::requestCatalog(CatalogCallback callback) {
       return makeResultCatalogSnapshot(std::move(entries).value(),
                                        store.value()->recoveryNotices());
     };
-    auto result = std::make_shared<CatalogResult>(loadCatalog());
+    const auto execute = [&]() -> CatalogResult {
+      try {
+        return loadCatalog();
+      } catch (...) {
+        return core::makeError(core::ErrorCode::internal,
+                               "Replay catalog request failed unexpectedly");
+      }
+    };
+    auto result = std::make_shared<CatalogResult>(execute());
     QTimer::singleShot(
         0, owner,
         [owner, generation, callback = std::move(callback), result]() mutable {
@@ -152,12 +169,19 @@ ResultReplayRequests::requestOpen(std::string resultId,
           }
         }
 #endif
-        auto opened = ResultReplay::open(resultStore, dataStore, resultId,
-                                         timeframe, token);
-        auto result = std::make_shared<OpenResult>(
-            opened.ok() ? OpenResult{std::shared_ptr<ResultReplay>{
-                              std::move(opened).value()}}
-                        : OpenResult{opened.error()});
+        const auto execute = [&]() -> OpenResult {
+          try {
+            auto opened = ResultReplay::open(resultStore, dataStore, resultId,
+                                             timeframe, token);
+            return opened.ok() ? OpenResult{std::shared_ptr<ResultReplay>{
+                                     std::move(opened).value()}}
+                               : OpenResult{opened.error()};
+          } catch (...) {
+            return core::makeError(core::ErrorCode::internal,
+                                   "Replay open request failed unexpectedly");
+          }
+        };
+        auto result = std::make_shared<OpenResult>(execute());
         QTimer::singleShot(0, owner,
                            [owner, generation, callback = std::move(callback),
                             result]() mutable {

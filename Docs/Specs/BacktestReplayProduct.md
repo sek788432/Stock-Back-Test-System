@@ -99,6 +99,11 @@ does not add Result or Replay bars. See the
 [`StrategyAuthoring.md`](StrategyAuthoring.md#csvutc-day-historical-conditions)
 contract.
 
+The Backtest page scrolls vertically when its configuration, conditions, and
+result sections exceed the available viewport. At 1024×768, the primary Run
+control remains visible and keyboard-reachable; at 1024×768 and 1440×900 the
+page does not require horizontal scrolling.
+
 For Python Script Strategy, the Backtest page displays the selected symbol,
 range, and capital; it captures the frozen source identity and parameters for
 the run and retains them in Result provenance. **Validate** checks syntax,
