@@ -5959,6 +5959,19 @@ TEST_F(ResultStoreFixture, concurrentCatalogInitializationsAreSerialized) {
             2);
 }
 
+TEST_F(ResultStoreFixture, catalogInitializationRejectsCatalogSymlinkLoop) {
+  const auto storeRoot = root_ / "CatalogSymlinkLoop";
+  std::filesystem::create_directories(storeRoot);
+  std::filesystem::create_symlink("Catalog.sqlite3",
+                                  storeRoot / "Catalog.sqlite3");
+
+  const auto store = bte::results::ResultStore::open(storeRoot, root_ / "Data");
+  ASSERT_FALSE(store.ok());
+  EXPECT_EQ(store.error().code, bte::core::ErrorCode::permissionDenied);
+  EXPECT_NE(store.error().message.find("Unable to resolve Result catalog path"),
+            std::string::npos);
+}
+
 TEST_F(ResultStoreFixture,
        tamperedSummaryMetadataAndChangedArtifactRequireFullValidation) {
   const auto storeRoot = root_ / "TamperedMetadataIndex";

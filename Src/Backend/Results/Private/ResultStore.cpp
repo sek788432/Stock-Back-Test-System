@@ -2712,16 +2712,9 @@ core::Result<void> initializeCatalog(const std::filesystem::path &root) {
   const std::scoped_lock initializationLock{*initializationMutex.value()};
 #if defined(BTE_ENABLE_TEST_HOOKS)
   struct CatalogInitializationObserver final {
-    bool active = false;
-
-    ~CatalogInitializationObserver() {
-      if (active) {
-        observeCatalogInitializationFinished();
-      }
-    }
+    ~CatalogInitializationObserver() { observeCatalogInitializationFinished(); }
   } initializationObserver;
   observeCatalogInitialization();
-  initializationObserver.active = true;
 #endif
   auto database = openDatabase(root / "Catalog.sqlite3");
   if (!database.ok()) {
