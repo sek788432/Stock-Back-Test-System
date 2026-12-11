@@ -80,6 +80,42 @@ std::int64_t queryInteger(const std::filesystem::path &path,
   return sqlite3_column_int64(statement.get(), 0);
 }
 
+void appendTestDigestUnsigned(std::string &bytes, const std::uint64_t value) {
+  for (int shift = 56; shift >= 0; shift -= 8) {
+    bytes.push_back(static_cast<char>((value >> shift) & 0xffU));
+  }
+}
+
+void appendTestDigestFrame(std::string &bytes, const char tag,
+                           const std::string_view value) {
+  bytes.push_back(tag);
+  appendTestDigestUnsigned(bytes, value.size());
+  bytes.append(value);
+}
+
+void appendTestDigestInteger(std::string &bytes, const char tag,
+                             const std::int64_t value) {
+  bytes.push_back(tag);
+  appendTestDigestUnsigned(bytes, 8U);
+  appendTestDigestUnsigned(bytes, static_cast<std::uint64_t>(value));
+}
+
+std::string testValidatedSummaryIndexDigest(
+    const std::string_view resultId,
+    const bte::results::detail::CatalogSummaryIndexEntry &entry) {
+  auto bytes = std::string{};
+  appendTestDigestFrame(bytes, 'v', "2");
+  appendTestDigestFrame(bytes, 'i', resultId);
+  appendTestDigestFrame(bytes, 'a', entry.artifactHash);
+  appendTestDigestFrame(bytes, 'n', entry.displayName);
+  appendTestDigestFrame(bytes, 'h', entry.canonicalHash);
+  appendTestDigestInteger(bytes, 's', entry.status);
+  appendTestDigestInteger(bytes, 't', entry.savedUtcMillis);
+  appendTestDigestFrame(bytes, 'd', entry.selectionHash);
+  appendTestDigestFrame(bytes, 'm', entry.metadataHash);
+  return bte::core::sha256(bytes);
+}
+
 [[nodiscard]] std::string queryText(const std::filesystem::path &path,
                                     const std::string &sql) {
   sqlite3 *rawDatabase = nullptr;
@@ -5724,6 +5760,66 @@ TEST_F(ResultStoreFixture,
   expectRunMetadata(cached.value().front());
   EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(), 0U);
   EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 1U);
+}
+
+TEST_F(ResultStoreFixture,
+       malformedCachedSelectionValuesFallBackToValidatedArtifact) {
+  const auto storeRoot = root_ / "MalformedCachedSelection";
+  auto store = bte::results::ResultStore::open(storeRoot, root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  auto writer = store.value()->begin(descriptor());
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+  ASSERT_TRUE(writer.value()->append(records()).ok());
+  const auto finalized = writer.value()->finalizeAndPromote(
+      bte::results::RunStatus::completed,
+      {.finalEquityMicrodollars = 100'009'900'000, .pnlMicrodollars = 9'900});
+  ASSERT_TRUE(finalized.ok()) << finalized.error().message;
+  const auto validated = store.value()->list();
+  ASSERT_TRUE(validated.ok()) << validated.error().message;
+  ASSERT_EQ(validated.value().size(), 1U);
+
+  auto index = bte::results::detail::ResultCatalogSummaryIndex::open(
+      storeRoot / "Catalog.sqlite3");
+  ASSERT_TRUE(index.ok()) << index.error().message;
+  const auto entries = index.value()->readEntries();
+  ASSERT_EQ(entries.size(), 1U);
+  const auto resultId = finalized.value().resultId;
+  auto validEntry = entries.at(resultId);
+
+  const std::array malformedFirstRows{nlohmann::json{1}, nlohmann::json{""},
+                                      nlohmann::json{"not-an-integer"}};
+  for (const auto &malformedFirstRow : malformedFirstRows) {
+    auto selection = bte::core::parseCanonicalJson(validEntry.selectionJson);
+    ASSERT_TRUE(selection.ok()) << selection.error().message;
+    auto selectionJson = std::move(selection).value();
+    selectionJson["spans"].front()["firstRow"] = malformedFirstRow;
+    auto serializedSelection = bte::core::serializeCanonicalJson(selectionJson);
+    ASSERT_TRUE(serializedSelection.ok())
+        << serializedSelection.error().message;
+
+    auto malformedEntry = validEntry;
+    malformedEntry.selectionJson = serializedSelection.value();
+    malformedEntry.selectionHash =
+        bte::core::sha256(malformedEntry.selectionJson);
+    malformedEntry.entryHash =
+        testValidatedSummaryIndexDigest(resultId, malformedEntry);
+    ASSERT_TRUE(index.value()->replaceEntry(resultId, malformedEntry).ok());
+
+    bte::results::testing::resetCatalogSummaryIndexCounts();
+    const auto fallback = store.value()->list();
+    ASSERT_TRUE(fallback.ok()) << fallback.error().message;
+    ASSERT_EQ(fallback.value().size(), 1U);
+    EXPECT_TRUE(fallback.value().front().available);
+    EXPECT_EQ(fallback.value().front().resultId, resultId);
+    EXPECT_EQ(bte::results::testing::catalogFullValidationCountForTesting(),
+              1U);
+    EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(),
+              0U);
+
+    const auto rebuiltEntries = index.value()->readEntries();
+    ASSERT_EQ(rebuiltEntries.size(), 1U);
+    validEntry = rebuiltEntries.at(resultId);
+  }
 }
 
 TEST_F(ResultStoreFixture,
