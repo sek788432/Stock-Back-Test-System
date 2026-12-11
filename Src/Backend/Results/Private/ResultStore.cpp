@@ -2646,7 +2646,7 @@ core::Result<bool> catalogHasColumn(Database &database,
 
 struct CatalogWalInitializationLockRegistry final {
   std::mutex mutex;
-  std::unordered_map<std::filesystem::path, std::weak_ptr<std::mutex>> locks;
+  std::unordered_map<std::filesystem::path, std::shared_ptr<std::mutex>> locks;
 };
 
 CatalogWalInitializationLockRegistry &catalogWalInitializationLockRegistry() {
@@ -2667,14 +2667,15 @@ catalogWalInitializationMutexFor(const std::filesystem::path &catalogPath) {
 
   auto &registry = catalogWalInitializationLockRegistry();
   const std::scoped_lock lock{registry.mutex};
-  std::erase_if(registry.locks,
-                [](const auto &entry) { return entry.second.expired(); });
-  auto &weakMutex = registry.locks[canonicalPath];
-  if (auto mutex = weakMutex.lock()) {
-    return mutex;
+  std::erase_if(registry.locks, [](const auto &entry) {
+    return entry.second.use_count() == 1;
+  });
+  if (const auto mutex = registry.locks.find(canonicalPath);
+      mutex != registry.locks.end()) {
+    return mutex->second;
   }
   auto mutex = std::make_shared<std::mutex>();
-  weakMutex = mutex;
+  registry.locks.emplace(canonicalPath, mutex);
   return mutex;
 }
 
