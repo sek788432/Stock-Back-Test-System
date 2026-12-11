@@ -13,15 +13,16 @@
 
 #if defined(__linux__)
 #include <algorithm>
+#include <type_traits>
+#else
+#include <string>
+#include <tuple>
 #endif
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #if defined(BTE_ENABLE_TEST_HOOKS)
 #include <thread>
-#endif
-#if defined(__linux__)
-#include <type_traits>
 #endif
 #include <utility>
 #include <vector>
