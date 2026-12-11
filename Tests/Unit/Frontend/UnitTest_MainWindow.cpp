@@ -314,34 +314,35 @@ void MainWindowTest::applicationQuitUsesCloseGuard() {
   QVERIFY(current.open(QIODevice::ReadOnly));
   const auto originalBytes = current.readAll();
   current.close();
-  QLockFile otherWindowLock{
-      QString::fromStdString((draftDirectory / "python-draft.lock").string())};
-  QVERIFY(otherWindowLock.tryLock(0));
+  {
+    QLockFile otherWindowLock{QString::fromStdString(
+        (draftDirectory / "python-draft.lock").string())};
+    QVERIFY(otherWindowLock.tryLock(0));
 
-  bool closePromptWasShown = false;
-  QTimer::singleShot(0, &window, [&closePromptWasShown] {
-    auto *const dialog =
-        qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-    if (dialog == nullptr) {
-      return;
-    }
-    auto *const keepEditing = dialog->button(QMessageBox::Cancel);
-    closePromptWasShown = keepEditing != nullptr;
-    if (keepEditing != nullptr) {
-      keepEditing->click();
-    } else {
-      dialog->accept();
-    }
-  });
+    bool closePromptWasShown = false;
+    QTimer::singleShot(0, &window, [&closePromptWasShown] {
+      auto *const dialog =
+          qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (dialog == nullptr) {
+        return;
+      }
+      auto *const keepEditing = dialog->button(QMessageBox::Cancel);
+      closePromptWasShown = keepEditing != nullptr;
+      if (keepEditing != nullptr) {
+        keepEditing->click();
+      } else {
+        dialog->accept();
+      }
+    });
 
-  window.show();
-  quitAction->trigger();
-  QVERIFY(closePromptWasShown);
-  QVERIFY(window.isVisible());
-  QVERIFY(current.open(QIODevice::ReadOnly));
-  QCOMPARE(current.readAll(), originalBytes);
-  current.close();
-  otherWindowLock.unlock();
+    window.show();
+    quitAction->trigger();
+    QVERIFY(closePromptWasShown);
+    QVERIFY(window.isVisible());
+    QVERIFY(current.open(QIODevice::ReadOnly));
+    QCOMPARE(current.readAll(), originalBytes);
+    current.close();
+  }
   QVERIFY(window.close());
 }
 
@@ -433,37 +434,37 @@ void MainWindowTest::windowStaysOpenWhenStrategyDraftCannotBeSaved() {
   const auto originalBytes = current.readAll();
   current.close();
 
-  QLockFile otherWindowLock{
-      QString::fromStdString((draftDirectory / "python-draft.lock").string())};
-  QVERIFY(otherWindowLock.tryLock(0));
-  bool closeChoicesWereShown = false;
-  QTimer::singleShot(0, &window, [&closeChoicesWereShown] {
-    auto *const dialog =
-        qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-    if (dialog == nullptr) {
-      return;
-    }
-    auto *const keepEditing = dialog->button(QMessageBox::Cancel);
-    auto *const closeWithoutSaving = dialog->button(QMessageBox::Discard);
-    closeChoicesWereShown = keepEditing != nullptr &&
-                            closeWithoutSaving != nullptr &&
-                            dialog->text().contains("unsaved edits");
-    if (keepEditing != nullptr) {
-      keepEditing->click();
-    } else {
-      dialog->accept();
-    }
-  });
+  {
+    QLockFile otherWindowLock{QString::fromStdString(
+        (draftDirectory / "python-draft.lock").string())};
+    QVERIFY(otherWindowLock.tryLock(0));
+    bool closeChoicesWereShown = false;
+    QTimer::singleShot(0, &window, [&closeChoicesWereShown] {
+      auto *const dialog =
+          qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (dialog == nullptr) {
+        return;
+      }
+      auto *const keepEditing = dialog->button(QMessageBox::Cancel);
+      auto *const closeWithoutSaving = dialog->button(QMessageBox::Discard);
+      closeChoicesWereShown = keepEditing != nullptr &&
+                              closeWithoutSaving != nullptr &&
+                              dialog->text().contains("unsaved edits");
+      if (keepEditing != nullptr) {
+        keepEditing->click();
+      } else {
+        dialog->accept();
+      }
+    });
 
-  window.show();
-  QVERIFY(!window.close());
-  QVERIFY(closeChoicesWereShown);
-  QVERIFY(window.isVisible());
-  QVERIFY(current.open(QIODevice::ReadOnly));
-  QCOMPARE(current.readAll(), originalBytes);
-  current.close();
-
-  otherWindowLock.unlock();
+    window.show();
+    QVERIFY(!window.close());
+    QVERIFY(closeChoicesWereShown);
+    QVERIFY(window.isVisible());
+    QVERIFY(current.open(QIODevice::ReadOnly));
+    QCOMPARE(current.readAll(), originalBytes);
+    current.close();
+  }
   QVERIFY(window.close());
   QVERIFY(current.open(QIODevice::ReadOnly));
   QVERIFY(current.readAll().contains("unsaved shutdown draft"));
