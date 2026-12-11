@@ -14,6 +14,7 @@
 #include <QFile>
 #include <QGroupBox>
 #include <QLabel>
+#include <QLockFile>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -23,10 +24,12 @@
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTest>
+#include <QTimer>
 #include <QWidget>
 
 #include <array>
 #include <filesystem>
+#include <memory>
 
 namespace {
 
@@ -41,8 +44,12 @@ private slots:
   void strategyPrimaryActionMeetsContrastTargetsInsideAppShell();
   void exposesOnlyApprovedApplicationPages();
   void shellShowsOnlyActionableMenuAndNoStaticStatus();
+  void applicationQuitUsesCloseGuard();
   void libraryPagesExplainCurrentDeliveryStatus();
   void strategyHandoffSelectsBacktestAndPageChangesSaveDraft();
+  void windowStaysOpenWhenStrategyDraftCannotBeSaved();
+  void staleStrategyDraftOffersExplicitDiscardOnClose();
+  void unrecoverableDraftDoesNotSilentlyCloseWithNewEdits();
   void resultNavigationSelectsReplayAndPassesExactId();
   void buildInformationShowsLauncherIdentity();
 };
@@ -276,6 +283,68 @@ void MainWindowTest::shellShowsOnlyActionableMenuAndNoStaticStatus() {
   QVERIFY(window.findChild<QStatusBar *>() == nullptr);
 }
 
+void MainWindowTest::applicationQuitUsesCloseGuard() {
+  const auto draftDirectory =
+      std::filesystem::path{
+          QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+              .toStdString()} /
+      "Strategies" / "PythonDraft";
+  std::error_code removeError;
+  std::filesystem::remove_all(draftDirectory, removeError);
+  QVERIFY2(!removeError, removeError.message().c_str());
+
+  bte::app::MainWindow window;
+  auto *const quitAction = window.findChild<QAction *>("applicationQuitAction");
+  QVERIFY(quitAction != nullptr);
+  QCOMPARE(quitAction->menuRole(), QAction::QuitRole);
+
+  auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
+  QVERIFY(tabs != nullptr);
+  auto *strategies =
+      qobject_cast<bte::frontend::StrategyTab *>(tabs->widget(0));
+  QVERIFY(strategies != nullptr);
+  auto *editor =
+      strategies->findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(editor != nullptr);
+  QVERIFY(strategies->saveDraft());
+  editor->setPlainText("# unsaved quit draft\n");
+
+  const auto currentPath = draftDirectory / "python-draft.json";
+  QFile current{QString::fromStdString(currentPath.string())};
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  const auto originalBytes = current.readAll();
+  current.close();
+  QLockFile otherWindowLock{
+      QString::fromStdString((draftDirectory / "python-draft.lock").string())};
+  QVERIFY(otherWindowLock.tryLock(0));
+
+  bool closePromptWasShown = false;
+  QTimer::singleShot(0, &window, [&closePromptWasShown] {
+    auto *const dialog =
+        qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    if (dialog == nullptr) {
+      return;
+    }
+    auto *const keepEditing = dialog->button(QMessageBox::Cancel);
+    closePromptWasShown = keepEditing != nullptr;
+    if (keepEditing != nullptr) {
+      keepEditing->click();
+    } else {
+      dialog->accept();
+    }
+  });
+
+  window.show();
+  quitAction->trigger();
+  QVERIFY(closePromptWasShown);
+  QVERIFY(window.isVisible());
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  QCOMPARE(current.readAll(), originalBytes);
+  current.close();
+  otherWindowLock.unlock();
+  QVERIFY(window.close());
+}
+
 void MainWindowTest::libraryPagesExplainCurrentDeliveryStatus() {
   const bte::app::MainWindow window;
 
@@ -334,6 +403,221 @@ void MainWindowTest::strategyHandoffSelectsBacktestAndPageChangesSaveDraft() {
   const auto saved = QString::fromUtf8(savedDraft.readAll());
   QVERIFY(saved.contains("def create_strategy(params):"));
   QVERIFY(saved.contains("\"fastPeriod\":5"));
+}
+
+void MainWindowTest::windowStaysOpenWhenStrategyDraftCannotBeSaved() {
+  const auto draftDirectory =
+      std::filesystem::path{
+          QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+              .toStdString()} /
+      "Strategies" / "PythonDraft";
+  std::error_code removeError;
+  std::filesystem::remove_all(draftDirectory, removeError);
+  QVERIFY2(!removeError, removeError.message().c_str());
+
+  bte::app::MainWindow window;
+  auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
+  QVERIFY(tabs != nullptr);
+  auto *strategies =
+      qobject_cast<bte::frontend::StrategyTab *>(tabs->widget(0));
+  QVERIFY(strategies != nullptr);
+  auto *editor =
+      strategies->findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(editor != nullptr);
+  QVERIFY(strategies->saveDraft());
+  editor->setPlainText("# unsaved shutdown draft\n");
+
+  const auto currentPath = draftDirectory / "python-draft.json";
+  QFile current{QString::fromStdString(currentPath.string())};
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  const auto originalBytes = current.readAll();
+  current.close();
+
+  QLockFile otherWindowLock{
+      QString::fromStdString((draftDirectory / "python-draft.lock").string())};
+  QVERIFY(otherWindowLock.tryLock(0));
+  bool closeChoicesWereShown = false;
+  QTimer::singleShot(0, &window, [&closeChoicesWereShown] {
+    auto *const dialog =
+        qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    if (dialog == nullptr) {
+      return;
+    }
+    auto *const keepEditing = dialog->button(QMessageBox::Cancel);
+    auto *const closeWithoutSaving = dialog->button(QMessageBox::Discard);
+    closeChoicesWereShown = keepEditing != nullptr &&
+                            closeWithoutSaving != nullptr &&
+                            dialog->text().contains("unsaved edits");
+    if (keepEditing != nullptr) {
+      keepEditing->click();
+    } else {
+      dialog->accept();
+    }
+  });
+
+  window.show();
+  QVERIFY(!window.close());
+  QVERIFY(closeChoicesWereShown);
+  QVERIFY(window.isVisible());
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  QCOMPARE(current.readAll(), originalBytes);
+  current.close();
+
+  otherWindowLock.unlock();
+  QVERIFY(window.close());
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  QVERIFY(current.readAll().contains("unsaved shutdown draft"));
+}
+
+void MainWindowTest::staleStrategyDraftOffersExplicitDiscardOnClose() {
+  const auto draftDirectory =
+      std::filesystem::path{
+          QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+              .toStdString()} /
+      "Strategies" / "PythonDraft";
+  std::error_code removeError;
+  std::filesystem::remove_all(draftDirectory, removeError);
+  QVERIFY2(!removeError, removeError.message().c_str());
+
+  auto window = std::make_unique<bte::app::MainWindow>();
+  auto *tabs = window->findChild<QTabWidget *>("mainTabWidget");
+  QVERIFY(tabs != nullptr);
+  auto *strategies =
+      qobject_cast<bte::frontend::StrategyTab *>(tabs->widget(0));
+  QVERIFY(strategies != nullptr);
+  auto *editor =
+      strategies->findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(editor != nullptr);
+  QVERIFY(strategies->saveDraft());
+  editor->setPlainText("# local unsaved draft\n");
+
+  bte::frontend::StrategyTab otherWindow{draftDirectory, {}};
+  auto *otherEditor =
+      otherWindow.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(otherEditor != nullptr);
+  otherEditor->setPlainText("# newer disk draft\n");
+  QVERIFY(otherWindow.saveDraft());
+
+  const auto currentPath = draftDirectory / "python-draft.json";
+  QFile current{QString::fromStdString(currentPath.string())};
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  const auto newerBytes = current.readAll();
+  current.close();
+
+  bool closeWithoutSavingWasChosen = false;
+  QTimer::singleShot(0, window.get(), [&closeWithoutSavingWasChosen] {
+    auto *const dialog =
+        qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    if (dialog == nullptr) {
+      return;
+    }
+    auto *const keepEditing = dialog->button(QMessageBox::Cancel);
+    auto *const closeWithoutSaving = dialog->button(QMessageBox::Discard);
+    closeWithoutSavingWasChosen = keepEditing != nullptr &&
+                                  closeWithoutSaving != nullptr &&
+                                  dialog->text().contains("unsaved edits");
+    if (closeWithoutSaving != nullptr) {
+      closeWithoutSaving->click();
+    } else {
+      dialog->accept();
+    }
+  });
+
+  window->show();
+  QVERIFY(window->close());
+  QVERIFY(closeWithoutSavingWasChosen);
+  window.reset();
+  QFile currentAfterDestruction{QString::fromStdString(currentPath.string())};
+  QVERIFY(currentAfterDestruction.open(QIODevice::ReadOnly));
+  QCOMPARE(currentAfterDestruction.readAll(), newerBytes);
+}
+
+void MainWindowTest::unrecoverableDraftDoesNotSilentlyCloseWithNewEdits() {
+  const auto draftDirectory =
+      std::filesystem::path{
+          QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+              .toStdString()} /
+      "Strategies" / "PythonDraft";
+  std::error_code removeError;
+  std::filesystem::remove_all(draftDirectory, removeError);
+  QVERIFY2(!removeError, removeError.message().c_str());
+  std::filesystem::create_directories(draftDirectory, removeError);
+  QVERIFY2(!removeError, removeError.message().c_str());
+
+  const auto currentPath = draftDirectory / "python-draft.json";
+  const auto previousPath = draftDirectory / "python-draft.previous.json";
+  QFile current{QString::fromStdString(currentPath.string())};
+  QVERIFY(current.open(QIODevice::WriteOnly));
+  QCOMPARE(current.write("{broken-current"), qint64{15});
+  current.close();
+  QFile previous{QString::fromStdString(previousPath.string())};
+  QVERIFY(previous.open(QIODevice::WriteOnly));
+  QCOMPARE(previous.write("{broken-previous"), qint64{16});
+  previous.close();
+
+  auto window = std::make_unique<bte::app::MainWindow>();
+  auto *tabs = window->findChild<QTabWidget *>("mainTabWidget");
+  QVERIFY(tabs != nullptr);
+  auto *strategies =
+      qobject_cast<bte::frontend::StrategyTab *>(tabs->widget(0));
+  QVERIFY(strategies != nullptr);
+  auto *editor =
+      strategies->findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(editor != nullptr);
+  editor->setPlainText("# new work after failed recovery\n");
+
+  bool closeChoicesWereShown = false;
+  QTimer::singleShot(0, window.get(), [&closeChoicesWereShown] {
+    auto *const dialog =
+        qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    if (dialog == nullptr) {
+      return;
+    }
+    auto *const keepEditing = dialog->button(QMessageBox::Cancel);
+    closeChoicesWereShown = keepEditing != nullptr &&
+                            dialog->button(QMessageBox::Discard) != nullptr &&
+                            dialog->text().contains("unsaved edits");
+    if (keepEditing != nullptr) {
+      keepEditing->click();
+    } else {
+      dialog->accept();
+    }
+  });
+
+  window->show();
+  QVERIFY(!window->close());
+  QVERIFY(closeChoicesWereShown);
+  QVERIFY(window->isVisible());
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  QCOMPARE(current.readAll(), QByteArray{"{broken-current"});
+  current.close();
+  QVERIFY(previous.open(QIODevice::ReadOnly));
+  QCOMPARE(previous.readAll(), QByteArray{"{broken-previous"});
+  previous.close();
+
+  bool discardWasChosen = false;
+  QTimer::singleShot(0, window.get(), [&discardWasChosen] {
+    auto *const dialog =
+        qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    if (dialog == nullptr) {
+      return;
+    }
+    auto *const discard = dialog->button(QMessageBox::Discard);
+    discardWasChosen = discard != nullptr;
+    if (discard != nullptr) {
+      discard->click();
+    } else {
+      dialog->accept();
+    }
+  });
+  QVERIFY(window->close());
+  QVERIFY(discardWasChosen);
+  window.reset();
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  QCOMPARE(current.readAll(), QByteArray{"{broken-current"});
+  current.close();
+  QVERIFY(previous.open(QIODevice::ReadOnly));
+  QCOMPARE(previous.readAll(), QByteArray{"{broken-previous"});
 }
 
 void MainWindowTest::resultNavigationSelectsReplayAndPassesExactId() {

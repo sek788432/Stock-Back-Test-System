@@ -329,6 +329,7 @@ struct StrategyTab::State final {
   std::uint64_t validationGeneration = 0;
   bool loadingDraft = false;
   bool closing = false;
+  bool discardDraftOnShutdown = false;
   bool preserveUnrecoverableDrafts = false;
 };
 
@@ -954,9 +955,36 @@ void StrategyTab::useDraftInBacktest() {
                      QString::fromStdString(canonicalParametersJson()));
 }
 
+bool StrategyTab::prepareForShutdown() {
+  state_->closing = true;
+  state_->draftTimer->stop();
+  try {
+    if (fingerprint(currentDraft(*state_)) == state_->savedFingerprint ||
+        autosaveDraft()) {
+      return true;
+    }
+  } catch (...) {
+    state_->draftStatus->setText(tr(
+        "Draft was not saved because its disk version could not be checked"));
+  }
+
+  state_->closing = false;
+  state_->draftTimer->start();
+  return false;
+}
+
+void StrategyTab::discardDraftForShutdown() {
+  state_->closing = true;
+  state_->discardDraftOnShutdown = true;
+  state_->draftTimer->stop();
+}
+
 StrategyTab::~StrategyTab() {
   state_->closing = true;
   QObject::disconnect(state_->editor, nullptr, this, nullptr);
+  if (state_->discardDraftOnShutdown) {
+    return;
+  }
   try {
     if (fingerprint(currentDraft(*state_)) != state_->savedFingerprint) {
       if (!autosaveDraft()) {
@@ -974,11 +1002,14 @@ StrategyTab::~StrategyTab() {
 
 bool StrategyTab::autosaveDraft() {
   state_->draftTimer->stop();
-  if (state_->preserveUnrecoverableDrafts) {
-    return true;
-  }
   if (fingerprint(currentDraft(*state_)) == state_->savedFingerprint) {
     return true;
+  }
+  if (state_->preserveUnrecoverableDrafts) {
+    state_->draftStatus->setText(
+        tr("Draft was not saved because the previous drafts could not be "
+           "recovered"));
+    return false;
   }
   return saveDraft();
 }

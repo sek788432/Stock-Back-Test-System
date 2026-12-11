@@ -5,9 +5,13 @@
 #include "Bte/Frontend/ResultsTab.h"
 #include "Bte/Frontend/StrategyTab.h"
 
+#include <QAction>
+#include <QApplication>
+#include <QCloseEvent>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QObject>
+#include <QPushButton>
 #include <QString>
 #include <QtCore/Qt>
 #include <QtCore/qtenvironmentvariables.h>
@@ -119,6 +123,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     )");
 
   auto *helpMenu = menuBar()->addMenu(tr("&Help"));
+  auto *quitAction = helpMenu->addAction(tr("Quit"));
+  quitAction->setObjectName("applicationQuitAction");
+  quitAction->setMenuRole(QAction::QuitRole);
+  QObject::connect(quitAction, &QAction::triggered, this,
+                   [] { QApplication::closeAllWindows(); });
+
   auto *buildInformationAction = helpMenu->addAction(tr("Build Information"));
   buildInformationAction->setObjectName("buildInformationAction");
   QObject::connect(buildInformationAction, &QAction::triggered, this, [this] {
@@ -173,6 +183,37 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
       [strategies](int) { static_cast<void>(strategies->autosaveDraft()); });
   tabs_->setCurrentIndex(1);
   setCentralWidget(tabs_);
+}
+
+void MainWindow::closeEvent(QCloseEvent *event) {
+  for (auto index = 0; index < tabs_->count(); ++index) {
+    auto *const strategyTab =
+        qobject_cast<frontend::StrategyTab *>(tabs_->widget(index));
+    if (strategyTab == nullptr || strategyTab->prepareForShutdown()) {
+      continue;
+    }
+    QMessageBox dialog{
+        QMessageBox::Warning, tr("Strategy draft not saved"),
+        tr("Your Strategy draft could not be saved. Your unsaved edits remain "
+           "in this window. Keep Editing to export the source or address the "
+           "save issue, or choose Discard to close without saving."),
+        QMessageBox::NoButton, this};
+    auto *const keepEditing = dialog.addButton(QMessageBox::Cancel);
+    keepEditing->setText(tr("Keep Editing"));
+    auto *const discard = dialog.addButton(QMessageBox::Discard);
+    discard->setText(tr("Discard"));
+    dialog.setDefaultButton(keepEditing);
+    dialog.setEscapeButton(keepEditing);
+    dialog.exec();
+    if (dialog.clickedButton() == discard) {
+      strategyTab->discardDraftForShutdown();
+      event->accept();
+      return;
+    }
+    event->ignore();
+    return;
+  }
+  QMainWindow::closeEvent(event);
 }
 
 } // namespace bte::app

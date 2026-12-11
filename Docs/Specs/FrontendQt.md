@@ -59,7 +59,9 @@ checkout path, branch, commit, dirty state, built executable SHA-256 and
 selected immutable snapshot ID. Direct execution without launcher provenance
 shows `unavailable` for missing fields. This is a diagnostic identity display,
 not a verification of market-data quality or a substitute for testing the
-actual launched workflow.
+actual launched workflow. The **Quit** action uses `QAction::QuitRole` and
+routes to `QApplication::closeAllWindows()`, so macOS Quit and the menu action
+run the same Strategy draft save guard as closing the window.
 
 ```
 ┌───────────────────────────────── stockBacktester ─────────────────────┐

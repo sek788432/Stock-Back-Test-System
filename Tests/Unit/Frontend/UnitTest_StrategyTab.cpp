@@ -44,6 +44,18 @@
 
 namespace {
 
+struct AsyncWriterCleanup final {
+  std::atomic_bool &release;
+  std::future<void> &worker;
+
+  ~AsyncWriterCleanup() {
+    release.store(true);
+    if (worker.valid()) {
+      worker.wait();
+    }
+  }
+};
+
 bool writeSourceFile(const std::filesystem::path &path,
                      const QByteArray &source) {
   QFile file{QString::fromStdString(path.string())};
@@ -121,6 +133,7 @@ private slots:
   void staleInstanceCannotOverwriteNewerDraftAndKeepsLocalEdits();
   void concurrentWriterLockPreventsDraftRotation();
   void shutdownWaitsForConcurrentWriterBeforeAutosave();
+  void shutdownLockTimeoutPreservesExistingDraft();
   void autosaveFailureDoesNotOverwriteValidationFailure();
   void initTestCase();
   void exposesSampleAndPersistsRecoverableDrafts();
@@ -1923,6 +1936,71 @@ void StrategyTabTest::shutdownWaitsForConcurrentWriterBeforeAutosave() {
       QString::fromStdString((drafts / "python-draft.json").string())};
   QVERIFY(current.open(QIODevice::ReadOnly));
   QVERIFY(current.readAll().contains("pending shutdown generation"));
+}
+
+void StrategyTabTest::shutdownLockTimeoutPreservesExistingDraft() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto drafts = std::filesystem::path{directory.path().toStdString()};
+  auto tab = std::make_unique<bte::frontend::StrategyTab>(
+      drafts, bte::frontend::StrategyTab::ValidationRunner{});
+  auto *editor = tab->findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  auto *draftStatus =
+      tab->findChild<QLabel *>("pythonStrategyDraftStatusLabel");
+  QVERIFY(editor != nullptr);
+  QVERIFY(draftStatus != nullptr);
+  QVERIFY(tab->saveDraft());
+
+  const auto currentPath = drafts / "python-draft.json";
+  QFile current{QString::fromStdString(currentPath.string())};
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  const auto originalBytes = current.readAll();
+  current.close();
+  editor->setPlainText("# pending shutdown generation\n");
+
+  std::atomic_bool releaseWriter{false};
+  std::atomic_bool writerLocked{false};
+  auto lockHolder = std::async(std::launch::async, [&] {
+    QLockFile otherWindowLock{
+        QString::fromStdString((drafts / "python-draft.lock").string())};
+    if (!otherWindowLock.tryLock(0)) {
+      return;
+    }
+    writerLocked.store(true);
+    while (!releaseWriter.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+  });
+  AsyncWriterCleanup lockCleanup{releaseWriter, lockHolder};
+  if (!bte::test::waitUntil([&writerLocked] { return writerLocked.load(); },
+                            std::chrono::milliseconds{1000})) {
+    QVERIFY(writerLocked.load());
+    return;
+  }
+
+  const auto started = std::chrono::steady_clock::now();
+  const auto prepared = tab->prepareForShutdown();
+  const auto elapsed = std::chrono::steady_clock::now() - started;
+  QVERIFY(!prepared);
+  QVERIFY(draftStatus->text().contains("another window is saving"));
+  QVERIFY(elapsed >= std::chrono::milliseconds{1900});
+  QVERIFY(elapsed < std::chrono::seconds{3});
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  QCOMPARE(current.readAll(), originalBytes);
+  current.close();
+
+  releaseWriter.store(true);
+  lockHolder.wait();
+  QVERIFY(tab->prepareForShutdown());
+  tab.reset();
+
+  QVERIFY(current.open(QIODevice::ReadOnly));
+  const auto savedBytes = current.readAll();
+  QVERIFY(savedBytes.contains("pending shutdown generation"));
+  QFile previous{
+      QString::fromStdString((drafts / "python-draft.previous.json").string())};
+  QVERIFY(previous.open(QIODevice::ReadOnly));
+  QCOMPARE(previous.readAll(), originalBytes);
 }
 
 void StrategyTabTest::autosaveFailureDoesNotOverwriteValidationFailure() {
