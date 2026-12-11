@@ -40,10 +40,10 @@ canonical identity.
 
 - A process-local mutex/path registry is insufficient by itself for
   cross-process coordination: a second app process cannot observe it, and
-  process death erases its state. A short-held, per-catalog in-process mutex
-  serializes only `PRAGMA journal_mode=WAL` during same-process concurrent
-  catalog opens. SQLite locking remains responsible for cross-process
-  migration coordination.
+  process death erases its state. A per-catalog in-process mutex serializes
+  same-process open and initialization of one canonical catalog path,
+  including WAL and synchronous pragmas, table creation, and schema migrations.
+  SQLite locking remains responsible for cross-process migration coordination.
 - One lifetime transaction on the global catalog database would serialize
   unrelated Result IDs and couple catalog availability to a long Backtest.
 - **Selected:** a per-Result SQLite lease file, with a separate short retention
@@ -100,8 +100,8 @@ and cleanup. Close the artifact connection before releasing the lease. Retain
 the lease file after release so every process locks the same file identity;
 never unlink and replace a lease another process may have open. No global,
 cross-catalog application mutex spans disk I/O or the lifetime of a Backtest.
-The brief per-catalog WAL initialization mutex described in §2.1 is released
-before schema migrations, catalog data operations and Backtests.
+The per-catalog initialization mutex described in §2.1 is released when
+`initializeCatalog` completes, before staging recovery and backtest work.
 
 Lease sidecars therefore remain as small tombstones after a Result is purged.
 This intentional per-result metadata growth avoids an unlink/recreate race that

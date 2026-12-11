@@ -22,7 +22,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <barrier>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -5872,7 +5871,7 @@ TEST_F(ResultStoreFixture,
   EXPECT_EQ(bte::results::testing::catalogSummaryIndexHitCountForTesting(), 1U);
 }
 
-TEST_F(ResultStoreFixture, concurrentCatalogWalInitializationIsSerialized) {
+TEST_F(ResultStoreFixture, concurrentCatalogInitializationsAreSerialized) {
   const auto storeRoot = root_ / "ConcurrentLegacyMetadataIndex";
   {
     auto store = bte::results::ResultStore::open(storeRoot, root_ / "Data");
@@ -5885,11 +5884,12 @@ TEST_F(ResultStoreFixture, concurrentCatalogWalInitializationIsSerialized) {
   std::mutex hookMutex;
   std::condition_variable hookChanged;
   std::uint32_t initializationCount = 0;
+  std::uint32_t migrationArrivals = 0;
   std::uint32_t activeInitializations = 0;
   std::uint32_t maximumActiveInitializations = 0;
   std::uint32_t lockAttemptCount = 0;
   std::uint32_t columnChecks = 0;
-  bte::results::testing::setCatalogWalInitializationLockAttemptHook([&] {
+  bte::results::testing::setCatalogInitializationLockAttemptHook([&] {
     std::unique_lock lock{hookMutex};
     ++lockAttemptCount;
     hookChanged.notify_all();
@@ -5899,7 +5899,7 @@ TEST_F(ResultStoreFixture, concurrentCatalogWalInitializationIsSerialized) {
                                [&] { return lockAttemptCount >= 2; }));
     }
   });
-  bte::results::testing::setCatalogWalInitializationHook([&] {
+  bte::results::testing::setCatalogInitializationHook([&] {
     std::unique_lock lock{hookMutex};
     ++initializationCount;
     ++activeInitializations;
@@ -5907,30 +5907,42 @@ TEST_F(ResultStoreFixture, concurrentCatalogWalInitializationIsSerialized) {
       maximumActiveInitializations = activeInitializations;
     }
     hookChanged.notify_all();
-    if (initializationCount == 1) {
-      static_cast<void>(
-          hookChanged.wait_for(lock, std::chrono::seconds{1},
-                               [&] { return initializationCount >= 2; }));
-    }
+  });
+  bte::results::testing::setCatalogInitializationFinishedHook([&] {
+    const std::scoped_lock lock{hookMutex};
     --activeInitializations;
+    hookChanged.notify_all();
+  });
+  bte::results::testing::setCatalogMigrationBeforeBeginHook([&] {
+    std::unique_lock lock{hookMutex};
+    ++migrationArrivals;
+    hookChanged.notify_all();
+    static_cast<void>(
+        hookChanged.wait_for(lock, std::chrono::milliseconds{250},
+                             [&] { return migrationArrivals >= 2; }));
   });
   bte::results::testing::setCatalogMigrationCheckHook([&] {
     const std::scoped_lock lock{hookMutex};
     ++columnChecks;
   });
 
-  std::barrier<> startTogether{2};
+  struct CatalogInitializationTestHookReset final {
+    ~CatalogInitializationTestHookReset() {
+      bte::results::testing::setCatalogInitializationLockAttemptHook({});
+      bte::results::testing::setCatalogInitializationHook({});
+      bte::results::testing::setCatalogInitializationFinishedHook({});
+      bte::results::testing::setCatalogMigrationBeforeBeginHook({});
+      bte::results::testing::setCatalogMigrationCheckHook({});
+    }
+  } hookReset;
+
   const auto openStore = [&] {
-    startTogether.arrive_and_wait();
     return bte::results::ResultStore::open(storeRoot, root_ / "Data");
   };
   auto first = std::async(std::launch::async, openStore);
   auto second = std::async(std::launch::async, openStore);
   auto firstStore = first.get();
   auto secondStore = second.get();
-  bte::results::testing::setCatalogWalInitializationLockAttemptHook({});
-  bte::results::testing::setCatalogWalInitializationHook({});
-  bte::results::testing::setCatalogMigrationCheckHook({});
 
   EXPECT_EQ(initializationCount, 2U);
   EXPECT_EQ(maximumActiveInitializations, 1U);

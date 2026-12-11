@@ -148,42 +148,63 @@ void observeCatalogMigrationBeforeBegin() {
   }
 }
 
-std::mutex &catalogWalInitializationLockAttemptHookMutex() {
+std::mutex &catalogInitializationLockAttemptHookMutex() {
   static std::mutex value;
   return value;
 }
 
-std::function<void()> &catalogWalInitializationLockAttemptHook() {
+std::function<void()> &catalogInitializationLockAttemptHook() {
   static std::function<void()> value;
   return value;
 }
 
-void observeCatalogWalInitializationLockAttempt() {
+void observeCatalogInitializationLockAttempt() {
   auto hook = std::function<void()>{};
   {
-    const std::scoped_lock lock{catalogWalInitializationLockAttemptHookMutex()};
-    hook = catalogWalInitializationLockAttemptHook();
+    const std::scoped_lock lock{catalogInitializationLockAttemptHookMutex()};
+    hook = catalogInitializationLockAttemptHook();
   }
   if (hook) {
     hook();
   }
 }
 
-std::mutex &catalogWalInitializationHookMutex() {
+std::mutex &catalogInitializationHookMutex() {
   static std::mutex value;
   return value;
 }
 
-std::function<void()> &catalogWalInitializationHook() {
+std::function<void()> &catalogInitializationHook() {
   static std::function<void()> value;
   return value;
 }
 
-void observeCatalogWalInitialization() {
+void observeCatalogInitialization() {
   auto hook = std::function<void()>{};
   {
-    const std::scoped_lock lock{catalogWalInitializationHookMutex()};
-    hook = catalogWalInitializationHook();
+    const std::scoped_lock lock{catalogInitializationHookMutex()};
+    hook = catalogInitializationHook();
+  }
+  if (hook) {
+    hook();
+  }
+}
+
+std::mutex &catalogInitializationFinishedHookMutex() {
+  static std::mutex value;
+  return value;
+}
+
+std::function<void()> &catalogInitializationFinishedHook() {
+  static std::function<void()> value;
+  return value;
+}
+
+void observeCatalogInitializationFinished() {
+  auto hook = std::function<void()>{};
+  {
+    const std::scoped_lock lock{catalogInitializationFinishedHookMutex()};
+    hook = catalogInitializationFinishedHook();
   }
   if (hook) {
     hook();
@@ -2644,18 +2665,18 @@ core::Result<bool> catalogHasColumn(Database &database,
   }
 }
 
-struct CatalogWalInitializationLockRegistry final {
+struct CatalogInitializationLockRegistry final {
   std::mutex mutex;
   std::unordered_map<std::filesystem::path, std::shared_ptr<std::mutex>> locks;
 };
 
-CatalogWalInitializationLockRegistry &catalogWalInitializationLockRegistry() {
-  static CatalogWalInitializationLockRegistry registry;
+CatalogInitializationLockRegistry &catalogInitializationLockRegistry() {
+  static CatalogInitializationLockRegistry registry;
   return registry;
 }
 
 core::Result<std::shared_ptr<std::mutex>>
-catalogWalInitializationMutexFor(const std::filesystem::path &catalogPath) {
+catalogInitializationMutexFor(const std::filesystem::path &catalogPath) {
   auto pathError = std::error_code{};
   const auto canonicalPath =
       std::filesystem::weakly_canonical(catalogPath, pathError);
@@ -2665,7 +2686,7 @@ catalogWalInitializationMutexFor(const std::filesystem::path &catalogPath) {
                                pathError.message());
   }
 
-  auto &registry = catalogWalInitializationLockRegistry();
+  auto &registry = catalogInitializationLockRegistry();
   const std::scoped_lock lock{registry.mutex};
   std::erase_if(registry.locks, [](const auto &entry) {
     return entry.second.use_count() == 1;
@@ -2680,28 +2701,36 @@ catalogWalInitializationMutexFor(const std::filesystem::path &catalogPath) {
 }
 
 core::Result<void> initializeCatalog(const std::filesystem::path &root) {
-  auto walInitializationMutex =
-      catalogWalInitializationMutexFor(root / "Catalog.sqlite3");
-  if (!walInitializationMutex.ok()) {
-    return walInitializationMutex.error();
+  auto initializationMutex =
+      catalogInitializationMutexFor(root / "Catalog.sqlite3");
+  if (!initializationMutex.ok()) {
+    return initializationMutex.error();
   }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  observeCatalogInitializationLockAttempt();
+#endif
+  const std::scoped_lock initializationLock{*initializationMutex.value()};
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  struct CatalogInitializationObserver final {
+    bool active = false;
+
+    ~CatalogInitializationObserver() {
+      if (active) {
+        observeCatalogInitializationFinished();
+      }
+    }
+  } initializationObserver;
+  observeCatalogInitialization();
+  initializationObserver.active = true;
+#endif
   auto database = openDatabase(root / "Catalog.sqlite3");
   if (!database.ok()) {
     return database.error();
   }
-  {
-    // SQLite's WAL shared-memory header is not safe during concurrent opens.
-#if defined(BTE_ENABLE_TEST_HOOKS)
-    observeCatalogWalInitializationLockAttempt();
-#endif
-    const std::scoped_lock lock{*walInitializationMutex.value()};
-#if defined(BTE_ENABLE_TEST_HOOKS)
-    observeCatalogWalInitialization();
-#endif
-    auto walMode = database.value()->execute("PRAGMA journal_mode=WAL");
-    if (!walMode.ok()) {
-      return walMode.error();
-    }
+  // SQLite's WAL shared-memory header is not safe during concurrent opens.
+  auto walMode = database.value()->execute("PRAGMA journal_mode=WAL");
+  if (!walMode.ok()) {
+    return walMode.error();
   }
   for (const auto *const sql : {
            "PRAGMA synchronous=FULL",
@@ -3512,14 +3541,19 @@ void setCatalogMigrationBeforeBeginHook(std::function<void()> hook) {
   catalogMigrationBeforeBeginHook() = std::move(hook);
 }
 
-void setCatalogWalInitializationLockAttemptHook(std::function<void()> hook) {
-  const std::scoped_lock lock{catalogWalInitializationLockAttemptHookMutex()};
-  catalogWalInitializationLockAttemptHook() = std::move(hook);
+void setCatalogInitializationLockAttemptHook(std::function<void()> hook) {
+  const std::scoped_lock lock{catalogInitializationLockAttemptHookMutex()};
+  catalogInitializationLockAttemptHook() = std::move(hook);
 }
 
-void setCatalogWalInitializationHook(std::function<void()> hook) {
-  const std::scoped_lock lock{catalogWalInitializationHookMutex()};
-  catalogWalInitializationHook() = std::move(hook);
+void setCatalogInitializationHook(std::function<void()> hook) {
+  const std::scoped_lock lock{catalogInitializationHookMutex()};
+  catalogInitializationHook() = std::move(hook);
+}
+
+void setCatalogInitializationFinishedHook(std::function<void()> hook) {
+  const std::scoped_lock lock{catalogInitializationFinishedHookMutex()};
+  catalogInitializationFinishedHook() = std::move(hook);
 }
 
 void setCatalogMigrationCheckHook(std::function<void()> hook) {

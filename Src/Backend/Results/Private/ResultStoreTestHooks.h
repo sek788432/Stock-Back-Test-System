@@ -38,8 +38,9 @@ void clearFailure();
 void forceNextResultId(std::string resultId);
 void cancelNextOpenResultWithDataAfterReaderOpen(
     core::CancellationSource *source) noexcept;
-void setCatalogWalInitializationLockAttemptHook(std::function<void()> hook);
-void setCatalogWalInitializationHook(std::function<void()> hook);
+void setCatalogInitializationLockAttemptHook(std::function<void()> hook);
+void setCatalogInitializationHook(std::function<void()> hook);
+void setCatalogInitializationFinishedHook(std::function<void()> hook);
 void setCatalogMigrationBeforeBeginHook(std::function<void()> hook);
 void setCatalogMigrationCheckHook(std::function<void()> hook);
 void resetCatalogSummaryIndexCounts() noexcept;
