@@ -267,7 +267,7 @@ rendering path was rejected because catalog or replay navigation could reveal
 the answer without user consent.
 
 **Consequences.** Schema 4's exact fields, framing, validation, recovery, and
-compatibility contract is defined in the Manual Trading Results specification.
+compatibility contract is defined in the Result Persistence Safety Design §10.
 Existing readers must continue accepting schemas 2 and 3 under their original
 validators. End-to-end tests must cover committed-prefix recovery, cross-speed
 determinism, and every presentation path that can reveal blind timestamps.
@@ -278,7 +278,6 @@ split-manifest gates.
 [`FrontendQt.md`](../Specs/FrontendQt.md),
 [`BacktestReplayProduct.md`](../Specs/BacktestReplayProduct.md),
 [`EngineReplayPnL.md`](../Specs/EngineReplayPnL.md), and
-[`ManualTradingResults.md`](../Specs/ManualTradingResults.md),
 [`ResultPersistenceSafetyDesign.md`](../Specs/ResultPersistenceSafetyDesign.md).
 
 ## Published snapshot retention
