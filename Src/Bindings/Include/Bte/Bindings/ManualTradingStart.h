@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 #include <optional>
@@ -23,6 +24,41 @@ struct ManualTradingStart final {
   std::size_t barIndex = 0;
   std::int64_t utcDayOffset = 0;
   bool operator==(const ManualTradingStart &) const = default;
+};
+
+struct ManualTradingAccount final {
+  std::int64_t cashMicrodollars = 0;
+  std::int64_t equityMicrodollars = 0;
+  std::int64_t positionShares = 0;
+  std::int64_t realizedPnlMicrodollars = 0;
+  std::int64_t unrealizedPnlMicrodollars = 0;
+  std::size_t currentBarIndex = 0;
+  bool lastOrderRejectedInsufficientCash = false;
+  bool hasNextBar = false;
+};
+
+class ManualTradingSession final {
+private:
+  struct Impl;
+
+public:
+  explicit ManualTradingSession(std::unique_ptr<Impl> impl);
+  ~ManualTradingSession();
+  ManualTradingSession(const ManualTradingSession &) = delete;
+  ManualTradingSession &operator=(const ManualTradingSession &) = delete;
+  ManualTradingSession(ManualTradingSession &&) = delete;
+  ManualTradingSession &operator=(ManualTradingSession &&) = delete;
+
+  [[nodiscard]] static core::Result<std::unique_ptr<ManualTradingSession>>
+  start(std::vector<core::Bar> bars, std::size_t startBarIndex,
+        std::int64_t initialCapitalMicrodollars);
+  [[nodiscard]] core::Result<void> buy(std::int64_t quantityShares);
+  [[nodiscard]] core::Result<void> closePosition();
+  [[nodiscard]] core::Result<ManualTradingAccount> advance();
+  [[nodiscard]] ManualTradingAccount snapshot() const;
+
+private:
+  std::unique_ptr<Impl> impl_;
 };
 
 [[nodiscard]] core::Result<ManualTradingData>

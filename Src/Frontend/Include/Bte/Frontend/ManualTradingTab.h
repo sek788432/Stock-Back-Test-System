@@ -9,8 +9,10 @@
 
 class QComboBox;
 class QDateEdit;
+class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
+class QSpinBox;
 class QTimer;
 
 namespace bte::frontend {
@@ -36,7 +38,10 @@ private:
   void beginLoad(bool randomDay);
   void onLoaded();
   void advanceOneBar();
+  void submitBuy();
+  void submitClose();
   void updateStatus();
+  void updateAccountSummary();
 
   std::unique_ptr<State> state_;
 };

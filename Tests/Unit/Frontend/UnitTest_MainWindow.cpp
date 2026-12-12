@@ -14,6 +14,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateEdit>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QGroupBox>
 #include <QLabel>
@@ -26,6 +27,7 @@
 #include <QScrollArea>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QSpinBox>
 #include <QTabWidget>
 #include <QTest>
 #include <QTimer>
@@ -363,6 +365,16 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
   QVERIFY(manual->findChild<QPushButton *>("manualTradingSelectDateButton") !=
           nullptr);
   QVERIFY(manual->findChild<QPushButton *>("manualTradingRandomDayButton") !=
+          nullptr);
+  QVERIFY(manual->findChild<QDoubleSpinBox *>("manualTradingCapitalSpinBox") !=
+          nullptr);
+  QVERIFY(manual->findChild<QSpinBox *>("manualTradingQuantitySpinBox") !=
+          nullptr);
+  QVERIFY(manual->findChild<QPushButton *>("manualTradingBuyButton") !=
+          nullptr);
+  QVERIFY(manual->findChild<QPushButton *>("manualTradingCloseButton") !=
+          nullptr);
+  QVERIFY(manual->findChild<QLabel *>("manualTradingAccountSummary") !=
           nullptr);
   const auto *play =
       manual->findChild<QPushButton *>("manualTradingPlayButton");

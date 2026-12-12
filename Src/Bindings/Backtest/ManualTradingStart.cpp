@@ -2,6 +2,7 @@
 
 #include "Bte/Core/Time.h"
 #include "Bte/Data/ReleaseSnapshot.h"
+#include "Bte/Engine/Backtest.h"
 
 #include <algorithm>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <string>
 #include <chrono>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace bte::bindings {
@@ -55,7 +57,62 @@ ManualTradingStart toStart(const EligibleDay &day) {
           .utcDayOffset = day.date.time_since_epoch().count()};
 }
 
+ManualTradingAccount toAccount(const engine::ManualTradingSnapshot &snapshot) {
+  return {.cashMicrodollars = snapshot.account.cashMicrodollars,
+          .equityMicrodollars = snapshot.account.equityMicrodollars,
+          .positionShares = snapshot.account.positionShares,
+          .realizedPnlMicrodollars = snapshot.realizedPnlMicrodollars,
+          .unrealizedPnlMicrodollars = snapshot.unrealizedPnlMicrodollars,
+          .currentBarIndex = snapshot.currentBarIndex,
+          .lastOrderRejectedInsufficientCash =
+              snapshot.lastOrderRejectedInsufficientCash,
+          .hasNextBar = snapshot.hasNextBar};
+}
+
 } // namespace
+
+struct ManualTradingSession::Impl final {
+  std::unique_ptr<engine::ManualTradingExecution> execution;
+};
+
+ManualTradingSession::ManualTradingSession(std::unique_ptr<Impl> impl)
+    : impl_{std::move(impl)} {}
+
+ManualTradingSession::~ManualTradingSession() = default;
+
+core::Result<std::unique_ptr<ManualTradingSession>> ManualTradingSession::start(
+    std::vector<core::Bar> bars, const std::size_t startBarIndex,
+    const std::int64_t initialCapitalMicrodollars) {
+  auto execution = engine::ManualTradingExecution::start(
+      std::move(bars), startBarIndex, initialCapitalMicrodollars);
+  if (!execution.ok()) {
+    return execution.error();
+  }
+  auto impl = std::make_unique<Impl>();
+  impl->execution = std::move(execution).value();
+  return std::make_unique<ManualTradingSession>(std::move(impl));
+}
+
+core::Result<void>
+ManualTradingSession::buy(const std::int64_t quantityShares) {
+  return impl_->execution->buy(quantityShares);
+}
+
+core::Result<void> ManualTradingSession::closePosition() {
+  return impl_->execution->closePosition();
+}
+
+core::Result<ManualTradingAccount> ManualTradingSession::advance() {
+  auto advanced = impl_->execution->advance();
+  if (!advanced.ok()) {
+    return advanced.error();
+  }
+  return toAccount(advanced.value());
+}
+
+ManualTradingAccount ManualTradingSession::snapshot() const {
+  return toAccount(impl_->execution->snapshot());
+}
 
 core::Result<ManualTradingData>
 loadManualTradingData(const std::filesystem::path &dataStore,

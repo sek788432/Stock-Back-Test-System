@@ -370,7 +370,7 @@ the toolbar.
 
 ---
 
-### 2.5 Manual Trading tab — start-day playback slice
+### 2.5 Manual Trading tab — in-memory account slice
 
 The current shell contains **Manual Trading**. Its initial vertical slice
 asynchronously loads one symbol's immutable `ohlcv-1h` snapshot, resolves
@@ -381,10 +381,15 @@ unsupported, or exhausted selections display a status and do not enable
 playback. **Step** reveals one more actual bar. **Play/Pause** uses 1×, 2× or 5×
 presentation speed and reveals only the reached prefix. Snapshot loading and
 date resolution stay in Bindings. The chart labels blind bars with relative
-days and its accessible chart summary uses a relative bar ordinal. This initial
-slice does not provide account orders, trade-history storage, indicator
-overlays, session recovery, or blind masking across Results and generic Replay.
-Those capabilities remain planned until implemented and verified.
+days and its accessible chart summary uses a relative bar ordinal. The page
+also provides a whole-share long-only order ticket. Buy and full-position Close
+commands are admitted at the latest reached close and use the next actual bar
+open with the existing adverse-slippage policy. The account panel reports
+fixed-point cash, equity, position shares, and realized/unrealized P&L from the
+Bindings adapter over the Engine. The setup locks after the session starts.
+Account state currently exists only in memory: order/fill/trade ledgers,
+protection, indicator overlays, saved Sessions and recovery, and blind masking
+across Results and generic Replay remain planned until implemented and verified.
 
 ## 3. View-model seam
 

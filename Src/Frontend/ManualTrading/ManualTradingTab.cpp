@@ -6,16 +6,19 @@
 
 #include <QComboBox>
 #include <QDateEdit>
+#include <QDoubleSpinBox>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <memory>
@@ -39,15 +42,22 @@ struct ManualTradingTab::State final {
   QPushButton *startDate = nullptr;
   QPushButton *randomDay = nullptr;
   QLabel *status = nullptr;
+  QDoubleSpinBox *capital = nullptr;
+  QSpinBox *quantity = nullptr;
+  QPushButton *buy = nullptr;
+  QPushButton *close = nullptr;
+  QLabel *accountSummary = nullptr;
   QtChartsCandlestickView *chart = nullptr;
   QTimer *timer = nullptr;
   QFutureWatcher<bte::core::Result<bte::bindings::ManualTradingData>> *watcher =
       nullptr;
   std::optional<bte::bindings::ManualTradingData> data;
+  std::unique_ptr<bte::bindings::ManualTradingSession> execution;
   std::size_t windowStart = 0;
   std::size_t reached = 0;
   bool blind = false;
   bool playing = false;
+  bool orderPending = false;
 };
 
 ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
@@ -70,12 +80,20 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   state_->date->setCalendarPopup(true);
   state_->date->setDisplayFormat("yyyy-MM-dd");
   state_->date->setDate(QDate{2024, 1, 1});
+  state_->capital = std::make_unique<QDoubleSpinBox>(this).release();
+  state_->capital->setObjectName("manualTradingCapitalSpinBox");
+  state_->capital->setAccessibleName(tr("Initial capital in US dollars"));
+  state_->capital->setPrefix("$ ");
+  state_->capital->setDecimals(2);
+  state_->capital->setRange(0.01, 1'000'000'000.00);
+  state_->capital->setValue(10'000.00);
   state_->startDate = std::make_unique<QPushButton>(tr("Select Date"), this).release();
   state_->startDate->setObjectName("manualTradingSelectDateButton");
   state_->randomDay =
       std::make_unique<QPushButton>(tr("Random Day (Blind)"), this).release();
   state_->randomDay->setObjectName("manualTradingRandomDayButton");
   setup->addWidget(state_->symbol, 1);
+  setup->addWidget(state_->capital);
   setup->addWidget(state_->date);
   setup->addWidget(state_->startDate);
   setup->addWidget(state_->randomDay);
@@ -100,11 +118,39 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   controls->addWidget(state_->status, 1);
   layout->addLayout(controls);
 
+  auto *workspace = std::make_unique<QHBoxLayout>().release();
   state_->chart =
       std::make_unique<QtChartsCandlestickView>(this).release();
   state_->chart->setObjectName("manualTradingChart");
   state_->chart->setAccessibleName(tr("Manual Trading chart"));
-  layout->addWidget(state_->chart, 1);
+  workspace->addWidget(state_->chart, 4);
+  auto *ticket = std::make_unique<QVBoxLayout>().release();
+  auto *ticketTitle = std::make_unique<QLabel>(tr("Order Ticket"), this).release();
+  ticketTitle->setObjectName("manualTradingOrderTicketTitle");
+  ticket->addWidget(ticketTitle);
+  state_->quantity = std::make_unique<QSpinBox>(this).release();
+  state_->quantity->setObjectName("manualTradingQuantitySpinBox");
+  state_->quantity->setAccessibleName(tr("Order quantity in whole shares"));
+  state_->quantity->setRange(1, 1'000'000'000);
+  state_->quantity->setValue(1);
+  ticket->addWidget(state_->quantity);
+  state_->buy = std::make_unique<QPushButton>(tr("Buy"), this).release();
+  state_->buy->setObjectName("manualTradingBuyButton");
+  ticket->addWidget(state_->buy);
+  state_->close =
+      std::make_unique<QPushButton>(tr("Close Position"), this).release();
+  state_->close->setObjectName("manualTradingCloseButton");
+  ticket->addWidget(state_->close);
+  state_->accountSummary =
+      std::make_unique<QLabel>(tr("Start a session to see account values."), this)
+          .release();
+  state_->accountSummary->setObjectName("manualTradingAccountSummary");
+  state_->accountSummary->setAccessibleName(tr("Account summary"));
+  state_->accountSummary->setWordWrap(true);
+  ticket->addWidget(state_->accountSummary);
+  ticket->addStretch(1);
+  workspace->addLayout(ticket, 1);
+  layout->addLayout(workspace, 1);
   state_->timer = std::make_unique<QTimer>(this).release();
   state_->timer->setTimerType(Qt::PreciseTimer);
   state_->watcher =
@@ -118,6 +164,10 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
           &ManualTradingTab::loadRandomDay);
   connect(state_->step, &QPushButton::clicked, this,
           &ManualTradingTab::advanceOneBar);
+  connect(state_->buy, &QPushButton::clicked, this,
+          &ManualTradingTab::submitBuy);
+  connect(state_->close, &QPushButton::clicked, this,
+          &ManualTradingTab::submitClose);
   connect(state_->play, &QPushButton::clicked, this, [this] {
     state_->playing = !state_->playing;
     state_->play->setText(state_->playing ? tr("Pause") : tr("Play"));
@@ -142,6 +192,10 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
           });
   state_->play->setEnabled(false);
   state_->step->setEnabled(false);
+  state_->capital->setEnabled(true);
+  state_->quantity->setEnabled(false);
+  state_->buy->setEnabled(false);
+  state_->close->setEnabled(false);
   state_->startDate->setEnabled(!state_->snapshotId.empty());
   state_->randomDay->setEnabled(!state_->snapshotId.empty());
 }
@@ -221,6 +275,25 @@ void ManualTradingTab::onLoaded() {
     state_->step->setEnabled(false);
     return;
   }
+  const auto initialCapital = static_cast<std::int64_t>(
+      std::llround(state_->capital->value() * 1'000'000.0));
+  auto execution = bte::bindings::ManualTradingSession::start(
+      state_->data->bars, start.value().barIndex, initialCapital);
+  if (!execution.ok()) {
+    state_->status->setText(tr("Unable to start session: %1")
+                                .arg(QString::fromStdString(
+                                    execution.error().message)));
+    state_->data.reset();
+    state_->play->setEnabled(false);
+    state_->step->setEnabled(false);
+    return;
+  }
+  state_->execution = std::move(execution).value();
+  state_->capital->setEnabled(false);
+  state_->symbol->setEnabled(false);
+  state_->date->setEnabled(false);
+  state_->startDate->setEnabled(false);
+  state_->randomDay->setEnabled(false);
   state_->windowStart = start.value().barIndex > 200U
                             ? start.value().barIndex - 200U
                             : 0U;
@@ -236,20 +309,90 @@ void ManualTradingTab::onLoaded() {
   state_->chart->followLatest();
   state_->play->setEnabled(true);
   state_->step->setEnabled(true);
+  state_->quantity->setEnabled(true);
+  state_->buy->setEnabled(true);
+  updateAccountSummary();
   updateStatus();
 }
 
 void ManualTradingTab::advanceOneBar() {
-  if (!state_->data.has_value() ||
-      state_->reached >= state_->data->bars.size() - state_->windowStart) {
+  if (!state_->data.has_value() || !state_->execution) {
+    return;
+  }
+  const auto advanced = state_->execution->advance();
+  if (!advanced.ok()) {
     state_->timer->stop();
     state_->playing = false;
     state_->play->setText(tr("Play"));
     return;
   }
-  ++state_->reached;
+  state_->orderPending = false;
+  state_->reached = advanced.value().currentBarIndex - state_->windowStart + 1U;
   state_->chart->setReachedBarCount(state_->reached);
+  state_->play->setEnabled(advanced.value().hasNextBar);
+  state_->step->setEnabled(advanced.value().hasNextBar);
+  updateAccountSummary();
   updateStatus();
+  if (advanced.value().lastOrderRejectedInsufficientCash) {
+    state_->status->setText(tr("Order rejected: available cash is insufficient."));
+  }
+}
+
+void ManualTradingTab::submitBuy() {
+  if (!state_->execution || state_->orderPending) {
+    return;
+  }
+  const auto accepted =
+      state_->execution->buy(static_cast<std::int64_t>(state_->quantity->value()));
+  if (!accepted.ok()) {
+    state_->status->setText(tr("Buy rejected: %1")
+                                .arg(QString::fromStdString(
+                                    accepted.error().message)));
+    return;
+  }
+  state_->orderPending = true;
+  state_->buy->setEnabled(false);
+  state_->close->setEnabled(false);
+  state_->status->setText(tr("Market buy queued for the next actual bar open."));
+}
+
+void ManualTradingTab::submitClose() {
+  if (!state_->execution || state_->orderPending) {
+    return;
+  }
+  const auto accepted = state_->execution->closePosition();
+  if (!accepted.ok()) {
+    state_->status->setText(tr("Close rejected: %1")
+                                .arg(QString::fromStdString(
+                                    accepted.error().message)));
+    return;
+  }
+  state_->orderPending = true;
+  state_->buy->setEnabled(false);
+  state_->close->setEnabled(false);
+  state_->status->setText(tr("Market close queued for the next actual bar open."));
+}
+
+void ManualTradingTab::updateAccountSummary() {
+  if (!state_->execution) {
+    return;
+  }
+  const auto account = state_->execution->snapshot();
+  const auto dollars = [](const std::int64_t microdollars) {
+    return QString{"$%1"}.arg(static_cast<double>(microdollars) / 1'000'000.0,
+                               0, 'f', 2);
+  };
+  state_->accountSummary->setText(
+      tr("Cash: %1\nEquity: %2\nPosition: %3 shares\nRealized P&L: %4\nUnrealized P&L: %5")
+          .arg(dollars(account.cashMicrodollars))
+          .arg(dollars(account.equityMicrodollars))
+          .arg(static_cast<qlonglong>(account.positionShares))
+          .arg(dollars(account.realizedPnlMicrodollars))
+          .arg(dollars(account.unrealizedPnlMicrodollars)));
+  const bool canTrade = account.hasNextBar && !state_->orderPending;
+  state_->buy->setEnabled(canTrade && account.positionShares == 0);
+  state_->close->setEnabled(canTrade && account.positionShares > 0);
+  state_->quantity->setEnabled(canTrade && account.positionShares == 0);
 }
 
 void ManualTradingTab::updateStatus() {
