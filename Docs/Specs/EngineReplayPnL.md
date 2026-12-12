@@ -39,6 +39,13 @@ are not evidence that the complete engine contract below is implemented. The
 starter slice remains single-order. The removed legacy JSON summary is not part
 of the durable result contract.
 
+Historical Manual Trading is a separate accepted execution mode and remains
+under implementation. Its committed contract is in
+[`ManualTradingResults.md`](ManualTradingResults.md): Result schema 4 owns the
+typed manual ledger while schemas 2/3 retain their existing reader and hash
+contracts. The current frontend, indicator and in-memory execution slices do
+not yet constitute durable Manual Trading Results or release acceptance.
+
 Task 17's previous-data-day close condition is implemented in the limited
 Selectable Conditions path and was merged in PR #81. It uses the previous
 available UTC date's last source close from the same immutable snapshot,

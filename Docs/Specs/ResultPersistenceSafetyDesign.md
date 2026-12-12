@@ -22,12 +22,17 @@ canonical identity.
 
 - Retain SQLite 3.53.4, the pinned manifest and existing module dependency graph.
 - Keep backend code Qt-independent and SQLite private to Results/Data.
-- Keep canonical result schema 2, framing, numeric policy, record order and
-  successful-run hashes unchanged. Lease metadata is operational, not canonical.
+- Keep canonical Result schemas 2 and 3, framing, numeric policy, record order
+  and successful-run hashes unchanged. Lease metadata is operational, not
+  canonical.
 - Apply the completed-bar protocol to the implemented single-symbol starter
   and selectable Engine paths. Do not claim general multi-symbol execution.
-- No new strategy execution, resume-from-crash execution, official session
-  calendar, provider integration or financial record families.
+- Do not add Manual Trading records to schema 2/3. Schema 4 adds the separate
+  typed Manual Trading event stream and follows the same lease, pin-before-
+  visibility, transactional commit and committed-prefix recovery guarantees
+  specified in [`ManualTradingResults.md`](ManualTradingResults.md).
+- No resume-from-crash execution, official session calendar or provider
+  integration is introduced by the Manual Trading schema.
 - Preserve legacy unleased Staging and report it. Do not auto-delete, move,
   quarantine, finalize or release its references.
 - Concurrent supported processes must all use this protocol. It cannot prevent

@@ -266,18 +266,19 @@ hash framing is frozen. Exposing blind sessions through an ordinary timestamp
 rendering path was rejected because catalog or replay navigation could reveal
 the answer without user consent.
 
-**Consequences.** Before implementation, the owning specifications must define
-the new major's exact fields, framing, validation, recovery, and migration
-policy. Existing readers must continue accepting the immediately previous
-released schema under its original validator. End-to-end tests must cover
-committed-prefix recovery, cross-speed determinism, and every presentation path
-that can reveal blind timestamps. Public release remains subject to the
-existing immutable-data rights and split-manifest gates.
+**Consequences.** Schema 4's exact fields, framing, validation, recovery, and
+compatibility contract is defined in the Manual Trading Results specification.
+Existing readers must continue accepting schemas 2 and 3 under their original
+validators. End-to-end tests must cover committed-prefix recovery, cross-speed
+determinism, and every presentation path that can reveal blind timestamps.
+Public release remains subject to the existing immutable-data rights and
+split-manifest gates.
 
 **Owning specification.** [`Architecture.md`](../Specs/Architecture.md),
 [`FrontendQt.md`](../Specs/FrontendQt.md),
 [`BacktestReplayProduct.md`](../Specs/BacktestReplayProduct.md),
 [`EngineReplayPnL.md`](../Specs/EngineReplayPnL.md), and
+[`ManualTradingResults.md`](../Specs/ManualTradingResults.md),
 [`ResultPersistenceSafetyDesign.md`](../Specs/ResultPersistenceSafetyDesign.md).
 
 ## Published snapshot retention

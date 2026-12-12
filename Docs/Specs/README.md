@@ -16,6 +16,7 @@ Start with the overview, then read the owning subsystem specification.
 | [`StrategyAuthoring.md`](StrategyAuthoring.md) | Selectable Conditions and trusted-local Python strategy contracts |
 | [`Indicators.md`](Indicators.md) | Deterministic streaming indicators |
 | [`EngineReplayPnL.md`](EngineReplayPnL.md) | Execution, fills, accounting, metrics, durable results, and replay |
+| [`ManualTradingResults.md`](ManualTradingResults.md) | Schema-4 Manual Trading identity, typed ledger, recovery, and masked review |
 | [`BuildDistribution.md`](BuildDistribution.md) | Supported release artifacts, packaging, and release blockers |
 | [`CiDevFlow.md`](CiDevFlow.md) | Implemented and planned checks and public-behavior test policy |
 | [`BacktestReplayProduct.md`](BacktestReplayProduct.md) | User workflows for strategy storage, backtests, results, and replay |
@@ -28,7 +29,8 @@ specification, and changes to it require a separate maintainer review.
 
 [`ResultPersistenceSafetyDesign.md`](ResultPersistenceSafetyDesign.md) records
 the implemented transaction, writer-ownership, recovery, and compatibility
-contracts for durable Backtest Results.
+contracts for durable Backtest Results. The accepted Manual Trading schema-4
+extension is defined in [`ManualTradingResults.md`](ManualTradingResults.md).
 
 ## Accepted foundations
 
