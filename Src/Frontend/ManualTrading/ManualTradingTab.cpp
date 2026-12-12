@@ -62,6 +62,7 @@ struct ManualTradingTab::State final {
   bool blind = false;
   bool playing = false;
   bool orderPending = false;
+  bool updatingProtectionControls = false;
 };
 
 ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
@@ -198,6 +199,18 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
           &ManualTradingTab::submitProtection);
   connect(state_->removeProtection, &QPushButton::clicked, this,
           &ManualTradingTab::removeProtection);
+  const auto pauseForProtectionEdit = [this] {
+    if (state_->updatingProtectionControls) {
+      return;
+    }
+    state_->timer->stop();
+    state_->playing = false;
+    state_->play->setText(tr("Play"));
+  };
+  connect(state_->stopLoss, qOverload<double>(&QDoubleSpinBox::valueChanged),
+          this, pauseForProtectionEdit);
+  connect(state_->takeProfit, qOverload<double>(&QDoubleSpinBox::valueChanged),
+          this, pauseForProtectionEdit);
   connect(state_->play, &QPushButton::clicked, this, [this] {
     state_->playing = !state_->playing;
     state_->play->setText(state_->playing ? tr("Pause") : tr("Play"));
@@ -219,6 +232,48 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
             if (state_->playing) {
               state_->timer->start(index == 0 ? 1000 : (index == 1 ? 500 : 200));
             }
+          });
+  connect(state_->chart, &QtChartsCandlestickView::protectionDragStarted,
+          this, [this] {
+            state_->timer->stop();
+            state_->playing = false;
+            state_->play->setText(tr("Play"));
+          });
+  connect(state_->chart, &QtChartsCandlestickView::protectionPriceDropped,
+          this, [this](const bool isStopLoss, const double price) {
+            if (!state_->execution || state_->orderPending) {
+              updateAccountSummary();
+              return;
+            }
+            const auto current = state_->execution->snapshot();
+            auto stop = current.stopLossNanodollars;
+            auto target = current.takeProfitNanodollars;
+            const auto snappedPrice = std::llround(price * 100.0) *
+                                      std::int64_t{10'000'000};
+            if (isStopLoss) {
+              stop = snappedPrice;
+            } else {
+              target = snappedPrice;
+            }
+            const auto accepted = state_->execution->setProtection(stop, target);
+            if (!accepted.ok()) {
+              state_->chart->setProtectionPrices(
+                  current.stopLossNanodollars.has_value()
+                      ? std::optional<double>{static_cast<double>(
+                            current.stopLossNanodollars.value()) /
+                                               1'000'000'000.0}
+                      : std::nullopt,
+                  current.takeProfitNanodollars.has_value()
+                      ? std::optional<double>{static_cast<double>(
+                            current.takeProfitNanodollars.value()) /
+                                               1'000'000'000.0}
+                      : std::nullopt);
+              state_->status->setText(tr("Protection edit rejected: %1")
+                                          .arg(QString::fromStdString(
+                                              accepted.error().message)));
+              return;
+            }
+            updateAccountSummary();
           });
   state_->play->setEnabled(false);
   state_->step->setEnabled(false);
@@ -466,6 +521,17 @@ void ManualTradingTab::updateAccountSummary() {
     return;
   }
   const auto account = state_->execution->snapshot();
+  state_->chart->setProtectionPrices(
+      account.stopLossNanodollars.has_value()
+          ? std::optional<double>{static_cast<double>(
+                account.stopLossNanodollars.value()) /
+                                   1'000'000'000.0}
+          : std::nullopt,
+      account.takeProfitNanodollars.has_value()
+          ? std::optional<double>{static_cast<double>(
+                account.takeProfitNanodollars.value()) /
+                                   1'000'000'000.0}
+          : std::nullopt);
   const auto dollars = [](const std::int64_t microdollars) {
     return QString{"$%1"}.arg(static_cast<double>(microdollars) / 1'000'000.0,
                                0, 'f', 2);
@@ -477,6 +543,7 @@ void ManualTradingTab::updateAccountSummary() {
           .arg(static_cast<qlonglong>(account.positionShares))
           .arg(dollars(account.realizedPnlMicrodollars))
           .arg(dollars(account.unrealizedPnlMicrodollars));
+  state_->updatingProtectionControls = true;
   if (account.stopLossNanodollars.has_value()) {
     const auto price = static_cast<double>(
                            account.stopLossNanodollars.value()) /
@@ -495,6 +562,7 @@ void ManualTradingTab::updateAccountSummary() {
   } else {
     state_->takeProfit->setValue(0.0);
   }
+  state_->updatingProtectionControls = false;
   if (account.protectionAmbiguityWarning) {
     summary += tr("\nBoth protection levels touched; stop priority applied.");
   }

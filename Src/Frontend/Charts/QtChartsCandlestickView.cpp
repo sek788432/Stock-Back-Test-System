@@ -10,6 +10,7 @@
 #include <QColor>
 #include <QDateTime>
 #include <QDateTimeAxis>
+#include <QKeyEvent>
 #include <QEvent> // IWYU pragma: keep
 #include <QFrame>
 #include <QGraphicsLayout>
@@ -112,6 +113,15 @@ protected:
 
   void mousePressEvent(QMouseEvent *event) override {
     const auto scenePos = mapToScene(event->pos());
+    if (event->button() == Qt::LeftButton) {
+      const auto protection = owner_.protectionLineAt(scenePos);
+      if (protection.has_value()) {
+        draggingProtectionIsStopLoss_ = protection.value();
+        emit owner_.protectionDragStarted();
+        event->accept();
+        return;
+      }
+    }
     if (event->button() == Qt::LeftButton &&
         chart()->plotArea().contains(scenePos)) {
       panning_ = true;
@@ -124,6 +134,12 @@ protected:
   }
 
   void mouseMoveEvent(QMouseEvent *event) override {
+    if (draggingProtectionIsStopLoss_.has_value()) {
+      owner_.updateProtectionPreview(draggingProtectionIsStopLoss_.value(),
+                                     mapToScene(event->pos()));
+      event->accept();
+      return;
+    }
     if (panning_) {
       const auto delta = event->pos() - lastPanPos_;
       owner_.panByPixels(-static_cast<double>(delta.x()));
@@ -137,6 +153,23 @@ protected:
   }
 
   void mouseReleaseEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::LeftButton &&
+        draggingProtectionIsStopLoss_.has_value()) {
+      const auto scenePosition = mapToScene(event->pos());
+      const auto isStopLoss = draggingProtectionIsStopLoss_.value();
+      draggingProtectionIsStopLoss_.reset();
+      if (chart()->plotArea().contains(scenePosition)) {
+        const auto price = isStopLoss ? owner_.stopLossPrice_
+                                      : owner_.takeProfitPrice_;
+        if (price.has_value()) {
+          emit owner_.protectionPriceDropped(isStopLoss, price.value());
+        }
+      } else {
+        owner_.cancelProtectionPreview();
+      }
+      event->accept();
+      return;
+    }
     if (event->button() == Qt::LeftButton && panning_) {
       panning_ = false;
       unsetCursor();
@@ -144,6 +177,17 @@ protected:
       return;
     }
     QChartView::mouseReleaseEvent(event);
+  }
+
+  void keyPressEvent(QKeyEvent *event) override {
+    if (event->key() == Qt::Key_Escape &&
+        draggingProtectionIsStopLoss_.has_value()) {
+      draggingProtectionIsStopLoss_.reset();
+      owner_.cancelProtectionPreview();
+      event->accept();
+      return;
+    }
+    QChartView::keyPressEvent(event);
   }
 
   void leaveEvent(QEvent *event) override {
@@ -154,6 +198,7 @@ protected:
 
 private:
   QtChartsCandlestickView &owner_;
+  std::optional<bool> draggingProtectionIsStopLoss_;
   void updateCrosshair(const QPointF &scenePos) {
     const auto plot = chart()->plotArea();
     if (!plot.contains(scenePos)) {
@@ -515,6 +560,8 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
           std::make_unique<QChartView>(volumeChart_, this).release()),
       candles_(std::make_unique<QCandlestickSeries>(chart_).release()),
       volume_(std::make_unique<QLineSeries>(volumeChart_).release()),
+      stopLossLine_(std::make_unique<QLineSeries>(chart_).release()),
+      takeProfitLine_(std::make_unique<QLineSeries>(chart_).release()),
       buyMarkers_(std::make_unique<QScatterSeries>(chart_).release()),
       sellMarkers_(std::make_unique<QScatterSeries>(chart_).release()),
       axisX_(std::make_unique<QDateTimeAxis>(chart_).release()),
@@ -533,6 +580,12 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   candles_->setCapsWidth(0.22);
   volume_->setName(tr("Volume"));
   volume_->setColor(QColor{70, 145, 181, 150});
+  stopLossLine_->setName(tr("Stop Loss"));
+  stopLossLine_->setPen(QPen{QColor{244, 63, 94}, 2.0, Qt::DashLine});
+  stopLossLine_->setObjectName("manualTradingStopLossLine");
+  takeProfitLine_->setName(tr("Take Profit"));
+  takeProfitLine_->setPen(QPen{QColor{52, 211, 153}, 2.0, Qt::DashLine});
+  takeProfitLine_->setObjectName("manualTradingTakeProfitLine");
   buyMarkers_->setObjectName("replayBuyMarkers");
   buyMarkers_->setName(tr("Buy ▲"));
   buyMarkers_->setColor(QColor{52, 211, 153});
@@ -550,6 +603,8 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   volumeChart_->addSeries(volume_);
   chart_->addSeries(buyMarkers_);
   chart_->addSeries(sellMarkers_);
+  chart_->addSeries(stopLossLine_);
+  chart_->addSeries(takeProfitLine_);
   chart_->legend()->setVisible(true);
   chart_->legend()->setLabelColor(QColor{198, 220, 239});
   chart_->setBackgroundBrush(QColor{6, 18, 28});
@@ -568,6 +623,12 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   buyMarkers_->attachAxis(axisY_);
   sellMarkers_->attachAxis(axisX_);
   sellMarkers_->attachAxis(axisY_);
+  stopLossLine_->attachAxis(axisX_);
+  stopLossLine_->attachAxis(axisY_);
+  takeProfitLine_->attachAxis(axisX_);
+  takeProfitLine_->attachAxis(axisY_);
+  stopLossLine_->setVisible(false);
+  takeProfitLine_->setVisible(false);
 
   axisX_->setFormat("yyyy-MM-dd hh:mm");
   volumeAxisX_->setFormat(axisX_->format());
@@ -748,6 +809,85 @@ void QtChartsCandlestickView::setBlindDateMask(
                                : std::min(startingBarIndex, bars_.size() - 1U);
   updateAccessibleSummary();
   arrangeUtcTimeLabels();
+}
+
+void QtChartsCandlestickView::setProtectionPrices(
+    const std::optional<double> stopLoss,
+    const std::optional<double> takeProfit) {
+  stopLossPrice_ = stopLoss;
+  takeProfitPrice_ = takeProfit;
+  originalStopLossPrice_ = stopLoss;
+  originalTakeProfitPrice_ = takeProfit;
+  refreshProtectionSeries();
+}
+
+std::optional<bool> QtChartsCandlestickView::protectionLineAt(
+    const QPointF &scenePosition) const {
+  if (!chart_->plotArea().contains(scenePosition) ||
+      chart_->plotArea().height() <= 0.0) {
+    return std::nullopt;
+  }
+  const auto yForPrice = [this](const double price) {
+    const auto range = axisY_->max() - axisY_->min();
+    return chart_->plotArea().bottom() -
+           (price - axisY_->min()) / range * chart_->plotArea().height();
+  };
+  const auto stopDistance = stopLossPrice_.has_value()
+                                ? std::abs(scenePosition.y() -
+                                           yForPrice(stopLossPrice_.value()))
+                                : std::numeric_limits<double>::max();
+  const auto targetDistance = takeProfitPrice_.has_value()
+                                  ? std::abs(scenePosition.y() -
+                                             yForPrice(takeProfitPrice_.value()))
+                                  : std::numeric_limits<double>::max();
+  if (std::min(stopDistance, targetDistance) > 8.0) {
+    return std::nullopt;
+  }
+  return stopDistance <= targetDistance;
+}
+
+void QtChartsCandlestickView::updateProtectionPreview(
+    const bool isStopLoss, const QPointF &scenePosition) {
+  const auto plot = chart_->plotArea();
+  if (!plot.contains(scenePosition) || plot.height() <= 0.0) {
+    return;
+  }
+  const auto fraction = std::clamp((plot.bottom() - scenePosition.y()) /
+                                       plot.height(),
+                                   0.0, 1.0);
+  const auto rawPrice = axisY_->min() + fraction *
+                                           (axisY_->max() - axisY_->min());
+  const auto snappedPrice = std::nearbyint(rawPrice * 100.0) / 100.0;
+  if (isStopLoss) {
+    stopLossPrice_ = snappedPrice;
+  } else {
+    takeProfitPrice_ = snappedPrice;
+  }
+  refreshProtectionSeries();
+}
+
+void QtChartsCandlestickView::cancelProtectionPreview() {
+  stopLossPrice_ = originalStopLossPrice_;
+  takeProfitPrice_ = originalTakeProfitPrice_;
+  refreshProtectionSeries();
+}
+
+void QtChartsCandlestickView::refreshProtectionSeries() {
+  const auto minimum = axisX_->min().toMSecsSinceEpoch();
+  const auto maximum = axisX_->max().toMSecsSinceEpoch();
+  const auto update = [minimum, maximum](QLineSeries &series,
+                                         const std::optional<double> price) {
+    if (!price.has_value()) {
+      series.clear();
+      series.setVisible(false);
+      return;
+    }
+    series.replace({QPointF{static_cast<qreal>(minimum), price.value()},
+                    QPointF{static_cast<qreal>(maximum), price.value()}});
+    series.setVisible(true);
+  };
+  update(*stopLossLine_, stopLossPrice_);
+  update(*takeProfitLine_, takeProfitPrice_);
 }
 
 void QtChartsCandlestickView::updateAccessibleSummary() {
@@ -1136,6 +1276,7 @@ void QtChartsCandlestickView::resetAxes() {
   volumeBarLayer_->arrange();
   markerLayer_->arrange();
   updateFutureDataMasks();
+  refreshProtectionSeries();
 }
 
 void QtChartsCandlestickView::updatePresentedMarkerSeries() {

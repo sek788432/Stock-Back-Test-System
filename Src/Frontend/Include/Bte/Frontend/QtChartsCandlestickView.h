@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span> // IWYU pragma: keep
 #include <unordered_map>
 #include <vector>
@@ -54,6 +55,8 @@ public:
   void clearMarkers() override;
   void setEmptyStateMessage(const QString &message);
   void setBlindDateMask(bool enabled, std::size_t startingBarIndex = 0);
+  void setProtectionPrices(std::optional<double> stopLoss,
+                           std::optional<double> takeProfit);
 
   [[nodiscard]] std::size_t candleCount() const noexcept;
   [[nodiscard]] std::size_t volumePointCount() const noexcept;
@@ -71,6 +74,8 @@ public:
 
 signals:
   void viewportModeChanged(bool followingLatest);
+  void protectionDragStarted();
+  void protectionPriceDropped(bool isStopLoss, double price);
 
 private:
   friend class InteractiveChartView;
@@ -86,6 +91,11 @@ private:
   void updateVisibleSeries();
   void updateFutureDataMasks();
   void updatePresentedMarkerSeries();
+  [[nodiscard]] std::optional<bool>
+  protectionLineAt(const QPointF &scenePosition) const;
+  void updateProtectionPreview(bool isStopLoss, const QPointF &scenePosition);
+  void cancelProtectionPreview();
+  void refreshProtectionSeries();
   void alignVolumePlot();
   void arrangeUtcTimeLabels();
 
@@ -97,6 +107,8 @@ private:
   QLabel *emptyStateLabel_ = nullptr;
   QCandlestickSeries *candles_ = nullptr;
   QLineSeries *volume_ = nullptr;
+  QLineSeries *stopLossLine_ = nullptr;
+  QLineSeries *takeProfitLine_ = nullptr;
   QScatterSeries *buyMarkers_ = nullptr;
   QScatterSeries *sellMarkers_ = nullptr;
   QDateTimeAxis *axisX_ = nullptr;
@@ -118,6 +130,10 @@ private:
   std::size_t buyFillCount_ = 0;
   std::size_t sellFillCount_ = 0;
   QString emptyStateMessage_;
+  std::optional<double> stopLossPrice_;
+  std::optional<double> takeProfitPrice_;
+  std::optional<double> originalStopLossPrice_;
+  std::optional<double> originalTakeProfitPrice_;
   std::vector<core::Bar> bars_;
   std::vector<QPointF> cachedBuyMarkerPoints_;
   std::vector<QPointF> cachedSellMarkerPoints_;

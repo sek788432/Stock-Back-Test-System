@@ -166,6 +166,7 @@ TEST(ManualTradingExecutionTest,
   ASSERT_TRUE(execution.value()->setProtection(95'000'000'000,
                                                110'000'000'000)
                   .ok());
+  ASSERT_TRUE(execution.value()->closePosition().ok());
 
   const auto closed = execution.value()->advance();
   ASSERT_TRUE(closed.ok()) << closed.error().message;
