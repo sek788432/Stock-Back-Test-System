@@ -1,0 +1,128 @@
+#include "ManualTradingResultCodec.h"
+
+#include "Bte/Core/CanonicalJson.h"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace {
+
+bte::core::Timestamp sampleTimestamp() {
+  return bte::core::Timestamp{std::chrono::sys_days{
+      std::chrono::year{2024} / std::chrono::January / 2}};
+}
+
+TEST(ManualTradingResultCodecTest, DescriptorRoundTripsWithExactSupportedPolicy) {
+  const bte::results::ManualTradingDescriptor descriptor{
+      .modeVersion = 1,
+      .startMode = bte::results::ManualTradingStartMode::randomDayBlind,
+      .resolvedStartBarIndex = 12,
+      .resolvedStartTimestamp = sampleTimestamp(),
+      .initialCapitalMicrodollars = 12'345'000'000,
+  };
+  const auto encoded =
+      bte::results::detail::serializeManualTradingDescriptor(descriptor);
+  ASSERT_TRUE(encoded.ok()) << encoded.error().message;
+  const auto decoded =
+      bte::results::detail::parseManualTradingDescriptor(encoded.value());
+  ASSERT_TRUE(decoded.ok()) << decoded.error().message;
+  EXPECT_EQ(decoded.value(), descriptor);
+}
+
+TEST(ManualTradingResultCodecTest, AllTypedRecordVariantsRoundTrip) {
+  using namespace bte::results;
+  const std::array<ManualTradingRecordPayload, 6> payloads{
+      ManualTradingActionRecord{
+          .actionOrdinal = 0,
+          .sourceBarIndex = 12,
+          .effectiveBarIndex = 13,
+          .kind = ManualTradingActionKind::buyShares,
+          .orderId = "order-1",
+          .side = OrderSide::buy,
+          .quantityShares = 5},
+      ManualTradingOrderRecord{
+          .orderId = "order-1",
+          .revision = 1,
+          .role = ManualTradingOrderRole::entry,
+          .side = OrderSide::buy,
+          .type = ManualTradingOrderType::market,
+          .quantityShares = 5,
+          .activationBarIndex = 13,
+          .status = ManualTradingOrderStatus::filled},
+      ManualTradingFillRecord{
+          .fillId = "fill-1",
+          .orderId = "order-1",
+          .sourceBarIndex = 13,
+          .side = OrderSide::buy,
+          .quantityShares = 5,
+          .priceNanodollars = 10'010'000'000,
+          .notionalMicrodollars = 50'050'000,
+          .feeMicrodollars = 0,
+          .slippageMicrodollars = 50'000,
+          .reason = ManualTradingFillReason::nextBarOpen},
+      ManualTradingPortfolioRecord{
+          .sourceBarIndex = 13,
+          .cashMicrodollars = 49'950'000,
+          .positionShares = 5,
+          .openBasisMicrodollars = 50'050'000,
+          .markPriceNanodollars = 10'000'000'000,
+          .marketValueMicrodollars = 50'000'000,
+          .equityMicrodollars = 99'950'000,
+          .realizedPnlMicrodollars = 0,
+          .unrealizedPnlMicrodollars = -50'000,
+          .totalPnlMicrodollars = -50'000,
+          .returnPartsPerBillion = -500'000},
+      ManualTradingWarningRecord{.sourceBarIndex = 13,
+                                 .code = "ambiguous-protection",
+                                 .text = "Stop executed when both levels touched"},
+      ManualTradingTerminalRecord{
+          .reason = ManualTradingTerminalReason::userEnded,
+          .finalBarIndex = 13}};
+
+  for (std::size_t index = 0; index < payloads.size(); ++index) {
+    const ManualTradingRecord record{.sequence = index,
+                                     .timestamp = sampleTimestamp(),
+                                     .payload = payloads.at(index)};
+    const auto encoded = detail::serializeManualTradingRecord(record);
+    ASSERT_TRUE(encoded.ok()) << encoded.error().message;
+    const auto decoded = detail::parseManualTradingRecord(
+        record.sequence, record.timestamp, encoded.value());
+    ASSERT_TRUE(decoded.ok()) << decoded.error().message << " JSON: "
+                              << encoded.value();
+    EXPECT_EQ(decoded.value(), record);
+  }
+}
+
+TEST(ManualTradingResultCodecTest, RejectsUnknownFieldsAndUnsupportedPolicies) {
+  using namespace bte::results;
+  ManualTradingRecord record{.sequence = 0,
+                             .timestamp = sampleTimestamp(),
+                             .payload = ManualTradingWarningRecord{
+                                 .sourceBarIndex = 1,
+                                 .code = "test",
+                                 .text = "warning"}};
+  const auto encoded = detail::serializeManualTradingRecord(record);
+  ASSERT_TRUE(encoded.ok());
+  auto parsed = bte::core::parseCanonicalJson(encoded.value());
+  ASSERT_TRUE(parsed.ok());
+  auto document = parsed.value();
+  document["unexpected"] = true;
+  const auto malformed = bte::core::serializeCanonicalJson(document);
+  ASSERT_TRUE(malformed.ok());
+  EXPECT_FALSE(detail::parseManualTradingRecord(
+                   record.sequence, record.timestamp, malformed.value())
+                   .ok());
+
+  auto unsupported = ManualTradingDescriptor{};
+  unsupported.pricePolicy = "unknown-policy";
+  EXPECT_FALSE(detail::serializeManualTradingDescriptor(unsupported).ok());
+}
+
+} // namespace

@@ -41,7 +41,8 @@ gtest_discover_tests(bte_data_tests DISCOVERY_TIMEOUT 30)
 
 add_executable(
   bte_results_tests
-  Unit/Results/UnitTest_ResultStore.cpp)
+  Unit/Results/UnitTest_ResultStore.cpp
+  Unit/Results/UnitTest_ManualTradingResultCodec.cpp)
 
 target_link_libraries(
   bte_results_tests

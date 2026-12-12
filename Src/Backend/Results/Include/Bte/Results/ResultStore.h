@@ -15,6 +15,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace bte::results {
@@ -110,6 +111,155 @@ struct ResultCapabilities {
   bool operator==(const ResultCapabilities &) const = default;
 };
 
+enum class ManualTradingStartMode : std::uint8_t {
+  selectedDate,
+  randomDayBlind,
+};
+
+struct ManualTradingDescriptor final {
+  std::uint32_t modeVersion = 1;
+  ManualTradingStartMode startMode = ManualTradingStartMode::selectedDate;
+  std::uint64_t resolvedStartBarIndex = 0;
+  core::Timestamp resolvedStartTimestamp;
+  std::int64_t initialCapitalMicrodollars = 0;
+  std::string executionTimeframe = "ohlcv-1h";
+  std::string pricePolicy = "retail-zero-fee-1bp-adverse";
+  std::string numericPolicy = "fixed-point-v1";
+
+  bool operator==(const ManualTradingDescriptor &) const = default;
+};
+
+enum class ManualTradingActionKind : std::uint8_t {
+  buyShares,
+  buyCashPercent,
+  cancelOrder,
+  closePosition,
+  setProtection,
+  removeProtection,
+  endSession,
+};
+
+struct ManualTradingActionRecord final {
+  std::uint64_t actionOrdinal = 0;
+  std::uint64_t sourceBarIndex = 0;
+  std::uint64_t effectiveBarIndex = 0;
+  ManualTradingActionKind kind = ManualTradingActionKind::buyShares;
+  std::optional<std::string> orderId;
+  std::optional<OrderSide> side;
+  std::optional<std::int64_t> quantityShares;
+  std::optional<std::int32_t> percentBasisPoints;
+  std::optional<std::int64_t> stopLossNanodollars;
+  std::optional<std::int64_t> takeProfitNanodollars;
+
+  bool operator==(const ManualTradingActionRecord &) const = default;
+};
+
+enum class ManualTradingOrderRole : std::uint8_t {
+  entry,
+  discretionaryExit,
+  stopLoss,
+  takeProfit,
+};
+
+enum class ManualTradingOrderType : std::uint8_t { market, stop, limit };
+enum class ManualTradingOrderStatus : std::uint8_t {
+  working,
+  filled,
+  canceled,
+  rejected,
+};
+
+struct ManualTradingOrderRecord final {
+  std::string orderId;
+  std::uint64_t revision = 0;
+  std::optional<std::string> ocoGroupId;
+  std::optional<std::string> replacesOrderId;
+  ManualTradingOrderRole role = ManualTradingOrderRole::entry;
+  OrderSide side = OrderSide::none;
+  ManualTradingOrderType type = ManualTradingOrderType::market;
+  std::optional<std::int64_t> quantityShares;
+  std::uint64_t activationBarIndex = 0;
+  ManualTradingOrderStatus status = ManualTradingOrderStatus::working;
+  std::optional<std::string> reason;
+
+  bool operator==(const ManualTradingOrderRecord &) const = default;
+};
+
+enum class ManualTradingFillReason : std::uint8_t {
+  nextBarOpen,
+  stopOpenGap,
+  stopTouch,
+  targetOpenGap,
+  targetTouch,
+};
+
+struct ManualTradingFillRecord final {
+  std::string fillId;
+  std::string orderId;
+  std::uint64_t sourceBarIndex = 0;
+  OrderSide side = OrderSide::none;
+  std::int64_t quantityShares = 0;
+  std::int64_t priceNanodollars = 0;
+  std::int64_t notionalMicrodollars = 0;
+  std::int64_t feeMicrodollars = 0;
+  std::int64_t slippageMicrodollars = 0;
+  ManualTradingFillReason reason = ManualTradingFillReason::nextBarOpen;
+
+  bool operator==(const ManualTradingFillRecord &) const = default;
+};
+
+struct ManualTradingPortfolioRecord final {
+  std::uint64_t sourceBarIndex = 0;
+  std::int64_t cashMicrodollars = 0;
+  std::int64_t positionShares = 0;
+  std::int64_t openBasisMicrodollars = 0;
+  std::int64_t markPriceNanodollars = 0;
+  std::int64_t marketValueMicrodollars = 0;
+  std::int64_t equityMicrodollars = 0;
+  std::int64_t realizedPnlMicrodollars = 0;
+  std::int64_t unrealizedPnlMicrodollars = 0;
+  std::int64_t totalPnlMicrodollars = 0;
+  std::int64_t returnPartsPerBillion = 0;
+
+  bool operator==(const ManualTradingPortfolioRecord &) const = default;
+};
+
+struct ManualTradingWarningRecord final {
+  std::uint64_t sourceBarIndex = 0;
+  std::string code;
+  std::string text;
+
+  bool operator==(const ManualTradingWarningRecord &) const = default;
+};
+
+enum class ManualTradingTerminalReason : std::uint8_t {
+  userEnded,
+  dataExhausted,
+  interrupted,
+  canceled,
+  failed,
+};
+
+struct ManualTradingTerminalRecord final {
+  ManualTradingTerminalReason reason = ManualTradingTerminalReason::failed;
+  std::uint64_t finalBarIndex = 0;
+
+  bool operator==(const ManualTradingTerminalRecord &) const = default;
+};
+
+using ManualTradingRecordPayload =
+    std::variant<ManualTradingActionRecord, ManualTradingOrderRecord,
+                 ManualTradingFillRecord, ManualTradingPortfolioRecord,
+                 ManualTradingWarningRecord, ManualTradingTerminalRecord>;
+
+struct ManualTradingRecord final {
+  std::uint64_t sequence = 0;
+  core::Timestamp timestamp;
+  ManualTradingRecordPayload payload;
+
+  bool operator==(const ManualTradingRecord &) const = default;
+};
+
 struct RunDescriptor {
   std::int64_t schemaVersion = 2;
   std::vector<std::string> universe;
@@ -119,6 +269,7 @@ struct RunDescriptor {
   std::string strategyHash;
   data::DataSelectionIdentity dataSelection;
   ResultProvenance provenance{};
+  std::optional<ManualTradingDescriptor> manualTrading;
 
   bool operator==(const RunDescriptor &) const = default;
 };
@@ -194,6 +345,8 @@ struct OpenedResult {
   FinalSummary summary;
   ResultCapabilities capabilities;
   std::optional<MigrationSourceIdentity> migratedFrom;
+  std::optional<ManualTradingDescriptor> manualTrading;
+  std::vector<ManualTradingRecord> manualRecords;
 };
 
 struct OpenedResultWithData {
