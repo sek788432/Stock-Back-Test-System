@@ -8,6 +8,7 @@
 #include "Bte/Data/SegmentRetention.h"
 
 #include "ResultCatalogSummaryIndex.h"
+#include "ManualTradingResultCodec.h"
 #include "ResultProvenanceCodec.h"
 #include "ResultStoreTestHooks.h"
 
@@ -56,6 +57,7 @@ using core::serializeCanonicalJson;
 
 constexpr std::int64_t schemaTwoVersion = 2;
 constexpr std::int64_t schemaThreeVersion = 3;
+constexpr std::int64_t schemaFourVersion = 4;
 constexpr std::int64_t schemaVersion = schemaTwoVersion;
 constexpr std::string_view numericPolicy = "fixed-point-v1";
 constexpr std::string_view aggregationPolicy = "utcCalendarDayV1";
@@ -101,6 +103,9 @@ capabilitiesFor(const RunDescriptor &descriptor) {
   if (descriptor.schemaVersion == schemaThreeVersion &&
       descriptor.provenance.strategyMode == StrategyMode::python) {
     capabilities.strategyLogs = true;
+  }
+  if (descriptor.schemaVersion == schemaFourVersion) {
+    capabilities.trades = true;
   }
   return capabilities;
 }
@@ -1108,7 +1113,8 @@ validateSchemaThreeProvenance(const RunDescriptor &descriptor) {
 
 core::Result<void> validateDescriptor(const RunDescriptor &descriptor) {
   const auto supportedSchema = descriptor.schemaVersion == schemaTwoVersion ||
-                               descriptor.schemaVersion == schemaThreeVersion;
+                               descriptor.schemaVersion == schemaThreeVersion ||
+                               descriptor.schemaVersion == schemaFourVersion;
   if (descriptor.universe.empty() ||
       descriptor.range.start >= descriptor.range.end ||
       descriptor.initialCapitalMicrodollars <= 0 ||
@@ -1119,6 +1125,28 @@ core::Result<void> validateDescriptor(const RunDescriptor &descriptor) {
       descriptor.dataSelection.spans.empty()) {
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Run descriptor is invalid");
+  }
+  if ((descriptor.schemaVersion == schemaFourVersion) !=
+          descriptor.manualTrading.has_value() ||
+      (descriptor.schemaVersion == schemaFourVersion &&
+       (descriptor.strategyId != "manual-trading" ||
+        descriptor.manualTrading->initialCapitalMicrodollars !=
+            descriptor.initialCapitalMicrodollars ||
+        descriptor.manualTrading->resolvedStartTimestamp <
+            descriptor.range.start ||
+        descriptor.manualTrading->resolvedStartTimestamp >=
+            descriptor.range.end)) ||
+      (descriptor.schemaVersion != schemaFourVersion &&
+       descriptor.manualTrading.has_value())) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Manual Trading Result descriptor is invalid");
+  }
+  if (descriptor.manualTrading.has_value()) {
+    const auto serialized = detail::serializeManualTradingDescriptor(
+        descriptor.manualTrading.value());
+    if (!serialized.ok()) {
+      return serialized.error();
+    }
   }
   auto universe = descriptor.universe;
   std::ranges::sort(universe);
@@ -1765,12 +1793,126 @@ core::Result<std::string> canonicalHashSchemaThree(
   return digest.finalize();
 }
 
+core::Result<std::string> canonicalHashSchemaFour(
+    const RunDescriptor &descriptor,
+    const std::vector<ManualTradingRecord> &records, const RunStatus status,
+    const std::string_view terminalReason, const FinalSummary &summary) {
+  if (!descriptor.manualTrading.has_value()) {
+    return core::makeError(core::ErrorCode::schemaMismatch,
+                           "Manual Trading Result descriptor is missing");
+  }
+  core::Sha256Accumulator digest;
+  constexpr std::string_view domain = "BTE-MANUAL-TRADING-RESULT";
+  digest.update(std::as_bytes(std::span{domain.data(), domain.size()}));
+  constexpr std::array<std::byte, 1> separator{std::byte{0}};
+  digest.update(separator);
+  const auto &manual = descriptor.manualTrading.value();
+  nlohmann::json spans = nlohmann::json::array();
+  for (const auto &span : descriptor.dataSelection.spans) {
+    spans.push_back({{"firstRow", std::to_string(span.firstRow)},
+                     {"firstTimestampUnixMillis",
+                      std::to_string(core::time::toUnixMillis(
+                          span.firstTimestamp))},
+                     {"lastTimestampUnixMillis",
+                      std::to_string(core::time::toUnixMillis(
+                          span.lastTimestamp))},
+                     {"rowCount", std::to_string(span.rowCount)},
+                     {"segmentHash", span.segmentHash},
+                     {"segmentId", span.segmentId},
+                     {"segmentOrdinal", span.segmentOrdinal},
+                     {"symbol", span.symbol}});
+  }
+  const nlohmann::json header{
+      {"dataSelection",
+       {{"calendarHash", descriptor.dataSelection.calendarHash},
+        {"profile", descriptor.dataSelection.profile},
+        {"snapshotId", descriptor.dataSelection.snapshotId},
+        {"spans", std::move(spans)},
+        {"splitManifestHash", descriptor.dataSelection.splitManifestHash},
+        {"timeframe", descriptor.dataSelection.timeframe}}},
+      {"executionTimeframe", manual.executionTimeframe},
+      {"initialCapitalMicrodollars",
+       std::to_string(manual.initialCapitalMicrodollars)},
+      {"modeVersion", manual.modeVersion},
+      {"numericPolicy", manual.numericPolicy},
+      {"pricePolicy", manual.pricePolicy},
+      {"rangeEndUnixMillis",
+       std::to_string(core::time::toUnixMillis(descriptor.range.end))},
+      {"rangeStartUnixMillis",
+       std::to_string(core::time::toUnixMillis(descriptor.range.start))},
+      {"resolvedStartBarIndex", manual.resolvedStartBarIndex},
+      {"resolvedStartTimestampUnixMillis",
+       std::to_string(
+           core::time::toUnixMillis(manual.resolvedStartTimestamp))},
+      {"schemaVersion", schemaFourVersion},
+      {"startMode", manual.startMode == ManualTradingStartMode::selectedDate
+                         ? "selectedDate"
+                         : "randomDayBlind"},
+      {"universe", descriptor.universe}};
+  auto updated = updateCanonicalJsonFrame(digest, 'h', header);
+  if (!updated.ok()) {
+    return updated.error();
+  }
+  const auto serializedSession =
+      detail::serializeManualTradingDescriptor(manual);
+  if (!serializedSession.ok()) {
+    return serializedSession.error();
+  }
+  auto parsedSession = parseCanonicalJson(serializedSession.value());
+  if (!parsedSession.ok()) {
+    return parsedSession.error();
+  }
+  updated = updateCanonicalJsonFrame(digest, 's', parsedSession.value());
+  if (!updated.ok()) {
+    return updated.error();
+  }
+  for (std::size_t index = 0; index < records.size(); ++index) {
+    if (records[index].sequence != index ||
+        (index > 0U && records[index - 1U].timestamp > records[index].timestamp)) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Manual Trading record order is invalid");
+    }
+    const auto serialized = detail::serializeManualTradingRecord(records[index]);
+    if (!serialized.ok()) {
+      return serialized.error();
+    }
+    auto parsed = parseCanonicalJson(serialized.value());
+    if (!parsed.ok()) {
+      return parsed.error();
+    }
+    updated = updateCanonicalJsonFrame(digest, 'm', parsed.value());
+    if (!updated.ok()) {
+      return updated.error();
+    }
+  }
+  const nlohmann::json terminal{
+      {"diagnosticsComplete", summary.diagnosticsComplete},
+      {"finalEquityMicrodollars",
+       summary.finalEquityMicrodollars.has_value()
+           ? nlohmann::json(
+                 std::to_string(summary.finalEquityMicrodollars.value()))
+           : nlohmann::json(nullptr)},
+      {"pnlMicrodollars", summary.pnlMicrodollars.has_value()
+                              ? nlohmann::json(
+                                    std::to_string(summary.pnlMicrodollars.value()))
+                              : nlohmann::json(nullptr)},
+      {"status", runStatusName(status)},
+      {"terminalReason", terminalReason},
+  };
+  updated = updateCanonicalJsonFrame(digest, 't', terminal);
+  if (!updated.ok()) {
+    return updated.error();
+  }
+  return digest.finalize();
+}
+
 core::Result<std::string>
 canonicalHash(const RunDescriptor &descriptor,
               const std::vector<CanonicalRecord> &records,
               const RunStatus status, const std::string_view terminalReason,
               const FinalSummary &summary,
-              const std::span<const CanonicalRecord> terminalTail = {}) {
+              const std::span<const CanonicalRecord> terminalTail = {},
+              const std::vector<ManualTradingRecord> &manualRecords = {}) {
   if (descriptor.schemaVersion == schemaTwoVersion) {
     return canonicalHashSchemaTwo(descriptor, records, status, terminalReason,
                                   summary, terminalTail);
@@ -1778,6 +1920,14 @@ canonicalHash(const RunDescriptor &descriptor,
   if (descriptor.schemaVersion == schemaThreeVersion) {
     return canonicalHashSchemaThree(descriptor, records, status, terminalReason,
                                     summary, terminalTail);
+  }
+  if (descriptor.schemaVersion == schemaFourVersion) {
+    if (!records.empty() || !terminalTail.empty()) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Schema-4 Results cannot contain legacy records");
+    }
+    return canonicalHashSchemaFour(descriptor, manualRecords, status,
+                                   terminalReason, summary);
   }
   return core::makeError(core::ErrorCode::schemaMismatch,
                          "Result schema version is unsupported");
@@ -2028,6 +2178,23 @@ core::Result<void> createResultTables(Database &database,
       return executed.error();
     }
   }
+  if (descriptor.schemaVersion == schemaFourVersion) {
+    for (const auto *const sql : {
+             "CREATE TABLE manual_session(canonical_json TEXT NOT NULL)",
+             "CREATE TABLE manual_records(sequence INTEGER PRIMARY KEY, "
+             "record_type TEXT NOT NULL, timestamp_ms INTEGER NOT NULL, "
+             "canonical_json TEXT NOT NULL)",
+             "CREATE TABLE manual_request_outcomes(request_id TEXT PRIMARY "
+             "KEY, payload_hash TEXT NOT NULL, first_sequence INTEGER NOT "
+             "NULL, last_sequence INTEGER NOT NULL)",
+         }) {
+      auto executed = database.execute(sql);
+      if (!executed.ok()) {
+        return executed.error();
+      }
+    }
+    return {};
+  }
   if (descriptor.schemaVersion != schemaThreeVersion) {
     return {};
   }
@@ -2209,6 +2376,22 @@ core::Result<void> createResultSchema(Database &database,
     if (!provenance.ok()) {
       return provenance.error();
     }
+  } else if (descriptor.schemaVersion == schemaFourVersion) {
+    auto serialized = detail::serializeManualTradingDescriptor(
+        descriptor.manualTrading.value());
+    if (!serialized.ok()) {
+      return serialized.error();
+    }
+    Statement manualSession;
+    const auto prepared = manualSession.prepare(
+        database, "INSERT INTO manual_session VALUES(?1)");
+    if (!prepared.ok() || !manualSession.text(1, serialized.value()).ok()) {
+      return database.error("Unable to bind Manual Trading session");
+    }
+    auto inserted = manualSession.done();
+    if (!inserted.ok()) {
+      return inserted.error();
+    }
   }
   return insertDataSpans(database, descriptor.dataSelection.spans);
 }
@@ -2259,7 +2442,8 @@ core::Result<OpenedResult> readResultFile(
   }
   const auto storedSchemaVersion = sqlite3_column_int64(meta.handle(), 0);
   if ((storedSchemaVersion != schemaTwoVersion &&
-       storedSchemaVersion != schemaThreeVersion) ||
+       storedSchemaVersion != schemaThreeVersion &&
+       storedSchemaVersion != schemaFourVersion) ||
       textColumn(meta.handle(), 5) != numericPolicy ||
       textColumn(meta.handle(), 6) != aggregationPolicy) {
     if (cancellation.isCancellationRequested()) {
@@ -2477,6 +2661,110 @@ core::Result<OpenedResult> readResultFile(
     return core::makeError(core::ErrorCode::cancelled,
                            "Result read was cancelled");
   }
+  if (storedSchemaVersion == schemaFourVersion) {
+    Statement manualSession;
+    prepared = manualSession.prepare(
+        *database.value(), "SELECT canonical_json FROM manual_session");
+    if (!prepared.ok() || manualSession.step() != SQLITE_ROW) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Manual Trading session descriptor is missing");
+    }
+    auto manualDescriptor = detail::parseManualTradingDescriptor(
+        textColumn(manualSession.handle(), 0));
+    if (!manualDescriptor.ok() || manualSession.step() != SQLITE_DONE) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Manual Trading session descriptor is invalid");
+    }
+    result.manualTrading = std::move(manualDescriptor).value();
+    result.descriptor.manualTrading = result.manualTrading;
+    Statement manualRecords;
+    prepared = manualRecords.prepare(
+        *database.value(),
+        "SELECT sequence,record_type,timestamp_ms,canonical_json FROM "
+        "manual_records ORDER BY sequence");
+    if (!prepared.ok()) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Manual Trading record schema is unavailable");
+    }
+    while (manualRecords.step() == SQLITE_ROW) {
+      if (cancellation.isCancellationRequested()) {
+        return core::makeError(core::ErrorCode::cancelled,
+                               "Result read was cancelled");
+      }
+      const auto rawSequence = sqlite3_column_int64(manualRecords.handle(), 0);
+      const auto sequence = static_cast<std::uint64_t>(rawSequence);
+      const auto timestamp =
+          core::time::fromUnixMillis(sqlite3_column_int64(manualRecords.handle(), 2));
+      const auto canonicalJson = textColumn(manualRecords.handle(), 3);
+      if (rawSequence < 0 || sequence != result.manualRecords.size()) {
+        return core::makeError(core::ErrorCode::schemaMismatch,
+                               "Manual Trading record sequence is invalid");
+      }
+      auto record = detail::parseManualTradingRecord(sequence, timestamp,
+                                                     canonicalJson);
+      auto parsedRecord = parseCanonicalJson(canonicalJson);
+      if (!record.ok() || !parsedRecord.ok() ||
+          textColumn(manualRecords.handle(), 1) !=
+              parsedRecord.value().at("recordType").get<std::string>()) {
+        return core::makeError(core::ErrorCode::schemaMismatch,
+                               "Manual Trading record is invalid");
+      }
+      result.manualRecords.push_back(std::move(record).value());
+    }
+    if (result.manualRecords.empty() ||
+        !std::holds_alternative<ManualTradingPortfolioRecord>(
+            result.manualRecords.front().payload)) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Manual Trading initial checkpoint is missing");
+    }
+    const auto &initial = std::get<ManualTradingPortfolioRecord>(
+        result.manualRecords.front().payload);
+    if (result.manualRecords.front().timestamp !=
+            result.manualTrading->resolvedStartTimestamp ||
+        initial.sourceBarIndex != result.manualTrading->resolvedStartBarIndex ||
+        initial.cashMicrodollars != result.descriptor.initialCapitalMicrodollars ||
+        initial.positionShares != 0 || initial.openBasisMicrodollars != 0 ||
+        initial.equityMicrodollars !=
+            result.descriptor.initialCapitalMicrodollars) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Manual Trading initial checkpoint is invalid");
+    }
+    const auto terminal = std::ranges::find_if(
+        result.manualRecords, [](const auto &record) {
+          return std::holds_alternative<ManualTradingTerminalRecord>(
+              record.payload);
+        });
+    if (result.status == RunStatus::running) {
+      if (terminal != result.manualRecords.end()) {
+        return core::makeError(core::ErrorCode::schemaMismatch,
+                               "Running Manual Trading session is terminal");
+      }
+    } else {
+      if (terminal == result.manualRecords.end() ||
+          std::next(terminal) != result.manualRecords.end() ||
+          terminal == result.manualRecords.begin() ||
+          !std::holds_alternative<ManualTradingPortfolioRecord>(
+              std::prev(terminal)->payload)) {
+        return core::makeError(core::ErrorCode::schemaMismatch,
+                               "Final Manual Trading session has no terminal checkpoint");
+      }
+      const auto terminalReason =
+          std::get<ManualTradingTerminalRecord>(terminal->payload).reason;
+      const auto expectedStatus =
+          terminalReason == ManualTradingTerminalReason::userEnded ||
+                  terminalReason == ManualTradingTerminalReason::dataExhausted
+              ? RunStatus::completed
+              : terminalReason == ManualTradingTerminalReason::interrupted
+                    ? RunStatus::interrupted
+                    : terminalReason == ManualTradingTerminalReason::canceled
+                          ? RunStatus::canceled
+                          : RunStatus::failed;
+      if (result.status != expectedStatus) {
+        return core::makeError(core::ErrorCode::schemaMismatch,
+                               "Manual Trading terminal status is inconsistent");
+      }
+    }
+  }
   auto validated = validateDescriptor(result.descriptor);
   if (!validated.ok()) {
     return core::makeError(core::ErrorCode::schemaMismatch,
@@ -2594,7 +2882,8 @@ core::Result<OpenedResult> readResultFile(
   if (result.status != RunStatus::running) {
     const auto computedHash =
         canonicalHash(result.descriptor, result.records, result.status,
-                      result.terminalReason, result.summary);
+                      result.terminalReason, result.summary, {},
+                      result.manualRecords);
     if (!computedHash.ok() ||
         computedHash.value() != result.canonicalResultHash) {
       return core::makeError(core::ErrorCode::schemaMismatch,
@@ -3120,9 +3409,31 @@ core::Result<void> interruptArtifact(const std::filesystem::path &path,
                                      const OpenedResult &staged) {
   constexpr auto reason = "Run interrupted before terminal finalization";
   FinalSummary summary;
-  summary.diagnosticsComplete = false;
+  summary.diagnosticsComplete = staged.schemaVersion != schemaThreeVersion;
+  auto manualRecords = staged.manualRecords;
+  std::optional<ManualTradingRecord> manualTerminal;
+  if (staged.schemaVersion == schemaFourVersion) {
+    if (manualRecords.empty() ||
+        !std::holds_alternative<ManualTradingPortfolioRecord>(
+            manualRecords.back().payload)) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Running Manual Trading session has no safe recovery checkpoint");
+    }
+    const auto &portfolio =
+        std::get<ManualTradingPortfolioRecord>(manualRecords.back().payload);
+    manualTerminal = ManualTradingRecord{
+        .sequence = static_cast<std::uint64_t>(manualRecords.size()),
+        .timestamp = manualRecords.back().timestamp,
+        .payload = ManualTradingTerminalRecord{
+            .reason = ManualTradingTerminalReason::interrupted,
+            .finalBarIndex = portfolio.sourceBarIndex,
+        },
+    };
+    manualRecords.push_back(*manualTerminal);
+  }
   const auto hash = canonicalHash(staged.descriptor, staged.records,
-                                  RunStatus::interrupted, reason, summary);
+                                  RunStatus::interrupted, reason, summary, {},
+                                  manualRecords);
   if (!hash.ok()) {
     return hash.error();
   }
@@ -3138,6 +3449,43 @@ core::Result<void> interruptArtifact(const std::filesystem::path &path,
       database.value()->execute("INSERT INTO summary VALUES(NULL,NULL)");
   if (!inserted.ok()) {
     return inserted.error();
+  }
+  if (manualTerminal.has_value()) {
+    auto serialized =
+        detail::serializeManualTradingRecord(*manualTerminal);
+    if (!serialized.ok()) {
+      (void)database.value()->execute("ROLLBACK");
+      return serialized.error();
+    }
+    auto parsed = parseCanonicalJson(serialized.value());
+    if (!parsed.ok()) {
+      (void)database.value()->execute("ROLLBACK");
+      return parsed.error();
+    }
+    Statement terminalRecord;
+    auto prepared = terminalRecord.prepare(
+        *database.value(),
+        "INSERT INTO manual_records VALUES(?1,?2,?3,?4)");
+    if (!prepared.ok() ||
+        !terminalRecord
+             .integer(1, static_cast<std::int64_t>(manualTerminal->sequence))
+             .ok() ||
+        !terminalRecord
+             .text(2, parsed.value().at("recordType").get<std::string>())
+             .ok() ||
+        !terminalRecord
+             .integer(3, core::time::toUnixMillis(manualTerminal->timestamp))
+             .ok() ||
+        !terminalRecord.text(4, serialized.value()).ok()) {
+      (void)database.value()->execute("ROLLBACK");
+      return database.value()->error(
+          "Unable to bind recovered Manual Trading terminal record");
+    }
+    inserted = terminalRecord.done();
+    if (!inserted.ok()) {
+      (void)database.value()->execute("ROLLBACK");
+      return inserted.error();
+    }
   }
   if (staged.schemaVersion == schemaThreeVersion) {
     Statement terminalState;
@@ -3689,6 +4037,7 @@ struct ResultWriter::Impl {
   std::string id;
   RunDescriptor descriptor;
   std::vector<CanonicalRecord> records;
+  std::vector<ManualTradingRecord> manualRecords;
   std::unique_ptr<ResultLease> lease;
   std::unique_ptr<Database> database;
   bool finalized = false;
@@ -3701,11 +4050,111 @@ ResultWriter::~ResultWriter() { impl_->database.reset(); }
 
 const std::string &ResultWriter::resultId() const noexcept { return impl_->id; }
 
+core::Result<void> ResultWriter::appendManualRecords(
+    const std::vector<ManualTradingRecord> &records) {
+  if (impl_->finalized || impl_->database == nullptr || records.empty() ||
+      impl_->descriptor.schemaVersion != schemaFourVersion ||
+      !impl_->descriptor.manualTrading.has_value() ||
+      !impl_->records.empty()) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Manual Trading record batch is invalid");
+  }
+  auto candidate = impl_->manualRecords;
+  candidate.reserve(candidate.size() + records.size());
+  for (const auto &record : records) {
+    if (record.sequence != candidate.size() ||
+        (!candidate.empty() &&
+         candidate.back().timestamp > record.timestamp)) {
+      return core::makeError(core::ErrorCode::invalidArgument,
+                             "Manual Trading record sequence is invalid");
+    }
+    if (!candidate.empty() &&
+        std::holds_alternative<ManualTradingTerminalRecord>(
+            candidate.back().payload)) {
+      return core::makeError(core::ErrorCode::invalidArgument,
+                             "Manual Trading session is already terminal");
+    }
+    const auto serialized = detail::serializeManualTradingRecord(record);
+    if (!serialized.ok()) {
+      return serialized.error();
+    }
+    candidate.push_back(record);
+  }
+  if (impl_->manualRecords.empty()) {
+    const auto *checkpoint = std::get_if<ManualTradingPortfolioRecord>(
+        &candidate.front().payload);
+    if (checkpoint == nullptr ||
+        checkpoint->sourceBarIndex !=
+            impl_->descriptor.manualTrading->resolvedStartBarIndex ||
+        candidate.front().timestamp !=
+            impl_->descriptor.manualTrading->resolvedStartTimestamp ||
+        checkpoint->cashMicrodollars !=
+            impl_->descriptor.initialCapitalMicrodollars ||
+        checkpoint->positionShares != 0 ||
+        checkpoint->openBasisMicrodollars != 0 ||
+        checkpoint->equityMicrodollars !=
+            impl_->descriptor.initialCapitalMicrodollars) {
+      return core::makeError(core::ErrorCode::invalidArgument,
+                             "Manual Trading initial checkpoint is invalid");
+    }
+  }
+  auto begun = impl_->database->execute("BEGIN IMMEDIATE");
+  if (!begun.ok()) {
+    return begun.error();
+  }
+  if (consumeFailure(testing::FailurePoint::recordTransaction)) {
+    (void)impl_->database->execute("ROLLBACK");
+    return injectedFailure("Manual Trading record transaction");
+  }
+  for (const auto &record : records) {
+    const auto serialized = detail::serializeManualTradingRecord(record);
+    if (!serialized.ok()) {
+      (void)impl_->database->execute("ROLLBACK");
+      return serialized.error();
+    }
+    const auto parsed = parseCanonicalJson(serialized.value());
+    if (!parsed.ok()) {
+      (void)impl_->database->execute("ROLLBACK");
+      return parsed.error();
+    }
+    Statement statement;
+    const auto prepared = statement.prepare(
+        *impl_->database,
+        "INSERT INTO manual_records VALUES(?1,?2,?3,?4)");
+    if (!prepared.ok() ||
+        !statement.integer(1, static_cast<std::int64_t>(record.sequence)).ok() ||
+        !statement.text(2, parsed.value().at("recordType").get<std::string>())
+             .ok() ||
+        !statement.integer(3, core::time::toUnixMillis(record.timestamp)).ok() ||
+        !statement.text(4, serialized.value()).ok()) {
+      (void)impl_->database->execute("ROLLBACK");
+      return impl_->database->error(
+          "Unable to bind Manual Trading record batch");
+    }
+    auto inserted = statement.done();
+    if (!inserted.ok()) {
+      (void)impl_->database->execute("ROLLBACK");
+      return inserted.error();
+    }
+  }
+  auto committed = impl_->database->execute("COMMIT");
+  if (!committed.ok()) {
+    (void)impl_->database->execute("ROLLBACK");
+    return committed.error();
+  }
+  impl_->manualRecords = std::move(candidate);
+  return {};
+}
+
 core::Result<void>
 ResultWriter::append(const std::vector<CanonicalRecord> &records) {
   if (impl_->finalized || impl_->database == nullptr || records.empty()) {
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Result record batch is invalid");
+  }
+  if (impl_->descriptor.schemaVersion == schemaFourVersion) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Manual Trading uses its typed record ledger");
   }
   auto validated =
       validateRecordBatch(impl_->descriptor, impl_->records, records);
@@ -3784,13 +4233,55 @@ ResultWriter::finalize(const RunStatus status, const FinalSummary &summary,
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Result terminal status or summary is invalid");
   }
+  if (impl_->descriptor.schemaVersion == schemaFourVersion) {
+    if (!terminalTail.empty() || impl_->records.size() != 0 ||
+        impl_->manualRecords.empty() ||
+        !std::holds_alternative<ManualTradingTerminalRecord>(
+            impl_->manualRecords.back().payload) ||
+        impl_->manualRecords.size() < 2 ||
+        !std::holds_alternative<ManualTradingPortfolioRecord>(
+            impl_->manualRecords[impl_->manualRecords.size() - 2].payload)) {
+      return core::makeError(core::ErrorCode::invalidArgument,
+                             "Manual Trading requires a terminal ledger record");
+    }
+    const auto reason = std::get<ManualTradingTerminalRecord>(
+                            impl_->manualRecords.back().payload)
+                            .reason;
+    const auto expectedStatus =
+        reason == ManualTradingTerminalReason::userEnded ||
+                reason == ManualTradingTerminalReason::dataExhausted
+            ? RunStatus::completed
+            : reason == ManualTradingTerminalReason::interrupted
+                  ? RunStatus::interrupted
+                  : reason == ManualTradingTerminalReason::canceled
+                        ? RunStatus::canceled
+                        : RunStatus::failed;
+    if (status != expectedStatus ||
+        (status == RunStatus::completed &&
+         (summary.finalEquityMicrodollars !=
+              std::optional<std::int64_t>{
+                  std::get<ManualTradingPortfolioRecord>(
+                      impl_->manualRecords[impl_->manualRecords.size() - 2]
+                          .payload)
+                      .equityMicrodollars} ||
+          summary.pnlMicrodollars !=
+              std::optional<std::int64_t>{
+                  std::get<ManualTradingPortfolioRecord>(
+                      impl_->manualRecords[impl_->manualRecords.size() - 2]
+                          .payload)
+                      .totalPnlMicrodollars}))) {
+      return core::makeError(core::ErrorCode::invalidArgument,
+                             "Manual Trading terminal summary is inconsistent");
+    }
+  }
   auto tailValidation =
       validateRecordBatch(impl_->descriptor, impl_->records, terminalTail);
   if (!tailValidation.ok()) {
     return tailValidation.error();
   }
   const auto hash = canonicalHash(impl_->descriptor, impl_->records, status,
-                                  terminalReason, summary, terminalTail);
+                                  terminalReason, summary, terminalTail,
+                                  impl_->manualRecords);
   if (!hash.ok()) {
     return hash.error();
   }

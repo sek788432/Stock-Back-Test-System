@@ -386,6 +386,8 @@ public:
   [[nodiscard]] const std::string &resultId() const noexcept;
   [[nodiscard]] core::Result<void>
   append(const std::vector<CanonicalRecord> &records);
+  [[nodiscard]] core::Result<void> appendManualRecords(
+      const std::vector<ManualTradingRecord> &records);
   [[nodiscard]] core::Result<FinalizedResult>
   finalizeDraft(RunStatus status, const FinalSummary &summary,
                 const std::string &terminalReason = {});
