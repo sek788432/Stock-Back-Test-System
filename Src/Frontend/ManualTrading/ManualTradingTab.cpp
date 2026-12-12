@@ -43,9 +43,13 @@ struct ManualTradingTab::State final {
   QPushButton *randomDay = nullptr;
   QLabel *status = nullptr;
   QDoubleSpinBox *capital = nullptr;
+  QDoubleSpinBox *stopLoss = nullptr;
+  QDoubleSpinBox *takeProfit = nullptr;
   QSpinBox *quantity = nullptr;
   QPushButton *buy = nullptr;
   QPushButton *close = nullptr;
+  QPushButton *setProtection = nullptr;
+  QPushButton *removeProtection = nullptr;
   QLabel *accountSummary = nullptr;
   QtChartsCandlestickView *chart = nullptr;
   QTimer *timer = nullptr;
@@ -141,6 +145,28 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
       std::make_unique<QPushButton>(tr("Close Position"), this).release();
   state_->close->setObjectName("manualTradingCloseButton");
   ticket->addWidget(state_->close);
+  state_->stopLoss = std::make_unique<QDoubleSpinBox>(this).release();
+  state_->stopLoss->setObjectName("manualTradingStopLossSpinBox");
+  state_->stopLoss->setAccessibleName(tr("Stop Loss price"));
+  state_->stopLoss->setPrefix(tr("Stop $ "));
+  state_->stopLoss->setRange(0.0, 1'000'000'000.00);
+  state_->stopLoss->setDecimals(2);
+  ticket->addWidget(state_->stopLoss);
+  state_->takeProfit = std::make_unique<QDoubleSpinBox>(this).release();
+  state_->takeProfit->setObjectName("manualTradingTakeProfitSpinBox");
+  state_->takeProfit->setAccessibleName(tr("Take Profit price"));
+  state_->takeProfit->setPrefix(tr("Target $ "));
+  state_->takeProfit->setRange(0.0, 1'000'000'000.00);
+  state_->takeProfit->setDecimals(2);
+  ticket->addWidget(state_->takeProfit);
+  state_->setProtection =
+      std::make_unique<QPushButton>(tr("Set Protection"), this).release();
+  state_->setProtection->setObjectName("manualTradingSetProtectionButton");
+  ticket->addWidget(state_->setProtection);
+  state_->removeProtection =
+      std::make_unique<QPushButton>(tr("Remove Protection"), this).release();
+  state_->removeProtection->setObjectName("manualTradingRemoveProtectionButton");
+  ticket->addWidget(state_->removeProtection);
   state_->accountSummary =
       std::make_unique<QLabel>(tr("Start a session to see account values."), this)
           .release();
@@ -168,6 +194,10 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
           &ManualTradingTab::submitBuy);
   connect(state_->close, &QPushButton::clicked, this,
           &ManualTradingTab::submitClose);
+  connect(state_->setProtection, &QPushButton::clicked, this,
+          &ManualTradingTab::submitProtection);
+  connect(state_->removeProtection, &QPushButton::clicked, this,
+          &ManualTradingTab::removeProtection);
   connect(state_->play, &QPushButton::clicked, this, [this] {
     state_->playing = !state_->playing;
     state_->play->setText(state_->playing ? tr("Pause") : tr("Play"));
@@ -196,6 +226,10 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   state_->quantity->setEnabled(false);
   state_->buy->setEnabled(false);
   state_->close->setEnabled(false);
+  state_->stopLoss->setEnabled(false);
+  state_->takeProfit->setEnabled(false);
+  state_->setProtection->setEnabled(false);
+  state_->removeProtection->setEnabled(false);
   state_->startDate->setEnabled(!state_->snapshotId.empty());
   state_->randomDay->setEnabled(!state_->snapshotId.empty());
 }
@@ -335,6 +369,9 @@ void ManualTradingTab::advanceOneBar() {
   updateStatus();
   if (advanced.value().lastOrderRejectedInsufficientCash) {
     state_->status->setText(tr("Order rejected: available cash is insufficient."));
+  } else if (advanced.value().protectionAmbiguityWarning) {
+    state_->status->setText(
+        tr("Stop and target both touched; the stop executed."));
   }
 }
 
@@ -373,6 +410,57 @@ void ManualTradingTab::submitClose() {
   state_->status->setText(tr("Market close queued for the next actual bar open."));
 }
 
+void ManualTradingTab::submitProtection() {
+  if (!state_->execution || state_->orderPending ||
+      (state_->stopLoss->value() <= 0.0 &&
+       state_->takeProfit->value() <= 0.0)) {
+    return;
+  }
+  state_->timer->stop();
+  state_->playing = false;
+  state_->play->setText(tr("Play"));
+  const auto stop = state_->stopLoss->value() > 0.0
+                        ? std::optional<std::int64_t>{
+                              std::llround(state_->stopLoss->value() *
+                                           1'000'000'000.0)}
+                        : std::nullopt;
+  const auto target = state_->takeProfit->value() > 0.0
+                          ? std::optional<std::int64_t>{
+                                std::llround(state_->takeProfit->value() *
+                                             1'000'000'000.0)}
+                          : std::nullopt;
+  const auto accepted = state_->execution->setProtection(stop, target);
+  if (!accepted.ok()) {
+    state_->status->setText(tr("Protection rejected: %1")
+                                .arg(QString::fromStdString(
+                                    accepted.error().message)));
+    return;
+  }
+  state_->status->setText(tr("Protection accepted for the next actual bar."));
+  updateAccountSummary();
+}
+
+void ManualTradingTab::removeProtection() {
+  if (!state_->execution || state_->orderPending) {
+    return;
+  }
+  state_->timer->stop();
+  state_->playing = false;
+  state_->play->setText(tr("Play"));
+  const auto accepted = state_->execution->setProtection(std::nullopt,
+                                                          std::nullopt);
+  if (!accepted.ok()) {
+    state_->status->setText(tr("Protection removal rejected: %1")
+                                .arg(QString::fromStdString(
+                                    accepted.error().message)));
+    return;
+  }
+  state_->stopLoss->setValue(0.0);
+  state_->takeProfit->setValue(0.0);
+  state_->status->setText(tr("Protection removed."));
+  updateAccountSummary();
+}
+
 void ManualTradingTab::updateAccountSummary() {
   if (!state_->execution) {
     return;
@@ -382,17 +470,46 @@ void ManualTradingTab::updateAccountSummary() {
     return QString{"$%1"}.arg(static_cast<double>(microdollars) / 1'000'000.0,
                                0, 'f', 2);
   };
-  state_->accountSummary->setText(
+  auto summary =
       tr("Cash: %1\nEquity: %2\nPosition: %3 shares\nRealized P&L: %4\nUnrealized P&L: %5")
           .arg(dollars(account.cashMicrodollars))
           .arg(dollars(account.equityMicrodollars))
           .arg(static_cast<qlonglong>(account.positionShares))
           .arg(dollars(account.realizedPnlMicrodollars))
-          .arg(dollars(account.unrealizedPnlMicrodollars)));
+          .arg(dollars(account.unrealizedPnlMicrodollars));
+  if (account.stopLossNanodollars.has_value()) {
+    const auto price = static_cast<double>(
+                           account.stopLossNanodollars.value()) /
+                       1'000'000'000.0;
+    summary += tr("\nStop Loss: $%1").arg(price, 0, 'f', 2);
+    state_->stopLoss->setValue(price);
+  } else {
+    state_->stopLoss->setValue(0.0);
+  }
+  if (account.takeProfitNanodollars.has_value()) {
+    const auto price = static_cast<double>(
+                           account.takeProfitNanodollars.value()) /
+                       1'000'000'000.0;
+    summary += tr("\nTake Profit: $%1").arg(price, 0, 'f', 2);
+    state_->takeProfit->setValue(price);
+  } else {
+    state_->takeProfit->setValue(0.0);
+  }
+  if (account.protectionAmbiguityWarning) {
+    summary += tr("\nBoth protection levels touched; stop priority applied.");
+  }
+  state_->accountSummary->setText(summary);
   const bool canTrade = account.hasNextBar && !state_->orderPending;
   state_->buy->setEnabled(canTrade && account.positionShares == 0);
   state_->close->setEnabled(canTrade && account.positionShares > 0);
   state_->quantity->setEnabled(canTrade && account.positionShares == 0);
+  const bool canProtect = canTrade && account.positionShares > 0;
+  state_->stopLoss->setEnabled(canProtect);
+  state_->takeProfit->setEnabled(canProtect);
+  state_->setProtection->setEnabled(canProtect);
+  state_->removeProtection->setEnabled(
+      canProtect && (account.stopLossNanodollars.has_value() ||
+                     account.takeProfitNanodollars.has_value()));
 }
 
 void ManualTradingTab::updateStatus() {

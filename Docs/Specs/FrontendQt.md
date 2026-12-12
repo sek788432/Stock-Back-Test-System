@@ -387,9 +387,13 @@ commands are admitted at the latest reached close and use the next actual bar
 open with the existing adverse-slippage policy. The account panel reports
 fixed-point cash, equity, position shares, and realized/unrealized P&L from the
 Bindings adapter over the Engine. The setup locks after the session starts.
-Account state currently exists only in memory: order/fill/trade ledgers,
-protection, indicator overlays, saved Sessions and recovery, and blind masking
-across Results and generic Replay remain planned until implemented and verified.
+Account state currently exists only in memory. Numeric Stop Loss and Take Profit
+controls accept cents and apply protection from the next actual bar; edits pause
+playback, invalid changes preserve the prior accepted levels, and removal is
+explicit. A stop wins if both levels touch within one bar. Order/fill/trade
+ledgers, draggable protection lines, indicator overlays, saved Sessions and
+recovery, and blind masking across Results and generic Replay remain planned
+until implemented and verified.
 
 ## 3. View-model seam
 

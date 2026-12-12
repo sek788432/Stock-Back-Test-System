@@ -32,6 +32,9 @@ struct ManualTradingAccount final {
   std::int64_t positionShares = 0;
   std::int64_t realizedPnlMicrodollars = 0;
   std::int64_t unrealizedPnlMicrodollars = 0;
+  std::optional<std::int64_t> stopLossNanodollars;
+  std::optional<std::int64_t> takeProfitNanodollars;
+  bool protectionAmbiguityWarning = false;
   std::size_t currentBarIndex = 0;
   bool lastOrderRejectedInsufficientCash = false;
   bool hasNextBar = false;
@@ -54,6 +57,9 @@ public:
         std::int64_t initialCapitalMicrodollars);
   [[nodiscard]] core::Result<void> buy(std::int64_t quantityShares);
   [[nodiscard]] core::Result<void> closePosition();
+  [[nodiscard]] core::Result<void>
+  setProtection(std::optional<std::int64_t> stopLossNanodollars,
+                std::optional<std::int64_t> takeProfitNanodollars);
   [[nodiscard]] core::Result<ManualTradingAccount> advance();
   [[nodiscard]] ManualTradingAccount snapshot() const;
 

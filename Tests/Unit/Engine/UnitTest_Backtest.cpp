@@ -149,6 +149,68 @@ TEST(ManualTradingExecutionTest, RejectsInvalidAndUnaffordableOrdersWithoutFill)
   EXPECT_EQ(rejected.value().account.status, bte::results::RunStatus::completed);
 }
 
+TEST(ManualTradingExecutionTest,
+     ProtectiveStopWinsWhenStopAndTargetTouchTheSameBar) {
+  auto execution = bte::engine::ManualTradingExecution::start(
+      {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 104.0),
+       {.ts = makeBar(3, 102.0, 103.0).ts,
+        .open = 102.0,
+        .high = 112.0,
+        .low = 94.0,
+        .close = 103.0,
+        .volume = 1.0}},
+      0U, 1'000'000'000);
+  ASSERT_TRUE(execution.ok());
+  ASSERT_TRUE(execution.value()->buy(5).ok());
+  ASSERT_TRUE(execution.value()->advance().ok());
+  ASSERT_TRUE(execution.value()->setProtection(95'000'000'000,
+                                               110'000'000'000)
+                  .ok());
+
+  const auto closed = execution.value()->advance();
+  ASSERT_TRUE(closed.ok()) << closed.error().message;
+  ASSERT_EQ(closed.value().account.fills.size(), 2U);
+  const auto &exit = closed.value().account.fills.back();
+  EXPECT_EQ(exit.side, bte::engine::BacktestOrderSide::sell);
+  EXPECT_EQ(exit.priceNanodollars, 94'990'500'000);
+  EXPECT_EQ(exit.amountMicrodollars, 474'952'500);
+  EXPECT_EQ(closed.value().realizedPnlMicrodollars, -25'097'500);
+  EXPECT_TRUE(closed.value().protectionAmbiguityWarning);
+  EXPECT_FALSE(closed.value().activeStopLossNanodollars.has_value());
+  EXPECT_FALSE(closed.value().activeTakeProfitNanodollars.has_value());
+}
+
+TEST(ManualTradingExecutionTest,
+     TakeProfitUsesFavorableGapAndInvalidEditPreservesAcceptedProtection) {
+  auto execution = bte::engine::ManualTradingExecution::start(
+      {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 104.0),
+       {.ts = makeBar(3, 112.0, 113.0).ts,
+        .open = 112.0,
+        .high = 120.0,
+        .low = 111.0,
+        .close = 113.0,
+        .volume = 1.0}},
+      0U, 1'000'000'000);
+  ASSERT_TRUE(execution.ok());
+  ASSERT_TRUE(execution.value()->buy(5).ok());
+  ASSERT_TRUE(execution.value()->advance().ok());
+  ASSERT_TRUE(execution.value()->setProtection(95'000'000'000,
+                                               110'000'000'000)
+                  .ok());
+  EXPECT_FALSE(execution.value()->setProtection(105'000'000'000,
+                                                110'000'000'000)
+                   .ok());
+  EXPECT_EQ(execution.value()->snapshot().activeStopLossNanodollars,
+            95'000'000'000);
+
+  const auto closed = execution.value()->advance();
+  ASSERT_TRUE(closed.ok());
+  ASSERT_EQ(closed.value().account.fills.size(), 2U);
+  EXPECT_EQ(closed.value().account.fills.back().priceNanodollars,
+            111'988'800'000);
+  EXPECT_FALSE(closed.value().protectionAmbiguityWarning);
+}
+
 void expectNoPreRangeRecords(const bte::engine::BacktestResult &result,
                              const bte::engine::BacktestRequest &request) {
   for (const auto &record : result.canonicalRecords) {

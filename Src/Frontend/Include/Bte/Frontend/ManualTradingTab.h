@@ -13,6 +13,7 @@ class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
 class QSpinBox;
+class QDoubleSpinBox;
 class QTimer;
 
 namespace bte::frontend {
@@ -40,6 +41,8 @@ private:
   void advanceOneBar();
   void submitBuy();
   void submitClose();
+  void submitProtection();
+  void removeProtection();
   void updateStatus();
   void updateAccountSummary();
 

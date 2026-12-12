@@ -63,6 +63,9 @@ ManualTradingAccount toAccount(const engine::ManualTradingSnapshot &snapshot) {
           .positionShares = snapshot.account.positionShares,
           .realizedPnlMicrodollars = snapshot.realizedPnlMicrodollars,
           .unrealizedPnlMicrodollars = snapshot.unrealizedPnlMicrodollars,
+          .stopLossNanodollars = snapshot.activeStopLossNanodollars,
+          .takeProfitNanodollars = snapshot.activeTakeProfitNanodollars,
+          .protectionAmbiguityWarning = snapshot.protectionAmbiguityWarning,
           .currentBarIndex = snapshot.currentBarIndex,
           .lastOrderRejectedInsufficientCash =
               snapshot.lastOrderRejectedInsufficientCash,
@@ -100,6 +103,13 @@ ManualTradingSession::buy(const std::int64_t quantityShares) {
 
 core::Result<void> ManualTradingSession::closePosition() {
   return impl_->execution->closePosition();
+}
+
+core::Result<void> ManualTradingSession::setProtection(
+    const std::optional<std::int64_t> stopLossNanodollars,
+    const std::optional<std::int64_t> takeProfitNanodollars) {
+  return impl_->execution->setProtection(stopLossNanodollars,
+                                         takeProfitNanodollars);
 }
 
 core::Result<ManualTradingAccount> ManualTradingSession::advance() {

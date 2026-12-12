@@ -1525,6 +1525,10 @@ struct ManualTradingExecution::Impl final {
   std::int64_t openBasisMicrodollars = 0;
   std::int64_t realizedPnlMicrodollars = 0;
   std::optional<ManualPendingOrder> pendingOrder;
+  std::optional<std::int64_t> stopLossNanodollars;
+  std::optional<std::int64_t> takeProfitNanodollars;
+  std::size_t protectionActivationBar = 0;
+  bool protectionAmbiguityWarning = false;
   bool lastOrderRejectedInsufficientCash = false;
 };
 
@@ -1602,6 +1606,49 @@ core::Result<void> ManualTradingExecution::closePosition() {
   return {};
 }
 
+core::Result<void> ManualTradingExecution::setProtection(
+    const std::optional<std::int64_t> stopLossNanodollars,
+    const std::optional<std::int64_t> takeProfitNanodollars) {
+  if (impl_->account.status != results::RunStatus::running ||
+      impl_->account.positionShares <= 0 || impl_->pendingOrder.has_value()) {
+    return invalidArgument(
+        "Manual Trading protection requires an open position and no pending order");
+  }
+  if (impl_->currentBarIndex + 1U >= impl_->bars.size()) {
+    return core::makeError(core::ErrorCode::dataUnavailable,
+                           "Manual Trading has no later bar for protection");
+  }
+  if (!stopLossNanodollars.has_value() && !takeProfitNanodollars.has_value()) {
+    impl_->stopLossNanodollars.reset();
+    impl_->takeProfitNanodollars.reset();
+    impl_->protectionActivationBar = impl_->currentBarIndex + 1U;
+    return {};
+  }
+  const auto close = checkedPriceNanodollars(
+      impl_->bars[impl_->currentBarIndex].close);
+  if (!close.ok()) {
+    return close.error();
+  }
+  const auto validPrice = [](const std::optional<std::int64_t> price) {
+    return !price.has_value() || price.value() > 0;
+  };
+  if (!validPrice(stopLossNanodollars) ||
+      !validPrice(takeProfitNanodollars) ||
+      (stopLossNanodollars.has_value() &&
+       stopLossNanodollars.value() >= close.value()) ||
+      (takeProfitNanodollars.has_value() &&
+       takeProfitNanodollars.value() <= close.value()) ||
+      (stopLossNanodollars.has_value() && takeProfitNanodollars.has_value() &&
+       stopLossNanodollars.value() >= takeProfitNanodollars.value())) {
+    return invalidArgument("Manual Trading stop and target prices are invalid");
+  }
+  impl_->stopLossNanodollars = stopLossNanodollars;
+  impl_->takeProfitNanodollars = takeProfitNanodollars;
+  impl_->protectionActivationBar = impl_->currentBarIndex + 1U;
+  impl_->protectionAmbiguityWarning = false;
+  return {};
+}
+
 core::Result<ManualTradingSnapshot> ManualTradingExecution::advance() {
   if (impl_->account.status != results::RunStatus::running ||
       impl_->currentBarIndex + 1U >= impl_->bars.size()) {
@@ -1613,19 +1660,130 @@ core::Result<ManualTradingSnapshot> ManualTradingExecution::advance() {
   const auto previousAccount = impl_->account;
   const auto previousBasis = impl_->openBasisMicrodollars;
   const auto previousRealized = impl_->realizedPnlMicrodollars;
+  const auto previousStop = impl_->stopLossNanodollars;
+  const auto previousTarget = impl_->takeProfitNanodollars;
+  const auto previousActivation = impl_->protectionActivationBar;
+  const auto previousAmbiguity = impl_->protectionAmbiguityWarning;
+  const auto previousPending = impl_->pendingOrder;
+  const auto previousRejected = impl_->lastOrderRejectedInsufficientCash;
+  const auto restore = [this, &previousAccount, previousBasis, previousRealized,
+                        previousStop, previousTarget, previousActivation,
+                        previousAmbiguity, previousPending, previousRejected] {
+    impl_->account = previousAccount;
+    impl_->openBasisMicrodollars = previousBasis;
+    impl_->realizedPnlMicrodollars = previousRealized;
+    impl_->stopLossNanodollars = previousStop;
+    impl_->takeProfitNanodollars = previousTarget;
+    impl_->protectionActivationBar = previousActivation;
+    impl_->protectionAmbiguityWarning = previousAmbiguity;
+    impl_->pendingOrder = previousPending;
+    impl_->lastOrderRejectedInsufficientCash = previousRejected;
+  };
   bool rejectedInsufficientCash = false;
-  impl_->lastOrderRejectedInsufficientCash = false;
-  if (impl_->pendingOrder.has_value()) {
+  impl_->protectionAmbiguityWarning = false;
+  bool protectiveFill = false;
+  if (impl_->account.positionShares > 0 &&
+      nextIndex >= impl_->protectionActivationBar) {
+    const auto open = checkedPriceNanodollars(bar.open);
+    const auto high = checkedPriceNanodollars(bar.high);
+    const auto low = checkedPriceNanodollars(bar.low);
+    if (!open.ok() || !high.ok() || !low.ok()) {
+      restore();
+      return invalidArgument("Manual Trading protection bar is invalid");
+    }
+    const bool stopTouched =
+        impl_->stopLossNanodollars.has_value() &&
+        (open.value() <= impl_->stopLossNanodollars.value() ||
+         low.value() <= impl_->stopLossNanodollars.value());
+    const bool targetTouched =
+        impl_->takeProfitNanodollars.has_value() &&
+        (open.value() >= impl_->takeProfitNanodollars.value() ||
+         high.value() >= impl_->takeProfitNanodollars.value());
+    if (stopTouched || targetTouched) {
+      const bool useStop = stopTouched;
+      impl_->protectionAmbiguityWarning = stopTouched && targetTouched &&
+          open.value() > impl_->stopLossNanodollars.value() &&
+          open.value() < impl_->takeProfitNanodollars.value();
+      const auto level = useStop ? impl_->stopLossNanodollars.value()
+                                 : impl_->takeProfitNanodollars.value();
+      auto orderOpen = level;
+      if (!useStop) {
+        if (open.value() >= level) {
+          orderOpen = open.value();
+        } else {
+          const auto slippage = level / slippageDivisor +
+                                (level % slippageDivisor == 0 ? 0 : 1);
+          const auto adjusted = checkedAdd(level, slippage);
+          if (!adjusted.ok()) {
+            restore();
+            return adjusted.error();
+          }
+          orderOpen = adjusted.value();
+        }
+      } else if (open.value() <= level) {
+        orderOpen = open.value();
+      }
+      auto execution = executePendingOrder(
+          BacktestOrderSide::sell, impl_->account, bar,
+          impl_->account.positionShares, orderOpen);
+      if (!execution.ok()) {
+        restore();
+        return execution.error();
+      }
+      if (!execution.value().fill.has_value()) {
+        restore();
+        return core::makeError(core::ErrorCode::internal,
+                               "Manual Trading protection did not produce a fill");
+      }
+      auto fill = execution.value().fill.value();
+      if (!useStop && fill.priceNanodollars < level) {
+        const auto protectedProceeds = moneyForWholeShares(
+            level - fill.priceNanodollars, fill.quantityShares);
+        if (!protectedProceeds.ok()) {
+          restore();
+          return protectedProceeds.error();
+        }
+        const auto adjustedCash = checkedAdd(
+            impl_->account.cashMicrodollars, protectedProceeds.value());
+        const auto adjustedAmount =
+            checkedAdd(fill.amountMicrodollars, protectedProceeds.value());
+        if (!adjustedCash.ok() || !adjustedAmount.ok()) {
+          restore();
+          return core::makeError(core::ErrorCode::invalidArgument,
+                                 "Manual Trading target proceeds overflow");
+        }
+        impl_->account.cashMicrodollars = adjustedCash.value();
+        fill.priceNanodollars = level;
+        fill.amountMicrodollars = adjustedAmount.value();
+      }
+      recordFill(impl_->account, fill);
+      const auto realized =
+          fill.amountMicrodollars - impl_->openBasisMicrodollars;
+      const auto accumulated = checkedAdd(impl_->realizedPnlMicrodollars,
+                                          realized);
+      if (!accumulated.ok()) {
+        restore();
+        return accumulated.error();
+      }
+      impl_->realizedPnlMicrodollars = accumulated.value();
+      impl_->openBasisMicrodollars = 0;
+      impl_->stopLossNanodollars.reset();
+      impl_->takeProfitNanodollars.reset();
+      impl_->pendingOrder.reset();
+      protectiveFill = true;
+    }
+  }
+  if (!protectiveFill && impl_->pendingOrder.has_value()) {
     auto execution = executePendingOrder(
         impl_->pendingOrder->side, impl_->account, bar,
         impl_->pendingOrder->quantityShares,
         checkedPriceNanodollars(bar.open).value());
     if (!execution.ok()) {
-      impl_->account = previousAccount;
+      restore();
       return execution.error();
     }
     if (execution.value().rejectedInsufficientCash) {
-      impl_->account = previousAccount;
+      restore();
       rejectedInsufficientCash = true;
       impl_->pendingOrder.reset();
     } else if (execution.value().fill.has_value()) {
@@ -1639,9 +1797,7 @@ core::Result<ManualTradingSnapshot> ManualTradingExecution::advance() {
         const auto accumulated =
             checkedAdd(impl_->realizedPnlMicrodollars, realized);
         if (!accumulated.ok()) {
-          impl_->account = previousAccount;
-          impl_->openBasisMicrodollars = previousBasis;
-          impl_->realizedPnlMicrodollars = previousRealized;
+          restore();
           return accumulated.error();
         }
         impl_->realizedPnlMicrodollars = accumulated.value();
@@ -1652,16 +1808,12 @@ core::Result<ManualTradingSnapshot> ManualTradingExecution::advance() {
   }
   const auto close = checkedPriceNanodollars(bar.close);
   if (!close.ok()) {
-    impl_->account = previousAccount;
-    impl_->openBasisMicrodollars = previousBasis;
-    impl_->realizedPnlMicrodollars = previousRealized;
+    restore();
     return close.error();
   }
   const auto marked = updatePortfolioMark(impl_->account, close.value());
   if (!marked.ok()) {
-    impl_->account = previousAccount;
-    impl_->openBasisMicrodollars = previousBasis;
-    impl_->realizedPnlMicrodollars = previousRealized;
+    restore();
     return marked.error();
   }
   impl_->currentBarIndex = nextIndex;
@@ -1680,6 +1832,9 @@ ManualTradingSnapshot ManualTradingExecution::snapshot() const {
           .currentBarIndex = impl_->currentBarIndex,
           .realizedPnlMicrodollars = impl_->realizedPnlMicrodollars,
           .unrealizedPnlMicrodollars = unrealized,
+          .activeStopLossNanodollars = impl_->stopLossNanodollars,
+          .activeTakeProfitNanodollars = impl_->takeProfitNanodollars,
+          .protectionAmbiguityWarning = impl_->protectionAmbiguityWarning,
           .lastOrderRejectedInsufficientCash =
               impl_->lastOrderRejectedInsufficientCash,
           .hasNextBar =

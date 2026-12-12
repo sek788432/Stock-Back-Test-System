@@ -374,6 +374,12 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
           nullptr);
   QVERIFY(manual->findChild<QPushButton *>("manualTradingCloseButton") !=
           nullptr);
+  QVERIFY(manual->findChild<QDoubleSpinBox *>("manualTradingStopLossSpinBox") !=
+          nullptr);
+  QVERIFY(manual->findChild<QDoubleSpinBox *>(
+              "manualTradingTakeProfitSpinBox") != nullptr);
+  QVERIFY(manual->findChild<QPushButton *>(
+              "manualTradingSetProtectionButton") != nullptr);
   QVERIFY(manual->findChild<QLabel *>("manualTradingAccountSummary") !=
           nullptr);
   const auto *play =
