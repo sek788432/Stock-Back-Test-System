@@ -1507,3 +1507,184 @@ core::Result<RecordedBacktestOutcome> runBacktestAndRecord(
 }
 
 } // namespace bte::engine
+
+namespace bte::engine {
+namespace {
+
+struct ManualPendingOrder final {
+  BacktestOrderSide side = BacktestOrderSide::buy;
+  std::int64_t quantityShares = 0;
+};
+
+} // namespace
+
+struct ManualTradingExecution::Impl final {
+  std::vector<core::Bar> bars;
+  BacktestResult account;
+  std::size_t currentBarIndex = 0;
+  std::int64_t openBasisMicrodollars = 0;
+  std::int64_t realizedPnlMicrodollars = 0;
+  std::optional<ManualPendingOrder> pendingOrder;
+  bool lastOrderRejectedInsufficientCash = false;
+};
+
+ManualTradingExecution::ManualTradingExecution(std::unique_ptr<Impl> impl)
+    : impl_{std::move(impl)} {}
+
+ManualTradingExecution::~ManualTradingExecution() = default;
+
+core::Result<std::unique_ptr<ManualTradingExecution>>
+ManualTradingExecution::start(std::vector<core::Bar> bars,
+                              const std::size_t startBarIndex,
+                              const std::int64_t initialCapitalMicrodollars) {
+  if (bars.empty() || startBarIndex >= bars.size() ||
+      initialCapitalMicrodollars <= 0) {
+    return invalidArgument("Manual Trading start configuration is invalid");
+  }
+  for (std::size_t index = 0; index < bars.size(); ++index) {
+    if (!bars[index].isValid() ||
+        (index > 0U && bars[index - 1U].ts >= bars[index].ts)) {
+      return invalidArgument(
+          "Manual Trading bars must be valid and strictly chronological");
+    }
+  }
+  auto price = checkedPriceNanodollars(bars[startBarIndex].close);
+  if (!price.ok()) {
+    return price.error();
+  }
+  auto impl = std::make_unique<Impl>();
+  impl->bars = std::move(bars);
+  impl->currentBarIndex = startBarIndex;
+  impl->account.initialCapitalMicrodollars = initialCapitalMicrodollars;
+  impl->account.cashMicrodollars = initialCapitalMicrodollars;
+  impl->account.status = results::RunStatus::running;
+  impl->account.barsProcessed = startBarIndex + 1U;
+  auto marked = updatePortfolioMark(impl->account, price.value());
+  if (!marked.ok()) {
+    return marked.error();
+  }
+  return std::make_unique<ManualTradingExecution>(std::move(impl));
+}
+
+core::Result<void> ManualTradingExecution::buy(
+    const std::int64_t quantityShares) {
+  if (impl_->account.status != results::RunStatus::running ||
+      impl_->pendingOrder.has_value() || impl_->account.positionShares != 0) {
+    return invalidArgument("Manual Trading buy is unavailable in this state");
+  }
+  if (quantityShares <= 0 ||
+      quantityShares > maximumStarterQuantityShares) {
+    return invalidArgument("Manual Trading quantity is outside the supported range");
+  }
+  if (impl_->currentBarIndex + 1U >= impl_->bars.size()) {
+    return core::makeError(core::ErrorCode::dataUnavailable,
+                           "Manual Trading has no later bar for this order");
+  }
+  impl_->pendingOrder =
+      ManualPendingOrder{.side = BacktestOrderSide::buy,
+                         .quantityShares = quantityShares};
+  return {};
+}
+
+core::Result<void> ManualTradingExecution::closePosition() {
+  if (impl_->account.status != results::RunStatus::running ||
+      impl_->pendingOrder.has_value() || impl_->account.positionShares <= 0) {
+    return invalidArgument(
+        "Manual Trading close is unavailable in this state");
+  }
+  if (impl_->currentBarIndex + 1U >= impl_->bars.size()) {
+    return core::makeError(core::ErrorCode::dataUnavailable,
+                           "Manual Trading has no later bar for this order");
+  }
+  impl_->pendingOrder = ManualPendingOrder{
+      .side = BacktestOrderSide::sell,
+      .quantityShares = impl_->account.positionShares};
+  return {};
+}
+
+core::Result<ManualTradingSnapshot> ManualTradingExecution::advance() {
+  if (impl_->account.status != results::RunStatus::running ||
+      impl_->currentBarIndex + 1U >= impl_->bars.size()) {
+    return core::makeError(core::ErrorCode::dataUnavailable,
+                           "Manual Trading has no next actual bar");
+  }
+  const auto nextIndex = impl_->currentBarIndex + 1U;
+  const auto &bar = impl_->bars[nextIndex];
+  const auto previousAccount = impl_->account;
+  const auto previousBasis = impl_->openBasisMicrodollars;
+  const auto previousRealized = impl_->realizedPnlMicrodollars;
+  bool rejectedInsufficientCash = false;
+  impl_->lastOrderRejectedInsufficientCash = false;
+  if (impl_->pendingOrder.has_value()) {
+    auto execution = executePendingOrder(
+        impl_->pendingOrder->side, impl_->account, bar,
+        impl_->pendingOrder->quantityShares,
+        checkedPriceNanodollars(bar.open).value());
+    if (!execution.ok()) {
+      impl_->account = previousAccount;
+      return execution.error();
+    }
+    if (execution.value().rejectedInsufficientCash) {
+      impl_->account = previousAccount;
+      rejectedInsufficientCash = true;
+      impl_->pendingOrder.reset();
+    } else if (execution.value().fill.has_value()) {
+      const auto &fill = execution.value().fill.value();
+      recordFill(impl_->account, fill);
+      if (fill.side == BacktestOrderSide::buy) {
+        impl_->openBasisMicrodollars = fill.amountMicrodollars;
+      } else {
+        const auto realized =
+            fill.amountMicrodollars - impl_->openBasisMicrodollars;
+        const auto accumulated =
+            checkedAdd(impl_->realizedPnlMicrodollars, realized);
+        if (!accumulated.ok()) {
+          impl_->account = previousAccount;
+          impl_->openBasisMicrodollars = previousBasis;
+          impl_->realizedPnlMicrodollars = previousRealized;
+          return accumulated.error();
+        }
+        impl_->realizedPnlMicrodollars = accumulated.value();
+        impl_->openBasisMicrodollars = 0;
+      }
+    }
+    impl_->pendingOrder.reset();
+  }
+  const auto close = checkedPriceNanodollars(bar.close);
+  if (!close.ok()) {
+    impl_->account = previousAccount;
+    impl_->openBasisMicrodollars = previousBasis;
+    impl_->realizedPnlMicrodollars = previousRealized;
+    return close.error();
+  }
+  const auto marked = updatePortfolioMark(impl_->account, close.value());
+  if (!marked.ok()) {
+    impl_->account = previousAccount;
+    impl_->openBasisMicrodollars = previousBasis;
+    impl_->realizedPnlMicrodollars = previousRealized;
+    return marked.error();
+  }
+  impl_->currentBarIndex = nextIndex;
+  impl_->account.barsProcessed = nextIndex + 1U;
+  impl_->lastOrderRejectedInsufficientCash = rejectedInsufficientCash;
+  if (nextIndex + 1U == impl_->bars.size()) {
+    impl_->account.status = results::RunStatus::completed;
+  }
+  return snapshot();
+}
+
+ManualTradingSnapshot ManualTradingExecution::snapshot() const {
+  const auto unrealized =
+      impl_->account.pnlMicrodollars - impl_->realizedPnlMicrodollars;
+  return {.account = impl_->account,
+          .currentBarIndex = impl_->currentBarIndex,
+          .realizedPnlMicrodollars = impl_->realizedPnlMicrodollars,
+          .unrealizedPnlMicrodollars = unrealized,
+          .lastOrderRejectedInsufficientCash =
+              impl_->lastOrderRejectedInsufficientCash,
+          .hasNextBar =
+              impl_->account.status == results::RunStatus::running &&
+              impl_->currentBarIndex + 1U < impl_->bars.size()};
+}
+
+} // namespace bte::engine

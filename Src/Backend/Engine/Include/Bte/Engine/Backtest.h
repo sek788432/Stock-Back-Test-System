@@ -169,6 +169,41 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
+struct ManualTradingSnapshot final {
+  BacktestResult account;
+  std::size_t currentBarIndex = 0;
+  std::int64_t realizedPnlMicrodollars = 0;
+  std::int64_t unrealizedPnlMicrodollars = 0;
+  bool lastOrderRejectedInsufficientCash = false;
+  bool hasNextBar = false;
+};
+
+/// Advances a whole-share long-only practice account through actual bars.
+/// Orders accepted at a reached bar close are eligible at the next open.
+class ManualTradingExecution final {
+private:
+  struct Impl;
+
+public:
+  explicit ManualTradingExecution(std::unique_ptr<Impl> impl);
+  ~ManualTradingExecution();
+  ManualTradingExecution(const ManualTradingExecution &) = delete;
+  ManualTradingExecution &operator=(const ManualTradingExecution &) = delete;
+  ManualTradingExecution(ManualTradingExecution &&) = delete;
+  ManualTradingExecution &operator=(ManualTradingExecution &&) = delete;
+
+  [[nodiscard]] static core::Result<std::unique_ptr<ManualTradingExecution>>
+  start(std::vector<core::Bar> bars, std::size_t startBarIndex,
+        std::int64_t initialCapitalMicrodollars);
+  [[nodiscard]] core::Result<void> buy(std::int64_t quantityShares);
+  [[nodiscard]] core::Result<void> closePosition();
+  [[nodiscard]] core::Result<ManualTradingSnapshot> advance();
+  [[nodiscard]] ManualTradingSnapshot snapshot() const;
+
+private:
+  std::unique_ptr<Impl> impl_;
+};
+
 /// Runs either the compatibility starter order or a typed Selectable Conditions
 /// plan. Signals become market orders eligible only at the next actual bar.
 [[nodiscard]] core::Result<BacktestResult>

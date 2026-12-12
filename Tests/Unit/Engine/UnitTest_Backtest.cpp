@@ -104,6 +104,51 @@ void expectTask17OrdersFollowActualSignals(
   EXPECT_EQ(secondOrder->timestamp, request.bars[1].ts);
 }
 
+TEST(ManualTradingExecutionTest, MarketOrdersFillOnNextActualOpenAndTrackPnl) {
+  auto execution = bte::engine::ManualTradingExecution::start(
+      {makeBar(1, 100.0, 100.0), makeBar(2, 101.0, 105.0),
+       makeBar(3, 110.0, 110.0)},
+      0U, 1'000'000'000);
+  ASSERT_TRUE(execution.ok()) << execution.error().message;
+
+  ASSERT_TRUE(execution.value()->buy(2).ok());
+  const auto entry = execution.value()->advance();
+  ASSERT_TRUE(entry.ok()) << entry.error().message;
+  EXPECT_EQ(entry.value().account.fills.size(), 1U);
+  EXPECT_EQ(entry.value().account.fills.front().timestamp,
+            makeBar(2, 101.0, 105.0).ts);
+  EXPECT_EQ(entry.value().account.cashMicrodollars, 797'979'800);
+  EXPECT_EQ(entry.value().account.equityMicrodollars, 1'007'979'800);
+  EXPECT_EQ(entry.value().realizedPnlMicrodollars, 0);
+  EXPECT_EQ(entry.value().unrealizedPnlMicrodollars, 7'979'800);
+
+  ASSERT_TRUE(execution.value()->closePosition().ok());
+  const auto exit = execution.value()->advance();
+  ASSERT_TRUE(exit.ok()) << exit.error().message;
+  EXPECT_EQ(exit.value().account.positionShares, 0);
+  EXPECT_EQ(exit.value().realizedPnlMicrodollars, 17'957'800);
+  EXPECT_EQ(exit.value().unrealizedPnlMicrodollars, 0);
+  EXPECT_EQ(exit.value().account.status, bte::results::RunStatus::completed);
+}
+
+TEST(ManualTradingExecutionTest, RejectsInvalidAndUnaffordableOrdersWithoutFill) {
+  auto execution = bte::engine::ManualTradingExecution::start(
+      {makeBar(1, 100.0, 100.0), makeBar(2, 101.0, 101.0)}, 0U,
+      50'000'000);
+  ASSERT_TRUE(execution.ok());
+
+  EXPECT_FALSE(execution.value()->buy(0).ok());
+  ASSERT_TRUE(execution.value()->buy(1).ok());
+  const auto rejected = execution.value()->advance();
+  ASSERT_TRUE(rejected.ok()) << rejected.error().message;
+  EXPECT_TRUE(rejected.value().lastOrderRejectedInsufficientCash);
+  EXPECT_EQ(rejected.value().currentBarIndex, 1U);
+  EXPECT_TRUE(rejected.value().account.fills.empty());
+  EXPECT_EQ(rejected.value().account.cashMicrodollars, 50'000'000);
+  EXPECT_EQ(rejected.value().account.positionShares, 0);
+  EXPECT_EQ(rejected.value().account.status, bte::results::RunStatus::completed);
+}
+
 void expectNoPreRangeRecords(const bte::engine::BacktestResult &result,
                              const bte::engine::BacktestRequest &request) {
   for (const auto &record : result.canonicalRecords) {
