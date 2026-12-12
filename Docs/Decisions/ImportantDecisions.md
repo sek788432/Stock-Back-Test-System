@@ -85,7 +85,9 @@ an engine redesign.
 ## Engine and release-data authority
 
 **Current decision.** The project-owned C++ engine alone owns chronology,
-orders, fills, portfolio accounting, margin, metrics, and durable results.
+orders, fills, portfolio accounting, margin, metrics, and durable results for
+Backtest and discretionary Manual Trading. Manual Trading is a paced execution
+mode of that engine, not a second implementation in Frontend or Replay.
 Selectable Conditions compile to a typed C++ plan; Python Script Strategies run
 as trusted local code in an isolated worker and submit commands to the same
 engine when the pinned managed runtime is available. Release execution reads an
@@ -236,6 +238,47 @@ data.
 **Owning specification.** [`Architecture.md`](../Specs/Architecture.md),
 [`DataLayer.md`](../Specs/DataLayer.md), and
 [`EngineReplayPnL.md`](../Specs/EngineReplayPnL.md).
+
+## Manual Trading execution and result identity
+
+**Current decision.** Historical Manual Trading advances the same C++ Engine
+execution and fixed-point accounting used by Backtest. It records its own
+ordered user actions, versioned orders, protective-order groups, fills,
+portfolio checkpoints, terminal reason, and immutable source references in a
+new major `.bteresult` schema. Released schema 2 and schema 3 records, readers,
+and canonical hashes remain unchanged. The chart is a masked projection of the
+committed execution prefix. Blind-mode reveal consent and presentation
+preferences are outside canonical identity. A single app-wide execution slot
+serializes Manual Trading and Backtest.
+
+**Why.** Manual orders and amendments need durable identities, activation
+positions, replace/cancel links, and account checkpoints that existing result
+schemas do not encode. Recording only screenshots or UI state would not
+reproduce or audit fills. Reusing Engine keeps market chronology, protection
+priority, fixed-point accounting, and fees consistent. Masking the UI lets
+practice sessions avoid revealing absolute dates while canonical records keep
+the real source timestamps.
+
+**Important rejected alternatives.** Executing fills in Frontend or a second
+simulation engine was rejected because it would duplicate order chronology and
+accounting. Reinterpreting schemas 2 or 3 was rejected because their canonical
+hash framing is frozen. Exposing blind sessions through an ordinary timestamp
+rendering path was rejected because catalog or replay navigation could reveal
+the answer without user consent.
+
+**Consequences.** Before implementation, the owning specifications must define
+the new major's exact fields, framing, validation, recovery, and migration
+policy. Existing readers must continue accepting the immediately previous
+released schema under its original validator. End-to-end tests must cover
+committed-prefix recovery, cross-speed determinism, and every presentation path
+that can reveal blind timestamps. Public release remains subject to the
+existing immutable-data rights and split-manifest gates.
+
+**Owning specification.** [`Architecture.md`](../Specs/Architecture.md),
+[`FrontendQt.md`](../Specs/FrontendQt.md),
+[`BacktestReplayProduct.md`](../Specs/BacktestReplayProduct.md),
+[`EngineReplayPnL.md`](../Specs/EngineReplayPnL.md), and
+[`ResultPersistenceSafetyDesign.md`](../Specs/ResultPersistenceSafetyDesign.md).
 
 ## Published snapshot retention
 

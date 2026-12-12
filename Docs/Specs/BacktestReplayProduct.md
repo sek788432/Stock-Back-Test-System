@@ -18,14 +18,16 @@ in [`EngineReplayPnL.md`](EngineReplayPnL.md).
 | Saved strategies and complete Results library | **Accepted design / partially implemented** | Backend Result storage and a limited Results management page exist, but saved Strategies and the complete Results library remain planned. |
 | Durable results and result replay | **Implemented limited slice** | The current Backtest records canonical warnings, orders, fills, fixed-point slippage costs, and one post-slice portfolio checkpoint per processed bar in a durable draft. Save publishes the same `.bteresult` artifact, which Replay can open without engine execution. Unsupported record families are declared in persisted capability metadata. An internal schema-2-to-3 copy migration is implemented and tested; its Results UI action, the complete engine, and remaining canonical record families are planned. |
 | Python Script first-milestone UI, backend, and optional runtime bundle | **Implemented; release acceptance remains** | The editor, recoverable draft, Validate/Run/Cancel/Verify actions, schema-3 result provenance, verification evidence coordinator, and locked macOS Apple Silicon runtime bundle are implemented and tested. The default developer app omits the profile; builds with `BTE_BUNDLE_MANAGED_PYTHON_RUNTIME=ON` include CPython so users need no separate Python installation. Signed-installer and manual edit-to-Replay acceptance remain incomplete. Debug Run is not implemented. |
+| Manual Trading tab | **Planned** | A separate paced historical practice workflow will use the C++ Engine, immutable hourly snapshots, a reached-bars-only chart, optional indicators, simulated whole-share long orders, stop/target protection, fixed-point P&L, and saved read-only Sessions. Select Date and Random Day (Blind) share one eligible-start rule. Blind dates remain masked across catalogs and replay until a terminal session is explicitly revealed. |
 | Public product release containing market data | **Blocked** | Redistribution rights for every included dataset, a verified redistribution-cleared split manifest, and exact snapshot hashes are required. |
 
 The UI, README, release notes, and screenshots must preserve these distinctions.
 
 ## Application navigation
 
-The accepted product has separate **Script**, **Backtest**, **Results**, and
-**Replay** pages. The current shell exposes exactly those four pages;
+The accepted product has separate **Script**, **Backtest**, **Manual Trading**,
+**Results**, and **Replay** pages. The current shell exposes Script, Backtest,
+Results and Replay; Manual Trading is planned.
 Script contains the first-milestone Python editor and one recoverable
 draft. Results has limited list/details,
 Open Replay, Trash and Restore actions; its full library remains planned.
