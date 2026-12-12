@@ -1,7 +1,6 @@
 #pragma once
 
 #include <QWidget>
-#include <QStringList>
 #include <QString>
 
 #include <filesystem>
@@ -9,6 +8,7 @@
 #include <string>
 
 class QComboBox;
+class QAbstractItemModel;
 class QDateEdit;
 class QDoubleSpinBox;
 class QLabel;
@@ -39,7 +39,7 @@ public:
                    QWidget *parent = nullptr);
   ~ManualTradingTab() override;
 
-  void setSymbols(const QStringList &symbols);
+  void setSymbolModel(QAbstractItemModel *model);
   void setSelectedSymbol(const QString &symbol);
   void setExecutionSlot(std::shared_ptr<ExecutionSlot> slot);
   [[nodiscard]] bool prepareForShutdown();

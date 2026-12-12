@@ -196,11 +196,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
                             tabs_)
                             .release();
   manualTrading->setExecutionSlot(executionSlot);
-  QStringList manualSymbols;
-  for (auto index = 0; index < backtestSymbol->count(); ++index) {
-    manualSymbols.push_back(backtestSymbol->itemText(index));
-  }
-  manualTrading->setSymbols(manualSymbols);
+  manualTrading->setSymbolModel(backtestSymbol->model());
   manualTrading->setSelectedSymbol(backtestSymbol->currentText());
   QObject::connect(backtestSymbol, &QComboBox::currentTextChanged,
                    manualTrading,

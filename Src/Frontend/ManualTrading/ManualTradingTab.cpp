@@ -5,6 +5,7 @@
 #include "Bte/Core/Time.h"
 #include "Bte/Frontend/QtChartsCandlestickView.h"
 #include "Bte/Frontend/ExecutionSlot.h"
+#include "SymbolPicker.h"
 
 #include <QComboBox>
 #include <QDateEdit>
@@ -697,9 +698,32 @@ ManualTradingTab::~ManualTradingTab() {
   }
 }
 
-void ManualTradingTab::setSymbols(const QStringList &symbols) {
-  state_->symbol->clear();
-  state_->symbol->addItems(symbols);
+void ManualTradingTab::setSymbolModel(QAbstractItemModel *model) {
+  state_->symbol->setModel(model);
+  internal::configureSymbolPicker(*state_->symbol);
+  const auto updateAvailability = [this] {
+    const auto canSelect = !state_->snapshotId.empty() &&
+                           state_->symbol->count() > 0 &&
+                           !state_->watcher->isRunning() &&
+                           !state_->readOnlyReview;
+    state_->startDate->setEnabled(canSelect);
+    state_->randomDay->setEnabled(canSelect);
+    if (state_->symbol->count() == 0 && !state_->snapshotId.empty() &&
+        !state_->readOnlyReview) {
+      state_->status->setText(
+          tr("Waiting for verified snapshot symbols before starting a session."));
+    }
+  };
+  connect(model, &QAbstractItemModel::modelReset, this, updateAvailability);
+  connect(model, &QAbstractItemModel::rowsInserted, this,
+          [updateAvailability](const QModelIndex &, int, int) {
+            updateAvailability();
+          });
+  connect(model, &QAbstractItemModel::rowsRemoved, this,
+          [updateAvailability](const QModelIndex &, int, int) {
+            updateAvailability();
+          });
+  updateAvailability();
 }
 
 void ManualTradingTab::setSelectedSymbol(const QString &symbol) {
@@ -1110,7 +1134,11 @@ void ManualTradingTab::loadSelectedDate() { beginLoad(false); }
 void ManualTradingTab::loadRandomDay() { beginLoad(true); }
 
 void ManualTradingTab::beginLoad(const bool randomDay) {
-  if (state_->watcher->isRunning() || state_->symbol->currentText().isEmpty()) {
+  if (state_->watcher->isRunning()) {
+    return;
+  }
+  if (state_->symbol->currentText().trimmed().isEmpty()) {
+    state_->status->setText(tr("Select a stock from the verified snapshot first."));
     return;
   }
   state_->timer->stop();
@@ -1131,8 +1159,10 @@ void ManualTradingTab::beginLoad(const bool randomDay) {
 }
 
 void ManualTradingTab::onLoaded() {
-  state_->startDate->setEnabled(true);
-  state_->randomDay->setEnabled(true);
+  const auto canSelect = !state_->snapshotId.empty() &&
+                         state_->symbol->count() > 0;
+  state_->startDate->setEnabled(canSelect);
+  state_->randomDay->setEnabled(canSelect);
   state_->sessions->setEnabled(!state_->resultStore.empty());
   state_->newSession->setEnabled(true);
   auto loaded = state_->watcher->result();

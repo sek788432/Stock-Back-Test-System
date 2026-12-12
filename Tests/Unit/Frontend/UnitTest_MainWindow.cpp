@@ -364,8 +364,15 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
       "manualTradingTab");
   QVERIFY(manual != nullptr);
   QVERIFY(tabs->indexOf(manual) >= 0);
-  QVERIFY(manual->findChild<QComboBox *>("manualTradingSymbolCombo") !=
-          nullptr);
+  auto *manualSymbol =
+      manual->findChild<QComboBox *>("manualTradingSymbolCombo");
+  auto *backtestSymbol =
+      window.findChild<QComboBox *>("backtestSymbolCombo");
+  QVERIFY(manualSymbol != nullptr);
+  QVERIFY(backtestSymbol != nullptr);
+  QCOMPARE(manualSymbol->model(), backtestSymbol->model());
+  backtestSymbol->addItem("TEST_MANUAL_SYMBOL");
+  QVERIFY(manualSymbol->findText("TEST_MANUAL_SYMBOL") >= 0);
   QVERIFY(manual->findChild<QDateEdit *>("manualTradingStartDateEdit") !=
           nullptr);
   QVERIFY(manual->findChild<QPushButton *>("manualTradingSelectDateButton") !=

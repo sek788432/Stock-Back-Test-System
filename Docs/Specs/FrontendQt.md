@@ -69,7 +69,7 @@ run the same Strategy draft save guard as closing the window.
 │ Help                                                                  │
 ├───────────────────────────────────────────────────────────────────────┤
 │ ┌─ Tabs ──────────────────────────────────────────────────────────┐   │
-│ │ [Script] [Backtest] [Results] [Replay]                   │   │
+│ │ [Script] [Backtest] [Manual Trading] [Results] [Replay]   │   │
 │ ├─────────────────────────────────────────────────────────────────┤   │
 │ │                                                                 │   │
 │ │                  (active tab content)                           │   │
@@ -372,8 +372,10 @@ the toolbar.
 
 ### 2.5 Manual Trading tab — recorded simulation and blind practice
 
-The current shell contains **Manual Trading**. Its initial vertical slice
-asynchronously loads one symbol's immutable `ohlcv-1h` snapshot, resolves
+The current shell contains **Manual Trading**. Its symbol picker shares the
+verified symbol model with Backtest, supports case-insensitive filtering, and
+remains disabled until the snapshot symbol list is available. It asynchronously
+loads the selected symbol's immutable `ohlcv-1h` snapshot, resolves
 **Select Date** to the first actual data-day bar on or after the requested UTC
 date, or chooses **Random Day (Blind)** uniformly across distinct eligible UTC
 data days. An eligible start has at least one later actual bar. Empty,
