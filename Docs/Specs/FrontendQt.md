@@ -370,7 +370,7 @@ the toolbar.
 
 ---
 
-### 2.5 Manual Trading tab — in-memory account slice
+### 2.5 Manual Trading tab — recorded simulation and blind practice
 
 The current shell contains **Manual Trading**. Its initial vertical slice
 asynchronously loads one symbol's immutable `ohlcv-1h` snapshot, resolves
@@ -393,15 +393,32 @@ and realized/unrealized P&L from the Bindings adapter over the Engine. The setup
 locks after the session starts. A resizable history area shows Orders, Fills,
 Closed Trades, and the per-bar Equity Curve. Blind-session history uses relative
 day and bar labels and does not display absolute timestamps.
-Account state currently exists only in memory. Numeric Stop Loss and Take Profit
+Numeric Stop Loss and Take Profit
 controls accept cents and apply protection from the next actual bar; edits pause
 playback, invalid changes preserve the prior accepted levels, and removal is
 explicit. Accepted protection is drawn as draggable, color-distinct chart lines;
 dragging pauses playback, previews a cent-snapped level, and commits on release
 inside the price pane. Escape and release outside cancel the preview. A stop wins
-if both levels touch within one bar. Order/fill/trade ledgers, indicator
-overlays, saved Sessions and recovery, and blind masking across Results and
-generic Replay remain planned until implemented and verified.
+if both levels touch within one bar. Optional chart indicators include SMA 20,
+SMA 50, EMA 20, Bollinger Bands, MACD, RSI, and stochastic %K/%D. Indicator
+visibility is user-controlled and saved as presentation preferences; MACD, RSI,
+and stochastic use resizable lower panes.
+
+Recorded sessions write canonical schema-4 action, order, fill, portfolio,
+warning, and terminal events while trading. **Sessions** opens saved and
+recoverable drafts in read-only review; drafts can be explicitly saved or
+discarded. Save publishes the same recorded result without rerunning the engine.
+An interrupted running session is recovered as a read-only draft at its last
+committed checkpoint. Ambiguous journal-write failures freeze trading and offer
+recovery on the next app launch. Closing an active recorded session prompts the
+user to keep editing, end and save, or end and discard.
+
+Blind dates remain hidden in playback, accessible chart summaries, axes,
+trade-marker tooltips, account history, Results rows, and generic Replay routes.
+The chart, tables, and status use relative day/bar labels.
+Revealing a terminal blind session requires confirmation; reveal preference is
+presentation metadata outside the canonical Result hash. Generic Replay rejects
+Manual Trading results and routes them to the read-only Sessions review.
 
 ## 3. View-model seam
 
