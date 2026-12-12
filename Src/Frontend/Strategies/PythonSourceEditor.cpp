@@ -3,9 +3,14 @@
 #include <QBrush>
 #include <QColor>
 #include <QFont>
+#include <QInputDialog>
+#include <QKeyEvent>
+#include <QKeySequence>
+#include <QLineEdit>
 #include <QObject>
 #include <QPainter>
 #include <QRegularExpression>
+#include <QShortcut>
 #include <QString>
 #include <QSyntaxHighlighter>
 #include <QWidget>
@@ -109,6 +114,22 @@ PythonSourceEditor::PythonSourceEditor(QWidget *parent)
       lineNumberArea_{std::make_unique<LineNumberArea>(this)},
       syntaxHighlighter_{
           std::make_unique<SyntaxHighlighter>(document(), palette())} {
+  auto *findShortcut = std::make_unique<QShortcut>(this).release();
+  findShortcut->setKeys(
+      {QKeySequence{QKeySequence::Find}, QKeySequence{Qt::META | Qt::Key_F}});
+  findShortcut->setContext(Qt::WidgetShortcut);
+  QObject::connect(findShortcut, &QShortcut::activated, this, [this] {
+    bool accepted = false;
+    const auto query = QInputDialog::getText(
+        this, tr("Find in Python source"), tr("Find"), QLineEdit::Normal,
+        textCursor().selectedText().isEmpty() ? searchText_
+                                              : textCursor().selectedText(),
+        &accepted);
+    if (accepted && !query.isEmpty()) {
+      searchText_ = query;
+      findNext();
+    }
+  });
   setLineWrapMode(QPlainTextEdit::NoWrap);
   auto editorFont = font();
   editorFont.setFamily("Menlo");
@@ -126,6 +147,83 @@ PythonSourceEditor::PythonSourceEditor(QWidget *parent)
 }
 
 PythonSourceEditor::~PythonSourceEditor() = default;
+
+void PythonSourceEditor::findNext() {
+  if (searchText_.isEmpty() || find(searchText_)) {
+    return;
+  }
+  const auto original = textCursor();
+  moveCursor(QTextCursor::Start);
+  if (!find(searchText_)) {
+    setTextCursor(original);
+  }
+}
+
+void PythonSourceEditor::keyPressEvent(QKeyEvent *event) {
+  if (event->key() == Qt::Key_F3 && event->modifiers() == Qt::NoModifier) {
+    findNext();
+    return;
+  }
+  if (event->modifiers() == Qt::MetaModifier) {
+    if (event->key() == Qt::Key_C) {
+      copy();
+      return;
+    }
+    if (event->key() == Qt::Key_V && !isReadOnly()) {
+      paste();
+      return;
+    }
+  }
+  if (isReadOnly()) {
+    QPlainTextEdit::keyPressEvent(event);
+    return;
+  }
+  if (event->key() == Qt::Key_Backtab &&
+      (event->modifiers() == Qt::NoModifier ||
+       event->modifiers() == Qt::ShiftModifier)) {
+    auto cursor = textCursor();
+    const auto first = document()->findBlock(cursor.selectionStart());
+    const auto last = document()->findBlock(
+        cursor.hasSelection() ? cursor.selectionEnd() - 1 : cursor.position());
+    const auto lastBlockNumber = last.blockNumber();
+    cursor.beginEditBlock();
+    for (auto block = first;
+         block.isValid() && block.blockNumber() <= lastBlockNumber;
+         block = block.next()) {
+      const auto line = block.text();
+      auto count = 0;
+      while (count < 4 && count < line.size() &&
+             line.at(count) == QLatin1Char{' '}) {
+        ++count;
+      }
+      cursor.setPosition(block.position());
+      cursor.setPosition(block.position() + count, QTextCursor::KeepAnchor);
+      cursor.removeSelectedText();
+    }
+    cursor.endEditBlock();
+    return;
+  }
+  if (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier) {
+    auto cursor = textCursor();
+    if (!cursor.hasSelection()) {
+      insertPlainText(QStringLiteral("    "));
+      return;
+    }
+    const auto first = document()->findBlock(cursor.selectionStart());
+    const auto last = document()->findBlock(cursor.selectionEnd() - 1);
+    const auto lastBlockNumber = last.blockNumber();
+    cursor.beginEditBlock();
+    for (auto block = first;
+         block.isValid() && block.blockNumber() <= lastBlockNumber;
+         block = block.next()) {
+      cursor.setPosition(block.position());
+      cursor.insertText(QStringLiteral("    "));
+    }
+    cursor.endEditBlock();
+    return;
+  }
+  QPlainTextEdit::keyPressEvent(event);
+}
 
 int PythonSourceEditor::lineNumberAreaWidth() const {
   auto digits = 0;

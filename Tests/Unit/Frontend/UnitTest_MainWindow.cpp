@@ -12,9 +12,11 @@
 #include <QByteArray>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDateEdit>
 #include <QFile>
 #include <QGroupBox>
 #include <QLabel>
+#include <QLineEdit>
 #include <QLockFile>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -48,12 +50,81 @@ private slots:
   void applicationQuitUsesCloseGuard();
   void libraryPagesExplainCurrentDeliveryStatus();
   void strategyHandoffSelectsBacktestAndPageChangesSaveDraft();
+  void strategyRunStaysOnPageAndReportsExecutionState();
+  void strategyMarketSelectionMatchesBacktest();
   void windowStaysOpenWhenStrategyDraftCannotBeSaved();
   void staleStrategyDraftOffersExplicitDiscardOnClose();
   void unrecoverableDraftDoesNotSilentlyCloseWithNewEdits();
   void resultNavigationSelectsReplayAndPassesExactId();
   void buildInformationShowsLauncherIdentity();
 };
+
+void MainWindowTest::strategyMarketSelectionMatchesBacktest() {
+  bte::app::MainWindow window;
+  auto *strategySymbol =
+      window.findChild<QComboBox *>("pythonStrategySymbolCombo");
+  auto *backtestSymbol = window.findChild<QComboBox *>("backtestSymbolCombo");
+  auto *strategyStart =
+      window.findChild<QDateEdit *>("pythonStrategyStartDateEdit");
+  auto *strategyEnd =
+      window.findChild<QDateEdit *>("pythonStrategyEndDateEdit");
+  auto *backtestStart = window.findChild<QDateEdit *>("backtestStartDateEdit");
+  auto *backtestEnd = window.findChild<QDateEdit *>("backtestEndDateEdit");
+  QVERIFY(strategySymbol && backtestSymbol && strategyStart && strategyEnd &&
+          backtestStart && backtestEnd);
+  QCOMPARE(strategyStart->date(), backtestStart->date());
+  QCOMPARE(strategyEnd->date(), backtestEnd->date());
+  backtestSymbol->addItem("TEST_SYNC_A");
+  backtestSymbol->addItem("TEST_SYNC_B");
+  backtestSymbol->setCurrentText("TEST_SYNC_A");
+  QCOMPARE(strategySymbol->currentText(), QString{"TEST_SYNC_A"});
+  QVERIFY(strategySymbol->isEditable());
+  strategySymbol->setEditText("test_sync_b");
+  QVERIFY(
+      QMetaObject::invokeMethod(strategySymbol->lineEdit(), "editingFinished"));
+  QCOMPARE(backtestSymbol->currentText(), QString{"TEST_SYNC_B"});
+  QVERIFY(backtestSymbol->isEditable());
+  backtestSymbol->setEditText("test_sync_a");
+  QVERIFY(
+      QMetaObject::invokeMethod(backtestSymbol->lineEdit(), "editingFinished"));
+  QCOMPARE(strategySymbol->currentText(), QString{"TEST_SYNC_A"});
+  backtestSymbol->setCurrentIndex(backtestSymbol->findText("TEST_SYNC_B"));
+  backtestStart->setDate(QDate(2024, 1, 2));
+  QCOMPARE(strategyStart->date(), QDate(2024, 1, 2));
+  strategyEnd->setDate(QDate(2024, 1, 31));
+  QCOMPARE(backtestEnd->date(), QDate(2024, 1, 31));
+  auto *strategy = window.findChild<bte::frontend::StrategyTab *>();
+  auto *run = strategy->findChild<QPushButton *>("pythonStrategyRunButton");
+  auto *status = strategy->findChild<QLabel *>("pythonStrategyStatusLabel");
+  strategy->findChild<QPlainTextEdit *>("pythonStrategySourceEditor")
+      ->setPlainText("# smoke test");
+  strategySymbol->setEditText("NOT_IN_SNAPSHOT");
+  run->click();
+  QCOMPARE(status->text(),
+           QString{"Select a symbol available in the data snapshot."});
+  QCOMPARE(backtestSymbol->currentText(), QString{"TEST_SYNC_B"});
+}
+
+void MainWindowTest::strategyRunStaysOnPageAndReportsExecutionState() {
+  bte::app::MainWindow window;
+  auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
+  auto *strategy = window.findChild<bte::frontend::StrategyTab *>();
+  QVERIFY(tabs != nullptr);
+  QVERIFY(strategy != nullptr);
+  tabs->setCurrentWidget(strategy);
+  auto *run = strategy->findChild<QPushButton *>("pythonStrategyRunButton");
+  auto *status = strategy->findChild<QLabel *>("pythonStrategyStatusLabel");
+  auto *editor =
+      strategy->findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
+  QVERIFY(run != nullptr);
+  QVERIFY(status != nullptr);
+  QVERIFY(editor != nullptr);
+  editor->setPlainText("def create_strategy(params):\n    return None\n");
+  const auto previous = status->text();
+  QTest::mouseClick(run, Qt::LeftButton);
+  QCOMPARE(tabs->currentWidget(), strategy);
+  QVERIFY(status->text() != previous);
+}
 
 void MainWindowTest::initTestCase() {
   QStandardPaths::setTestModeEnabled(true);
@@ -264,9 +335,8 @@ void MainWindowTest::exposesOnlyApprovedApplicationPages() {
 
   const auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
   QVERIFY(tabs != nullptr);
-  const auto expectedTabs =
-      std::array{QString{"Strategies"}, QString{"Backtest"}, QString{"Results"},
-                 QString{"Replay"}};
+  const auto expectedTabs = std::array{QString{"Script"}, QString{"Backtest"},
+                                       QString{"Results"}, QString{"Replay"}};
 
   QCOMPARE(tabs->count(), static_cast<int>(expectedTabs.size()));
   for (auto index = 0; index < tabs->count(); ++index) {
@@ -394,7 +464,7 @@ void MainWindowTest::strategyHandoffSelectsBacktestAndPageChangesSaveDraft() {
 
   QCOMPARE(tabs->currentWidget(), backtest);
   QCOMPARE(strategy->currentIndex(), 2);
-  QCOMPARE(status->text(), QString{"Python Strategy draft is ready to run"});
+  QCOMPARE(status->text(), QString{"Python Script draft is ready to run"});
 
   const auto draftPath =
       std::filesystem::path{

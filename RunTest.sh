@@ -19,7 +19,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h | --help)
       echo "Usage: $0 [-v|--verbose] [--managed-runtime] [-h|--help]"
-      echo "  Runs the qt-dev configure, build, and complete registered CTest suite"
+      echo "  Runs the qt-dev configuration in Output/qt-test and the complete registered CTest suite"
       echo "  --managed-runtime enables the locked macOS Apple Silicon profile"
       exit 0
       ;;
@@ -36,14 +36,16 @@ while [[ $# -gt 0 ]]; do
 done
 
 echo "Managed Python runtime: ${runtime_profile}"
+test_build="$ROOT/Output/qt-test"
 cmake --preset qt-dev \
+  -B "$test_build" \
   -DBTE_BUILD_TESTS=ON \
   -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
   "-DBTE_BUNDLE_MANAGED_PYTHON_RUNTIME=${runtime_profile}"
-cmake --build --preset qt-dev --parallel
+cmake --build "$test_build" --parallel
 
 if [[ "${verbose}" -eq 1 ]]; then
-  ctest --preset qt-dev --no-tests=error --verbose
+  ctest --test-dir "$test_build" --output-on-failure --no-tests=error --verbose
 else
-  ctest --preset qt-dev --no-tests=error
+  ctest --test-dir "$test_build" --output-on-failure --no-tests=error
 fi

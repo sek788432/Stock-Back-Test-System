@@ -929,9 +929,8 @@ void ResultReplayTabTest::collapsedSetupShowsActiveSourceAndOpenFailure() {
   auto *symbol = tab.findChild<QComboBox *>("replaySymbolCombo");
   QVERIFY(setup && active && status && symbol);
   QVERIFY(setup->isHidden());
-  QVERIFY(active->text().contains("Preview"));
-  QVERIFY(!symbol->currentText().isEmpty());
-  QVERIFY(active->text().contains(symbol->currentText()));
+  QVERIFY(active->text().contains("saved result"));
+  QVERIFY(!symbol->isVisible());
   tab.openResult(QString::fromStdString(firstResultId_));
   QVERIFY(bte::test::waitUntil([&] {
     return active->text().contains(QString::fromStdString(firstResultId_)) &&
@@ -1150,6 +1149,19 @@ void ResultReplayTabTest::resultControlsAndPersistedFillDetailsAreAccessible() {
   verifyAccessibleLabels();
   seek->setValue(seek->minimum());
   verifyAccessibleLabels();
+  auto *rangeStart = tab.findChild<QDateEdit *>("replayRangeStart");
+  auto *rangeEnd = tab.findChild<QDateEdit *>("replayRangeEnd");
+  QVERIFY(rangeStart != nullptr);
+  QVERIFY(rangeEnd != nullptr);
+  QCOMPARE(rangeStart->date(), QDate(2024, 1, 1));
+  QCOMPARE(rangeEnd->date(), QDate(2024, 1, 2));
+  rangeStart->setDate(QDate(2024, 1, 2));
+  QCOMPARE(seek->minimum(), 1);
+  QCOMPARE(seek->maximum(), 2);
+  QCOMPARE(seek->value(), 1);
+  QTest::mouseClick(step, Qt::LeftButton);
+  QCOMPARE(seek->value(), 2);
+  QVERIFY(!step->isEnabled());
   tab.closeResultIfId(resultId);
   QCOMPARE(status->text(), QString{"Select a saved result"});
   QCOMPARE(tab.findChild<QLabel *>("replayCashLabel")->text(),

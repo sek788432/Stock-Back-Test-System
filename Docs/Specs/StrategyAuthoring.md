@@ -10,7 +10,7 @@ C++ backtest engine. Execution semantics live in
 | Status | Scope |
 | --- | --- |
 | **Implemented** | An in-memory typed Selectable Conditions plan validates finite thresholds, fields, and indicator definitions; evaluates flat `all` / `any` buy and sell groups over chronological single-symbol bars; and feeds the limited C++ Backtest path. The current Qt page exposes up to two rows per group, including Task 17 and Task 18 UTC data-day conditions. |
-| **Implemented — Python milestone code** | The Strategies editor, sample, bounded `.py` import/export, atomic recoverable draft, managed-worker Validate action, frozen Backtest handoff, source-hash consent, one-run execution path, durable three-run verification evidence/coordinator, schema-3 provenance, and schema-2 copy-migration backend are implemented and registered tests pass. |
+| **Implemented — Python milestone code** | The Script editor, sample, bounded `.py` import/export, atomic recoverable draft, managed-worker Validate action, frozen Backtest handoff, source-hash consent, one-run execution path, durable three-run verification evidence/coordinator, schema-3 provenance, and schema-2 copy-migration backend are implemented and registered tests pass. |
 | **Implemented — optional macOS runtime bundle** | The exact pinned CPython 3.14.9 profile and package wheels assemble offline, pass package import checks, and can be embedded in a macOS Apple Silicon `.app`. CMake/CTest verify the bundle and execute a Python worker against that profile. The default developer build omits the profile. |
 | **Planned — release acceptance** | Signed installer integration, manual edit-to-Replay acceptance, and release-baseline verification remain required before calling this a supported user release. |
 | **Accepted design / not implemented** | Saved/versioned plans; up to five buy and five sell conditions; the Results migration UI action; signed full installer; Debug Run; and Windows/Linux runtime acceptance. |
@@ -124,7 +124,7 @@ single-symbol, hourly, long-only market-order workflow below. Limits in this
 subsection are normative for that milestone; unsupported features fail
 validation or the entire callback explicitly and are never silently ignored.
 
-The fixed template is:
+One compatible strategy example is:
 
 ```python
 import stockbt
@@ -233,8 +233,8 @@ a long position, an unsupported method, or an invalid value fails as
 
 Run parameters are an immutable JSON object limited to 64 KiB encoded by RFC
 8785, at most 64 keys, 256 UTF-8 bytes per key, 4 KiB per UTF-8 string,
-nesting depth 8, and finite JSON numbers only. The first UI supplies exactly
-`fast_period`, `slow_period`, and
+nesting depth 8, and finite JSON numbers only. The compatibility payload
+supplies exactly `fast_period`, `slow_period`, and
 `quantity` as integers; defaults are 5, 20, and 1, periods are 1–10,000 with
 `fast_period < slow_period`, and quantity is 1–1,000,000,000. Parameters are
 validated before a run and frozen with source before consent or worker launch.
@@ -457,7 +457,7 @@ does not expose Engine objects or process handles.
   the app verifies the installed profile manifest and file hashes before
   Validate or Run; missing/tampered profiles fail clearly. Replay never loads
   or verifies Python.
-- Versioned Python Strategy library/profile trash is outside the first
+- Versioned Python Script library/profile trash is outside the first
   milestone. The editor retains one recoverable draft and `.py` files only;
   the current app installer owns its immutable default profile. A future
   saved Strategy library must pin referenced profiles before profile removal
@@ -475,7 +475,7 @@ does not expose Engine objects or process handles.
 
 ### 2.6 Validation, drafts, and diagnostics
 
-**Validate Strategy** performs strict UTF-8/size checks, static syntax and
+**Check** performs strict UTF-8/size checks, static syntax and
 import-policy checks, API/template and required-hook checks, parameter and
 history-budget checks, then evaluates module top-level code and the factory in
 a fresh managed worker to verify the returned contract. User code is never
@@ -483,8 +483,10 @@ executed in the App or Engine process. Dynamic validation requires the same
 hash-scoped consent as Run, uses the startup deadlines above, creates no
 Result or verification evidence, and cannot submit Engine commands.
 
-The first Strategies page has one recoverable editor draft containing the
-normalized source and the three UI parameters; it is not a versioned Strategy
+The Script page has one recoverable editor draft containing the
+normalized source and three legacy parameters. Existing values are retained
+for older scripts. New starter scripts define the SMA periods and quantity in
+source and retain the same factory signature. It is not a versioned Strategy
 library and is not tied to a data selection. The draft is atomically replaced
 after a 500 ms idle debounce, on page transition, and on orderly shutdown. The
 draft has one validated previous generation for crash recovery. Unchanged
@@ -509,10 +511,10 @@ window; Discard explicitly closes without saving. A temporary lock collision
 can be retried after the other writer releases the lock. A stale disk-version
 conflict cannot be reloaded or merged in place, and the stale window never
 overwrites the newer generation. To continue with local edits, export the
-source, record any changed parameters, choose Discard, reopen the app to load
-the latest draft, manually merge the exported source with that latest source
-in an external editor, then load the merged source and restore the recorded
-parameters before saving. Loading a source file replaces the editor contents;
+source, choose Discard, reopen the app to load the latest draft, manually
+merge the exported source with that latest source in an external editor, then
+load the merged source. If the script depends on different legacy parameter
+values, specify them in the source before running. Loading a source file replaces the editor contents;
 it does not merge them. Source export does not include parameters. If neither
 recoverable generation can be validated, new edits are treated as unsaved and
 cannot pass the orderly-close save check. An explicit Save Draft can replace
@@ -524,12 +526,16 @@ limit before changing the buffer, and preserves the previous draft generation.
 Export writes the exact editor source as UTF-8/LF using an atomic replace.
 Oversized or malformed input never partially replaces the draft.
 
-The Strategies page scrolls vertically when its editor and diagnostics exceed
+The Script page scrolls vertically when its editor and diagnostics exceed
 the available height. At 1024×768 the file and validation actions remain
 visible, and the read-only diagnostics pane can be reached by scrolling. The
 page has no horizontal overflow at 1024×768 or 1440×900. Keyboard traversal
-through the action row reaches the source editor; Tab inside the editor remains
-available for source indentation.
+through the action row reaches the source editor. Tab inserts four spaces or
+indents selected lines; Shift+Tab removes up to four leading spaces from the
+current or selected lines. These edits can be undone. Ctrl+F opens search and
+F3 finds the next match, wrapping at the end of the source. Ctrl+C and Ctrl+V
+copy and paste. The editor also supports the corresponding macOS Command
+shortcuts.
 
 Stable input and runtime error codes are `InvalidStrategyEncoding` for
 malformed UTF-8, `StrategySourceTooLarge` for source over 1 MiB,
@@ -552,6 +558,11 @@ and source line/column when available; runtime traceback uses the virtual
 filename `strategy.py` and line numbers from the captured source, never an
 absolute user path. Logs and tracebacks are untrusted text and are rendered as
 text, not markup.
+
+When module loading or factory creation fails, captured stdout and stderr are
+appended to the startup error, with omitted-byte counts when truncated. The
+worker is stopped before those bounded streams are read. Forced termination may
+lose Python output that was not flushed.
 
 Debug Run and stepping are not part of the first milestone. They require a
 separate execution-limit and persistence contract before implementation.

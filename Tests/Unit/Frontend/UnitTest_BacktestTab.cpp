@@ -333,7 +333,10 @@ private slots:
   void verificationWorkerFailuresArePresented();
   void unknownVerificationAndRunStatusesUseFallbackLabels();
   void backtestDiagnosticsIncludeTerminalEvidence();
+  void strategyPageRunUsesBacktestSelectionAndReturnsOutput();
+  void strategyPageRunCanBeCanceled();
   void defaultRunnerExecutesTrackedBars();
+  void typedSymbolMustMatchSnapshotBeforeRunning();
   void applicationConfiguredRunnerUsesEnvironmentStorage();
   void applicationConfiguredRunnerRequiresSnapshotBeforeRun();
   void applicationConfiguredRunnerListsVerifiedSnapshotSymbols();
@@ -1791,11 +1794,11 @@ void BacktestTabTest::pythonActionsExplainWhenNoDraftIsAvailable() {
   QVERIFY(verify != nullptr);
   QVERIFY(status != nullptr);
 
-  strategy->setCurrentText("Python Strategy draft");
+  strategy->setCurrentText("Python Script draft");
   QVERIFY(!verify->isHidden());
   QVERIFY(!verify->isEnabled());
   QTest::mouseClick(run, Qt::LeftButton);
-  QCOMPARE(status->text(), QString{"Choose a Python Strategy draft first"});
+  QCOMPARE(status->text(), QString{"Choose a Python Script draft first"});
   QCOMPARE(runCalls.load(), 0);
 
   tab.setVerificationRunner(
@@ -1809,7 +1812,7 @@ void BacktestTabTest::pythonActionsExplainWhenNoDraftIsAvailable() {
       });
   QVERIFY(verify->isEnabled());
   QTest::mouseClick(verify, Qt::LeftButton);
-  QCOMPARE(status->text(), QString{"Choose a Python Strategy draft first"});
+  QCOMPARE(status->text(), QString{"Choose a Python Script draft first"});
   QCOMPARE(verificationCalls.load(), 0);
 }
 
@@ -2020,21 +2023,12 @@ void BacktestTabTest::strategyTabHandoffIsCapturedByTheBacktestRun() {
       [](const std::string &) { return true; }};
   auto *editor =
       strategy.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
-  auto *fast =
-      strategy.findChild<QSpinBox *>("pythonStrategyFastPeriodSpinBox");
-  auto *slow =
-      strategy.findChild<QSpinBox *>("pythonStrategySlowPeriodSpinBox");
-  auto *quantity =
-      strategy.findChild<QSpinBox *>("pythonStrategyQuantitySpinBox");
   auto *use =
       strategy.findChild<QPushButton *>("pythonStrategyUseInBacktestButton");
   auto *run = backtest.findChild<QPushButton *>("backtestRunButton");
   auto *selectedStrategy =
       backtest.findChild<QComboBox *>("backtestStrategyCombo");
   QVERIFY(editor != nullptr);
-  QVERIFY(fast != nullptr);
-  QVERIFY(slow != nullptr);
-  QVERIFY(quantity != nullptr);
   QVERIFY(use != nullptr);
   QVERIFY(run != nullptr);
   QVERIFY(selectedStrategy != nullptr);
@@ -2042,9 +2036,6 @@ void BacktestTabTest::strategyTabHandoffIsCapturedByTheBacktestRun() {
   const auto source =
       QString{"def create_strategy(params):\n    return None\n"};
   editor->setPlainText(source);
-  fast->setValue(7);
-  slow->setValue(13);
-  quantity->setValue(42);
   connect(&strategy, &bte::frontend::StrategyTab::useInBacktest, &backtest,
           [&backtest](const QString &sourceUtf8,
                       const QString &canonicalParametersJson) {
@@ -2066,7 +2057,7 @@ void BacktestTabTest::strategyTabHandoffIsCapturedByTheBacktestRun() {
            source);
   QCOMPARE(
       QString::fromStdString(captured->pythonStrategy->canonicalParametersJson),
-      QString{"{\"fast_period\":7,\"quantity\":42,\"slow_period\":13}"});
+      QString{"{\"fast_period\":5,\"quantity\":1,\"slow_period\":20}"});
   QVERIFY(captured->pythonStrategy->sourceConsentGranted);
 }
 
@@ -2400,7 +2391,11 @@ void BacktestTabTest::unknownVerificationAndRunStatusesUseFallbackLabels() {
 void BacktestTabTest::backtestDiagnosticsIncludeTerminalEvidence() {
   auto snapshot = filledSnapshot();
   snapshot.resultId = "diagnostic-result-id";
-  snapshot.strategyDiagnostics = {"strategy warning", "order note"};
+  snapshot.strategyDiagnostics = {
+      "strategy warning", "order note",
+      R"({"fields":{"base64":"aGVsbG8K","bytesSeen":"6","omittedBytes":"0"},"hook":"worker","level":"warning","message":"stdout"})",
+      R"({"fields":{"base64":"ZXJyb3I=","bytesSeen":"8","omittedBytes":"3"},"hook":"worker","level":"warning","message":"stderr"})",
+      R"({"fields":{"base64":"!","omittedBytes":"0"},"hook":"worker","message":"stdout"})"};
   snapshot.terminalReason = "Strategy stopped with a diagnostic.";
   snapshot.reproducibilityVerified = true;
   std::atomic_int calls = 0;
@@ -2424,7 +2419,10 @@ void BacktestTabTest::backtestDiagnosticsIncludeTerminalEvidence() {
   QVERIFY(bte::test::waitUntil(
       [&calls, run] { return calls.load() == 1 && run->isEnabled(); }));
   QCOMPARE(diagnostics->toPlainText(),
-           QString{"strategy warning\norder note\n"
+           QString{"strategy warning\norder note\nstdout:\nhello\n\n"
+                   "stderr:\nerror\n[3 output bytes omitted]\n"
+                   "{\"fields\":{\"base64\":\"!\",\"omittedBytes\":\"0\"},"
+                   "\"hook\":\"worker\",\"message\":\"stdout\"}\n"
                    "Strategy stopped with a diagnostic.\n"
                    "Reproducibility: verified"});
   QVERIFY(!diagnosticsBox->isHidden());
@@ -2454,6 +2452,89 @@ void BacktestTabTest::backtestDiagnosticsIncludeTerminalEvidence() {
       "Reproducibility status unavailable: verification store could not be "
       "read"));
   QCOMPARE(drafts->count(), 1);
+}
+
+void BacktestTabTest::strategyPageRunUsesBacktestSelectionAndReturnsOutput() {
+  std::atomic_int calls = 0;
+  QString selectedSymbol;
+  auto snapshot = filledSnapshot();
+  snapshot.strategyDiagnostics = {
+      R"({"fields":{"base64":"aGVsbG8K","bytesSeen":"6","omittedBytes":"0"},"hook":"worker","level":"warning","message":"stdout"})"};
+  bte::frontend::BacktestTab tab{
+      [&calls, &snapshot,
+       &selectedSymbol](const bte::bindings::BacktestConfiguration &config,
+                        const bte::core::CancellationToken &) {
+        if (config.pythonStrategy.has_value() &&
+            config.pythonStrategy->sourceUtf8 == "source" &&
+            config.symbol == selectedSymbol) {
+          ++calls;
+        }
+        return bte::core::Result<bte::bindings::BacktestSnapshot>{snapshot};
+      }};
+  tab.setConsentProvider([](const std::string &) { return true; });
+  auto *symbols = tab.findChild<QComboBox *>("backtestSymbolCombo");
+  QVERIFY(symbols != nullptr);
+  selectedSymbol = symbols->currentText();
+  QVERIFY(!selectedSymbol.isEmpty());
+  QSignalSpy updates{&tab, &bte::frontend::BacktestTab::pythonRunUpdated};
+  tab.runPythonStrategy("source", "{}");
+  QVERIFY(bte::test::waitUntil(
+      [&updates, &calls] { return calls.load() == 1 && updates.size() >= 2; }));
+  QVERIFY(updates.last().at(1).toString().contains("stdout:\nhello"));
+}
+
+void BacktestTabTest::strategyPageRunCanBeCanceled() {
+  std::atomic_bool started = false;
+  std::atomic_bool canceled = false;
+  bte::frontend::BacktestTab tab{
+      [&started, &canceled](const bte::bindings::BacktestConfiguration &,
+                            const bte::core::CancellationToken &token) {
+        started = true;
+        while (!token.isCancellationRequested()) {
+          QThread::msleep(1);
+        }
+        canceled = true;
+        return bte::core::Result<bte::bindings::BacktestSnapshot>{
+            bte::core::makeError(bte::core::ErrorCode::cancelled, "canceled")};
+      }};
+  tab.setConsentProvider([](const std::string &) { return true; });
+  QSignalSpy updates{&tab, &bte::frontend::BacktestTab::pythonRunUpdated};
+  tab.runPythonStrategy("source", "{}");
+  QVERIFY(bte::test::waitUntil([&started] { return started.load(); }));
+  tab.cancelPythonRun();
+  QVERIFY(bte::test::waitUntil([&canceled, &updates] {
+    return canceled.load() && updates.size() >= 2 &&
+           !updates.last().at(2).toBool();
+  }));
+}
+
+void BacktestTabTest::typedSymbolMustMatchSnapshotBeforeRunning() {
+  std::atomic_int calls = 0;
+  bte::frontend::BacktestTab tab{
+      [&calls](const bte::bindings::BacktestConfiguration &configuration,
+               const bte::core::CancellationToken &) {
+        if (configuration.symbol == "MSFT") {
+          ++calls;
+        } else {
+          calls += 100;
+        }
+        return bte::core::Result<bte::bindings::BacktestSnapshot>{
+            filledSnapshot()};
+      }};
+  auto *symbol = tab.findChild<QComboBox *>("backtestSymbolCombo");
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
+  QVERIFY(symbol && run && status);
+  symbol->setEditText("NOT_IN_SNAPSHOT");
+  run->click();
+  QCOMPARE(calls.load(), 0);
+  QCOMPARE(status->text(),
+           QString{"Select a symbol available in the data snapshot."});
+  symbol->setEditText(" msft ");
+  run->click();
+  QVERIFY(bte::test::waitUntil(
+      [&calls, run] { return calls.load() == 1 && run->isEnabled(); }));
+  QCOMPARE(symbol->currentText(), QString{"MSFT"});
 }
 
 void BacktestTabTest::defaultRunnerExecutesTrackedBars() {

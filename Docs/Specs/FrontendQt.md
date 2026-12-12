@@ -1,7 +1,7 @@
 # Frontend (Qt)
 
 > **Status:** Partially implemented. The current application contains the
-> Strategies editor and first-milestone Python authoring workflow, the limited
+> Script editor and first-milestone Python authoring workflow, the limited
 > starter and Selectable Conditions Backtest workflows, Python Validate/Run/
 > Cancel/Verify controls, Results management, and Replay. Python execution is
 > implemented behind the managed-runtime contract. The optional macOS Apple
@@ -68,7 +68,7 @@ run the same Strategy draft save guard as closing the window.
 │ Help                                                                  │
 ├───────────────────────────────────────────────────────────────────────┤
 │ ┌─ Tabs ──────────────────────────────────────────────────────────┐   │
-│ │ [Strategies] [Backtest] [Results] [Replay]                   │   │
+│ │ [Script] [Backtest] [Results] [Replay]                   │   │
 │ ├─────────────────────────────────────────────────────────────────┤   │
 │ │                                                                 │   │
 │ │                  (active tab content)                           │   │
@@ -77,30 +77,38 @@ run the same Strategy draft save guard as closing the window.
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
-### 2.1 Strategies tab
+### 2.1 Script tab
 
 The first Python milestone is a focused editor and one recoverable draft, not a
 saved Strategy library. It contains a Python source editor with the SMA sample,
-fast/slow period and quantity controls (defaults 5/20/1), **Load `.py`**,
-**Export `.py`**, **Validate**, and **Use in Backtest**. Draft source and
+whose periods and quantity are defined in its source, **Load `.py`**,
+**Export `.py`**, **Check**, **Run**, and **Use in Backtest**. Draft source and
 parameters are atomically autosaved; one prior valid generation supports
 restart recovery. Load performs strict UTF-8 and size checks before replacing
 the buffer. A dirty-buffer replacement presents **Save Draft**, **Discard**,
 and **Cancel**. Validation displays stable error codes and source line/column
 as selectable plain text.
 
-The source workspace is editor-first: its compact Parameters rail sits beside
-the line-numbered, monospaced Python editor at page widths of 960 logical
-pixels and above, and stacks above the editor below that threshold. The editor
+Legacy draft parameter values remain in the persisted draft and are passed to
+existing scripts for compatibility. The editor provides no parameter controls.
+The source workspace contains a line-numbered, monospaced Python editor. The editor
 does not wrap long source lines or rewrite the UTF-8 source for highlighting;
 it supports the existing 1 MiB draft limit. Load/Export/Save Draft are grouped
-as file actions, Validate/Cancel are secondary validation actions, and **Use
-in Backtest** is the primary handoff. Draft persistence feedback and current
-validation/operation feedback use separate accessible status labels, so
+as file actions, Check/Cancel are secondary validation actions. **Run** uses the
+current Backtest configuration while keeping the Script page visible.
+The symbol and dates can be edited in either page and stay synchronized. Both symbol fields support case-insensitive search and completion for the
+active snapshot. A typed symbol must match a listed symbol to run. The status
+and captured diagnostics appear on the Script page, where Cancel stops the
+active run. If the draft changes during the run, its completion does not overwrite the
+new draft's status or diagnostics; the run remains inspectable in Backtest.
+**Use in Backtest** remains
+the explicit handoff. The recovery draft location is shown on the page. Draft
+persistence feedback and current validation/operation feedback use separate
+accessible status labels, so
 autosave success or failure cannot replace validation progress, cancellation,
-or source errors. Empty diagnostics remain hidden; non-empty diagnostics open
-in a collapsed, keyboard-operable disclosure with selectable and copyable
-text.
+or source errors. Empty diagnostics remain hidden; non-empty validation
+diagnostics use a collapsed, keyboard-operable disclosure. Run diagnostics
+open it automatically. The text is selectable and copyable.
 
 **Use in Backtest** copies the current draft and parameters into Backtest setup
 and switches pages; it never asks for consent or starts execution. At Run or
@@ -167,7 +175,7 @@ engine status, Result identity, saved data, or replay behavior.
 **Cross-link.** A completed or diagnostic stored Result has a dedicated **Open
 Replay** action.
 
-The Strategies page exposes **Validate** and **Cancel** for factory validation;
+The Script page exposes **Check** and **Cancel** for factory validation;
 Backtest exposes Python **Run**, **Verify Reproducibility**, and a shared
 **Cancel** action. These UI paths, source-hash consent, draft handoff, and
 coordinator progress are implemented. The default developer app omits the
@@ -199,20 +207,12 @@ that run.
 
 ### 2.3 Replay tab — implemented modes and deferred UX
 
-The current tab keeps an explicitly labelled **Bar-only preview** keyed by
-symbol, timeframe/range, and placeholder initial capital. It has no Strategy,
-fills, or authoritative accounting. Declared hourly and daily CSV sources are
-supported. Hourly sources may also be aggregated into UTC-daily output; daily
-sources remain daily and cannot be read as hourly. Other source timeframes are
-not offered.
-CSV preview reads run on an independently cancellable worker and start only
-after the user selects **Load**. Editing preview inputs clears the old bars and
-marks the preview as unloaded without scanning CSVs. Typed failures and valid
-empty ranges have separate messages. Rewind reuses the loaded bars in memory.
-The Preview symbol picker is populated from `Symbols.txt` intersected with the
-source manifest; symbols with unsupported declared timeframes are omitted.
-Loading verifies the selected CSV's exact-byte digest and canonical row symbol
-before presenting bars.
+Replay opens saved Backtest Results. Use the saved Result picker or Backtest's
+**Save & Replay**. Symbol and starting capital come from the stored run.
+The **From (UTC)** and **Through (UTC)** dates default to the full stored
+backtest period. Adjust either date to replay a smaller inclusive UTC date
+range. Playback starts at the first available bar in the range and stops at
+the last. Portfolio values still include earlier activity from the stored run.
 
 The implemented limited **Result Replay** mode asynchronously lists and opens
 validated `.bteresult` artifacts and retained Data Segments. It supports Hourly
@@ -231,32 +231,18 @@ keyboard-focusable **Show replay setup** toggle. The chart has
 a 500-pixel minimum height, occupies at least 55% of the Replay viewport at the
 tested 1024×768, 1200×800, and 1440×900 sizes, and shares a vertical splitter
 with the portfolio/trade details so users can adjust their relative height.
-At 1024×768, 1200×800, and 1440×900, expanded setup groups its saved-result
-and bar-only preview controls without horizontal overflow; every control is
-reachable by vertical scrolling and keyboard navigation. The collapsed setup
-keeps a context panel above playback that identifies the active mode and
-source. Result Replay shows its current status there, as do actionable catalog
-errors during bar-only preview. A catalog error stays visible until a later
-catalog refresh succeeds, including while users reload or adjust preview
-data. The neutral prompt to select a saved result is hidden while preview is
-active. It does not invoke Strategy,
+At 1024×768, 1200×800, and 1440×900, expanded setup groups the saved
+Result and UTC date controls. The collapsed setup shows the active Result and
+catalog status. It does not invoke Strategy,
 Python, indicator scheduling, order evaluation, or Engine execution. Complete
 warning/log/metric presentation and marker detail interaction remain planned. A
 limited Results-management page is implemented.
 
 When no candles have been reached, the chart replaces empty axes with an
 actionable message and hides the unused volume pane. Playback, seek, and zoom
-actions that cannot operate stay disabled. A loaded preview explains how to
-reveal its first candle; backward stepping and zoom enable only when reached
-bars support them. Result seeking is enabled only for an opened Result timeline.
-
-Opening, failing to open, or clearing a Result keeps playback isolated from the
-bar-only preview: step, back, play, and preview-capital changes cannot display
-stale preview candles or placeholder accounting. Loading preview data explicitly
-returns to preview mode. Each time Replay becomes visible, it refreshes the saved
-Result selector without resetting the current result or cursor. If a Result open
-is pending, that catalog refresh waits for completion or an explicit return to
-preview mode.
+actions that cannot operate stay disabled. Result seeking is enabled only for a nonempty selected range. Each time Replay
+becomes visible, it refreshes the saved Result selector without resetting the
+current result or cursor. If a Result open is pending, refresh waits for it.
 
 The headline UX. Layout:
 
@@ -354,7 +340,7 @@ ID only while it remains visible; hidden or unavailable selections clear their
 details and gated actions. Metadata filters consume fields copied from a fully
 validated Result and its integrity-checked summary index.
 
-The accepted complete page is separate from Strategies. Its proxy-model table
+The accepted complete page is separate from Script. Its proxy-model table
 shows the stored result's Strategy, universe, timeframe, range, status,
 completion time,
 valid total return, result-schema version, canonical-hash state, and data
@@ -487,7 +473,7 @@ persisted result values rather than asking the chart to execute engine logic.
 
 | What | Location contract | Format/status |
 |---|---|---|
-| Strategies | `QStandardPaths::AppLocalDataLocation/Strategies/PythonDraft` | One recoverable `python-draft.json` plus its previous recovery copy; users can import and export source as `.py`. A saved Strategy library is not implemented. |
+| Script | `QStandardPaths::AppLocalDataLocation/Strategies/PythonDraft` | One recoverable `python-draft.json` plus its previous recovery copy; users can import and export source as `.py`. A saved Strategy library is not implemented. |
 | Backtest Results | `QStandardPaths::AppLocalDataLocation/Results/{Staging,Drafts,Results,Trash,Quarantine,Leases}` | Schema-2 and schema-3 `.bteresult` artifacts use opaque 32-digit lowercase hexadecimal Result IDs. The limited management UI supports the implemented catalog actions; the complete page remains planned. |
 | Data and runtimes | Immutable release snapshots are under `QStandardPaths::AppLocalDataLocation/Data`; the managed runtime is bundled under app `Resources/RuntimeProfiles/{profileId}`. | Referenced immutable data segments and the optional pinned macOS runtime bundle are implemented. Runtime profiles are not stored in a user-writable app-data directory. |
 | Settings and layout | OS-appropriate application data directory | Planned UI-only state; never a mutable market-data path |
@@ -542,7 +528,7 @@ their exact paths are not a current contract.
 Current registered frontend tests cover the application shell, current Backtest
 page, bar-only and result-backed Replay states, asynchronous switching and
 destruction, the Qt Charts candle/volume/marker adapter, and Bindings result
-frames. The Python Strategy milestone also covers status ownership during
+frames. The Python Script milestone also covers status ownership during
 autosave/cancellation, the standalone line-numbered syntax editor, responsive
 workspace geometry at the 960 px threshold, diagnostics keyboard/copy behavior,
 and action reachability at supported desktop sizes. It also covers draft

@@ -13,7 +13,7 @@ locked runtime artifacts, assemble the managed profile, and include it in the
 application bundle. `Tools/BuildPythonRuntime.py` owns artifact verification,
 profile assembly, the integrity manifest, and the SPDX SBOM. `Launch.sh` and
 `Src/App/CMakeLists.txt` connect that profile to the `.app` bundle. The exact
-commands are in [`BUILD.md`](BUILD.md#bundled-python-strategy-runtime-macos-apple-silicon).
+commands are in [`BUILD.md`](BUILD.md#bundled-python-script-runtime-macos-apple-silicon).
 
 The builder is covered by
 [`UnitTest_PythonRuntimeBuilder.py`](../Tests/Unit/Tools/UnitTest_PythonRuntimeBuilder.py).

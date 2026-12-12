@@ -187,7 +187,25 @@ ReplaySetupControls makeReplaySetupControls(QWidget *owner) {
   resultLayout->addWidget(controls.openResultButton, 1, 2, Qt::AlignLeft);
   resultLayout->setColumnStretch(0, 1);
   setupLayout->addLayout(resultLayout);
-  setupLayout->addWidget(barOnlyPreviewLabel);
+  barOnlyPreviewLabel->hide();
+  controls.rangeStart = std::make_unique<QDateEdit>(controls.box).release();
+  controls.rangeEnd = std::make_unique<QDateEdit>(controls.box).release();
+  auto *rangeLayout = std::make_unique<QGridLayout>().release();
+  int column = 0;
+  for (auto *date : {controls.rangeStart, controls.rangeEnd}) {
+    const auto label = column == 0 ? ReplayTab::tr("From (UTC)")
+                                   : ReplayTab::tr("Through (UTC)");
+    date->setObjectName(column == 0 ? "replayRangeStart" : "replayRangeEnd");
+    date->setAccessibleName(label);
+    date->setEnabled(false);
+    date->setDisplayFormat("yyyy-MM-dd");
+    date->setCalendarPopup(true);
+    rangeLayout->addWidget(
+        std::make_unique<QLabel>(label, controls.box).release(), 0, column);
+    rangeLayout->addWidget(date, 1, column);
+    ++column;
+  }
+  setupLayout->addLayout(rangeLayout);
 
   auto *previewLayout = std::make_unique<QGridLayout>().release();
   previewLayout->setHorizontalSpacing(16);
@@ -216,7 +234,10 @@ ReplaySetupControls makeReplaySetupControls(QWidget *owner) {
   previewLayout->addWidget(controls.loadButton, 5, 1, Qt::AlignLeft);
   previewLayout->setColumnStretch(0, 1);
   previewLayout->setColumnStretch(1, 1);
-  setupLayout->addLayout(previewLayout);
+  auto *previewPane = std::make_unique<QWidget>(controls.box).release();
+  previewPane->setLayout(previewLayout);
+  setupLayout->addWidget(previewPane);
+  previewPane->hide();
 
   return controls;
 }

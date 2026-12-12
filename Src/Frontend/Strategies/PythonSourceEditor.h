@@ -28,6 +28,9 @@ private:
   void updateLineNumberAreaWidth(int blockCount);
   void updateLineNumberArea(const QRect &rect, int verticalDelta);
   void resizeEvent(QResizeEvent *event) override;
+  void findNext();
+  QString searchText_;
+  void keyPressEvent(QKeyEvent *event) override;
 
   std::unique_ptr<LineNumberArea> lineNumberArea_;
   std::unique_ptr<SyntaxHighlighter> syntaxHighlighter_;

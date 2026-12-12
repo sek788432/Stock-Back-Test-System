@@ -44,16 +44,20 @@ public:
   [[nodiscard]] bool exportSourceFile(const std::filesystem::path &path);
   [[nodiscard]] std::string sourceUtf8() const;
   [[nodiscard]] std::string canonicalParametersJson() const;
+  void showRunUpdate(const QString &status, const QString &diagnostics,
+                     bool active = false);
 
 signals:
+  void runRequested(const QString &sourceUtf8,
+                    const QString &canonicalParametersJson);
+  void cancelRunRequested();
   void useInBacktest(const QString &sourceUtf8,
                      const QString &canonicalParametersJson);
 
 private:
-  void resizeEvent(QResizeEvent *event) override;
+  enum class DraftDestination { backtest, run };
   void buildUi();
   void connectUi();
-  void updateWorkspaceLayout(int availableWidth);
   void setDiagnosticsText(const QString &text);
   void updateDiagnosticsVisibility();
   void restoreSavedDraft();
@@ -66,6 +70,8 @@ private:
   void requestValidationCancellation();
   void finishValidation();
   void useDraftInBacktest();
+  void requestDraftRun();
+  void submitDraft(DraftDestination destination);
 
   std::unique_ptr<State> state_;
 };

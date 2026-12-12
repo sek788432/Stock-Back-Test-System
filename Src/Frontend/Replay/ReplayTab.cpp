@@ -272,9 +272,9 @@ struct ReplayTab::State final {
   ChartUpdate synchronizeChart(IChartView &chartView,
                                const bindings::ResultReplay &replay,
                                const bool dailyTimeframe) {
-    const auto frames = replay.timeline();
+    const auto frames = replay.timeline().subspan(rangeFirst);
     const auto nextPresentedFrameCount =
-        std::min(frames.size(), replay.currentIndex() + 1);
+        std::min(frames.size(), replay.currentIndex() - rangeFirst + 1);
     const auto resultChanged = chartedResultReplay != &replay ||
                                (chartedDailyTimeframe.has_value() &&
                                 *chartedDailyTimeframe != dailyTimeframe);
@@ -414,7 +414,9 @@ struct ReplayTab::State final {
   QLabel *modeSourceLabel = nullptr;
   std::optional<QString> resultCatalogError;
   QString requestedResultId;
-  bool resultMode = false;
+  std::size_t rangeFirst = 0;
+  std::size_t rangeEnd = 0;
+  bool resultMode = true;
   bool resultRequestMade = false;
   bool openingResult = false;
   bool refreshCatalogAfterOpen = false;
@@ -657,11 +659,11 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
     auto canStepForward = false;
     if (state_->resultMode) {
       if (state_->resultReplay != nullptr) {
-        const auto total = state_->resultReplay->totalFrames();
+        const auto total = state_->rangeEnd;
         const auto current = state_->resultReplay->currentIndex();
-        timelineAvailable = total > 0U;
-        canStepBack = current > 0U;
-        canStepForward = current + 1U < total;
+        timelineAvailable = total > state_->rangeFirst;
+        canStepBack = current > state_->rangeFirst && timelineAvailable;
+        canStepForward = timelineAvailable && current + 1U < total;
       }
     } else {
       const auto total = replaySession->totalBars();
@@ -684,8 +686,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
         timelineAvailable
             ? tr("Data is loaded. Press Play or Step forward to show the "
                  "first candle.")
-            : tr("No candles are loaded.\nShow replay setup to load a "
-                 "preview, or open a saved Result."));
+            : tr("Open a saved Result to replay its bars."));
   };
 
   const auto resetVisibleReplay = [=]() {
@@ -703,11 +704,12 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
     setPlaying(false);
   };
 
-  const auto renderResult = [this, chart, playback, tradeLog, setup,
-                             portfolio]() {
+  const auto renderResult = [this, chart, playback, tradeLog, setup, portfolio,
+                             updatePlaybackAvailability]() {
     const auto dailyTimeframe = setup.resultTimeframeCombo->currentIndex() != 0;
     chart.chartView->setDailyTimeframe(dailyTimeframe);
-    if (state_->resultReplay == nullptr) {
+    if (state_->resultReplay == nullptr ||
+        state_->rangeFirst == state_->rangeEnd) {
       state_->chartedResultReplay = nullptr;
       state_->chartedDailyTimeframe.reset();
       state_->cachedFrameCount = 0;
@@ -727,15 +729,22 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
       setLabelText(portfolio.lastPriceLabel, tr("Last: --"));
       setLabelText(portfolio.barIndexLabel, tr("Bar: 0/0"));
       setup.partialLabel->setVisible(false);
+      if (state_->resultReplay != nullptr &&
+          state_->resultReplay->timeline().empty()) {
+        setLabelText(setup.resultStatusLabel, tr("Result is valid but empty"));
+      }
+      updatePlaybackAvailability();
       return;
     }
     const auto &replay = *state_->resultReplay;
-    const auto frames = replay.timeline();
+    const auto frames = replay.timeline().subspan(state_->rangeFirst);
     const auto presentedFrameCount =
-        std::min(frames.size(), replay.currentIndex() + 1);
+        replay.currentIndex() - state_->rangeFirst + 1;
     const auto chartUpdate =
         state_->synchronizeChart(*chart.chartView, replay, dailyTimeframe);
-    playback.progress->setValue(replay.progressPercent());
+    playback.progress->setValue(static_cast<int>(
+        100.0 * static_cast<double>(presentedFrameCount) /
+        static_cast<double>(state_->rangeEnd - state_->rangeFirst)));
     const auto *frame = replay.current();
     if (frame == nullptr) {
       playback.seekSlider->setRange(0, 0);
@@ -743,8 +752,9 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
       tradeLog.table->setRowCount(0);
       return;
     }
-    playback.seekSlider->setRange(0,
-                                  static_cast<int>(replay.totalFrames() - 1));
+    const QSignalBlocker blockSeek{playback.seekSlider};
+    playback.seekSlider->setRange(static_cast<int>(state_->rangeFirst),
+                                  static_cast<int>(state_->rangeEnd - 1));
     playback.seekSlider->setValue(static_cast<int>(replay.currentIndex()));
     setLabelText(portfolio.cashLabel,
                  tr("Cash: %1").arg(formatMoney(frame->portfolio.cash)));
@@ -765,12 +775,14 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
                      .arg(formatMoney(frame->portfolio.unrealizedPnl)));
     setLabelText(portfolio.lastPriceLabel,
                  tr("Last: %1").arg(formatPrice(frame->candle.close)));
-    setLabelText(portfolio.barIndexLabel, tr("Bar: %1/%2")
-                                              .arg(replay.currentIndex() + 1)
-                                              .arg(replay.totalFrames()));
+    setLabelText(portfolio.barIndexLabel,
+                 tr("Bar: %1/%2")
+                     .arg(presentedFrameCount)
+                     .arg(state_->rangeEnd - state_->rangeFirst));
     setup.partialLabel->setVisible(frame->partialUtcDay);
     state_->updateTradeLog(*tradeLog.table, frames, presentedFrameCount,
                            chartUpdate);
+    updatePlaybackAvailability();
   };
 
   const auto advanceOneBar = [this, stopPlayback, renderResult, replaySession,
@@ -778,13 +790,13 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
                               updateLegacyPortfolio]() {
     if (state_->resultMode) {
       if (state_->resultReplay == nullptr ||
+          state_->resultReplay->currentIndex() + 1 >= state_->rangeEnd ||
           !state_->resultReplay->stepForward()) {
         stopPlayback();
         return;
       }
       renderResult();
-      if (state_->resultReplay->currentIndex() + 1 >=
-          state_->resultReplay->totalFrames()) {
+      if (state_->resultReplay->currentIndex() + 1 >= state_->rangeEnd) {
         stopPlayback();
       }
       return;
@@ -873,25 +885,26 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
 
   QObject::connect(playback.stepForwardButton, &QToolButton::clicked, this,
                    advanceOneBar);
-  QObject::connect(playback.stepBackButton, &QToolButton::clicked, this,
-                   [this, stopPlayback, renderResult, replaySession, chart,
-                    updateLegacyProgress, updateLegacyPortfolio]() {
-                     stopPlayback();
-                     if (state_->resultMode) {
-                       if (state_->resultReplay != nullptr &&
-                           state_->resultReplay->stepBack()) {
-                         renderResult();
-                       }
-                       return;
-                     }
-                     if (!replaySession->stepBack()) {
-                       return;
-                     }
-                     chart.chartView->setBarWindow(
-                         replaySession->visibleBars());
-                     updateLegacyProgress();
-                     updateLegacyPortfolio();
-                   });
+  QObject::connect(
+      playback.stepBackButton, &QToolButton::clicked, this,
+      [this, stopPlayback, renderResult, replaySession, chart,
+       updateLegacyProgress, updateLegacyPortfolio]() {
+        stopPlayback();
+        if (state_->resultMode) {
+          if (state_->resultReplay != nullptr &&
+              state_->resultReplay->currentIndex() > state_->rangeFirst &&
+              state_->resultReplay->stepBack()) {
+            renderResult();
+          }
+          return;
+        }
+        if (!replaySession->stepBack()) {
+          return;
+        }
+        chart.chartView->setBarWindow(replaySession->visibleBars());
+        updateLegacyProgress();
+        updateLegacyPortfolio();
+      });
   QObject::connect(
       playback.playPauseButton, &QToolButton::clicked, this,
       [this, replayTimer, stopPlayback, renderResult, setPlaying, advanceOneBar,
@@ -902,18 +915,16 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
         }
         if (state_->resultMode) {
           if (state_->resultReplay == nullptr ||
-              state_->resultReplay->totalFrames() == 0U) {
+              state_->rangeEnd == state_->rangeFirst) {
             return;
           }
-          if (state_->resultReplay->currentIndex() + 1 >=
-              state_->resultReplay->totalFrames()) {
-            (void)state_->resultReplay->seek(0);
+          if (state_->resultReplay->currentIndex() + 1 >= state_->rangeEnd) {
+            (void)state_->resultReplay->seek(state_->rangeFirst);
             renderResult();
           }
           setPlaying(true);
           advanceOneBar();
-          if (state_->resultReplay->currentIndex() + 1 <
-              state_->resultReplay->totalFrames()) {
+          if (state_->resultReplay->currentIndex() + 1 < state_->rangeEnd) {
             replayTimer->start(
                 timerIntervalForSpeed(playback.speedCombo->currentText()));
           }
@@ -947,6 +958,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
         }
         std::size_t advanced = 0;
         while (advanced < maximumPlaybackBatchSize &&
+               state_->resultReplay->currentIndex() + 1 < state_->rangeEnd &&
                state_->resultReplay->stepForward()) {
           ++advanced;
         }
@@ -955,8 +967,7 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
           return;
         }
         renderResult();
-        if (state_->resultReplay->currentIndex() + 1 >=
-            state_->resultReplay->totalFrames()) {
+        if (state_->resultReplay->currentIndex() + 1 >= state_->rangeEnd) {
           stopPlayback();
         }
       });
@@ -1048,6 +1059,8 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
     state_->resultMode = true;
     state_->openingResult = false;
     state_->resultReplay.reset();
+    setup.rangeStart->setEnabled(false);
+    setup.rangeEnd->setEnabled(false);
     state_->requestedResultId = resultId;
     renderResult();
     updateReplayModeSource();
@@ -1107,6 +1120,25 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
             return;
           }
           state_->resultReplay = opened.value();
+          const auto range = state_->resultReplay->range();
+          const auto firstDate =
+              QDateTime::fromMSecsSinceEpoch(
+                  core::time::toUnixMillis(range.start), QTimeZone::UTC)
+                  .date();
+          const auto lastDate =
+              QDateTime::fromMSecsSinceEpoch(
+                  core::time::toUnixMillis(range.end) - 1, QTimeZone::UTC)
+                  .date();
+          const QSignalBlocker blockStart{setup.rangeStart};
+          const QSignalBlocker blockEnd{setup.rangeEnd};
+          setup.rangeStart->setDateRange(firstDate, lastDate);
+          setup.rangeEnd->setDateRange(firstDate, lastDate);
+          setup.rangeStart->setDate(firstDate);
+          setup.rangeEnd->setDate(lastDate);
+          setup.rangeStart->setEnabled(true);
+          setup.rangeEnd->setEnabled(true);
+          state_->rangeFirst = 0;
+          state_->rangeEnd = state_->resultReplay->timeline().size();
           state_->resultMode = true;
           if (cursorAnchor.has_value()) {
             restoreReplayCursor(*state_->resultReplay, *cursorAnchor);
@@ -1167,7 +1199,8 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
       playback.seekSlider, &QSlider::valueChanged, this,
       [this, stopPlayback, renderResult](const int index) {
         if (!state_->resultMode || state_->resultReplay == nullptr ||
-            index < 0 ||
+            index < 0 || static_cast<std::size_t>(index) < state_->rangeFirst ||
+            static_cast<std::size_t>(index) >= state_->rangeEnd ||
             static_cast<std::size_t>(index) ==
                 state_->resultReplay->currentIndex()) {
           return;
@@ -1178,23 +1211,45 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
         }
       });
 
-  replaySession->setInitialCapital(setup.initialCapital->value());
-  replaySession->reset({});
-  resetVisibleReplay();
-  if (!previewSourceAvailable) {
-    const auto message = setup.symbolCombo->toolTip().isEmpty()
-                             ? tr("No declared CSV sources are available")
-                             : tr("CSV source catalog is unavailable — %1")
-                                   .arg(setup.symbolCombo->toolTip());
-    setLabelText(setup.resultStatusLabel, message);
-    setLabelText(activeSource, message);
-  } else {
-    setLabelText(setup.resultStatusLabel,
-                 tr("Select Load to preview CSV bars"));
-    setLabelText(activeSource, tr("Preview — %1 — %2 (not loaded)")
-                                   .arg(setup.symbolCombo->currentText(),
-                                        setup.schemaCombo->currentText()));
-  }
+  const auto applyRange = [this, setup, stopPlayback, renderResult] {
+    if (state_->resultReplay == nullptr) {
+      return;
+    }
+    stopPlayback();
+    const auto start = setup.rangeStart->date().startOfDay(QTimeZone::UTC);
+    const auto end =
+        setup.rangeEnd->date().addDays(1).startOfDay(QTimeZone::UTC);
+    setup.rangeStart->setMaximumDate(setup.rangeEnd->date());
+    setup.rangeEnd->setMinimumDate(setup.rangeStart->date());
+    const auto frames = state_->resultReplay->timeline();
+    const auto boundary = [frames](const QDateTime &date) -> std::size_t {
+      if (frames.empty()) {
+        return 0;
+      }
+      const auto timestamp =
+          core::time::fromUnixMillis(date.toMSecsSinceEpoch());
+      const auto frame = std::ranges::lower_bound(
+          frames, timestamp, {}, [](const bindings::ResultReplayFrame &value) {
+            return value.candle.ts;
+          });
+      return static_cast<std::size_t>(frame - frames.begin());
+    };
+    state_->rangeFirst = boundary(start);
+    state_->rangeEnd = boundary(end);
+    state_->chartedResultReplay = nullptr;
+    if (state_->rangeFirst < state_->rangeEnd) {
+      (void)state_->resultReplay->seek(state_->rangeFirst);
+      setLabelText(setup.resultStatusLabel,
+                   tr("Result %1").arg(state_->requestedResultId));
+    } else {
+      setLabelText(setup.resultStatusLabel, tr("No bars in this replay range"));
+    }
+    renderResult();
+  };
+  QObject::connect(setup.rangeStart, &QDateEdit::dateChanged, this, applyRange);
+  QObject::connect(setup.rangeEnd, &QDateEdit::dateChanged, this, applyRange);
+  renderResult();
+  setLabelText(activeSource, tr("Select a saved result"));
 
   state_->reloadCatalog = [this, setup, recoveryNotices,
                            updateReplayModeSource] {

@@ -726,9 +726,9 @@ void clearResultReplayTestHooks() noexcept {
 
 ResultReplay::ResultReplay(ConstructionKey, std::string resultId,
                            std::vector<ResultReplayFrame> frames,
-                           std::string terminalReason)
+                           std::string terminalReason, core::DateRange range)
     : resultId_(std::move(resultId)), frames_(std::move(frames)),
-      terminalReason_(std::move(terminalReason)) {}
+      terminalReason_(std::move(terminalReason)), range_(range) {}
 
 core::Result<std::unique_ptr<ResultReplay>>
 ResultReplay::open(const std::filesystem::path &resultStore,
@@ -805,9 +805,9 @@ ResultReplay::open(const std::filesystem::path &resultStore,
   if (!completed.ok()) {
     return completed.error();
   }
-  return std::make_unique<ResultReplay>(ConstructionKey{}, resultId,
-                                        std::move(replayFrames),
-                                        result.terminalReason);
+  return std::make_unique<ResultReplay>(
+      ConstructionKey{}, resultId, std::move(replayFrames),
+      result.terminalReason, result.descriptor.range);
 }
 
 core::Result<std::vector<results::ResultSummary>>

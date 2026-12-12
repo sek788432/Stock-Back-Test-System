@@ -5,7 +5,7 @@ Core, Data, streaming Indicators, the Selectable Strategy path, Results,
 result-backed Replay, and the limited Engine build in the default preset.
 Bindings, Frontend, and App targets are implemented behind `BTE_BUILD_QT_APP`,
 including the starter and Selectable Conditions Backtest page. The first
-Python Strategy workflow is implemented in the optional managed-runtime app
+Python Script workflow is implemented in the optional managed-runtime app
 profile. General Engine strategy execution, broker/accounting/metrics, and the
 remaining canonical result families described in
 [`Specs/StrategyAuthoring.md`](Specs/StrategyAuthoring.md) and
@@ -26,7 +26,7 @@ Optional:
   Ubuntu. `RunQuality.sh` installs the CI-compatible LLVM 18 analyzer toolchain,
   the remaining analyzers, and Python 3.12, then owns a hash-locked Python
   environment under `Output/QualityVenv/` automatically.
-- **Bundled Python Strategy runtime:** macOS Apple Silicon, Python 3.12+ as a
+- **Bundled Python Script runtime:** macOS Apple Silicon, Python 3.12+ as a
   build-time profile assembler, and the six exact artifacts in
   `Output/PythonRuntimeArtifacts/`. The built `.app` includes CPython and all
   locked Python packages, so users do not install Python separately.
@@ -78,15 +78,17 @@ Rebuild the warning-clean Qt application and launch its frontend window:
 
 `Launch.sh` also prepares the limited immutable developer snapshot used by the
 implemented Backtest path. With no data environment configured, it runs the
-separate `bte_snapshot_builder` process over the tracked AAPL, MSFT, and NVDA
-extracts, publishes content-addressed artifacts under `Output/DevData`, then
+separate `bte_snapshot_builder` process over 19 tracked hourly symbols. Set
+`BTE_DEV_SYMBOLS` to a space-separated list of tracked hourly symbols to
+choose a different set. The builder publishes content-addressed artifacts under
+`Output/DevData`, then
 passes the resulting store and exact snapshot ID to the application. This is a
 local developer workflow, not release-data packaging; the empty calendar and
 split-manifest digests explicitly mean those release inputs are unavailable.
 On native macOS Apple Silicon, `Launch.sh` also enables the managed Python
-Strategy runtime and bundles it into the app. It expects the verified locked
+Script runtime and bundles it into the app. It expects the verified locked
 artifacts under `Output/PythonRuntimeArtifacts`; prepare them with the download
-command in [Bundled Python Strategy runtime](#bundled-python-strategy-runtime-macos-apple-silicon),
+command in [Bundled Python Script runtime](#bundled-python-script-runtime-macos-apple-silicon),
 or point `BTE_PYTHON_RUNTIME_ARTIFACTS_DIR` at an existing verified cache. If
 the cache is missing or invalid, CMake stops before the app launches. Other
 platforms keep the unbundled developer app because the locked runtime profile is
@@ -118,16 +120,18 @@ fetches or switches branches: invoke it from the checkout you intend to run.
 The printed digest identifies the executable bytes; it does not certify the
 market-data snapshot or convert the developer snapshot into release data.
 
-Both scripts use `qt-dev`, so Qt 6.8+ is required. `RunTest.sh` explicitly
-disables the managed runtime by default, matching the implemented all-tests
-workflow even after `Launch.sh` changed the CMake cache. On macOS Apple Silicon,
+Both scripts use the `qt-dev` configuration, so Qt 6.8+ is required.
+`Launch.sh` builds into `Output/qt-dev`; `RunTest.sh` builds into the separate
+`Output/qt-test` directory so its runtime choice cannot remove the launcher app's
+runtime. `RunTest.sh` explicitly disables the managed runtime by default,
+matching the implemented all-tests workflow. On macOS Apple Silicon,
 `./RunTest.sh --managed-runtime` explicitly enables the bundled profile and its
 tests. The script reports the selected profile and fails if no tests are registered. Other
 `*.sh` files remain ignored unless explicitly added to `.gitignore`.
 
-### Bundled Python Strategy runtime (macOS Apple Silicon)
+### Bundled Python Script runtime (macOS Apple Silicon)
 
-The default developer build does not enable Python Strategy. To build an app
+The default developer build does not enable Python Script. To build an app
 that carries its own locked CPython runtime, prepare the exact upstream files
 once, then configure, build, and run the bundle and worker integration tests:
 

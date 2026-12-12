@@ -1167,6 +1167,45 @@ def create_strategy(params):
   EXPECT_FALSE(pythonStrategy->diagnostics().complete);
 }
 
+TEST(PythonWorkerStrategyTest, preservesPrintedOutputOnStartupFailure) {
+  for (const auto &source : {std::string{R"python(STOCKBT_API_VERSION = "1"
+STOCKBT_TEMPLATE_VERSION = "1.0.0"
+print("module-output", flush=True)
+raise RuntimeError("module failed")
+def create_strategy(params):
+    return None
+)python"},
+                             std::string{R"python(STOCKBT_API_VERSION = "1"
+STOCKBT_TEMPLATE_VERSION = "1.0.0"
+def create_strategy(params):
+    print("factory-output", flush=True)
+    raise RuntimeError("factory failed")
+)python"}}) {
+    const auto result = PythonWorkerStrategy::createForTesting(
+        BTE_TEST_PYTHON_EXECUTABLE, BTE_PYTHON_WORKER_BOOTSTRAP_PATH, source,
+        parameters(), true);
+    ASSERT_FALSE(result.ok());
+    EXPECT_NE(result.error().message.find("-output"), std::string::npos);
+  }
+}
+
+TEST(PythonWorkerStrategyTest, reportsTruncatedStartupOutput) {
+  const std::string source = R"python(STOCKBT_API_VERSION = "1"
+STOCKBT_TEMPLATE_VERSION = "1.0.0"
+print("x" * 300000, flush=True)
+raise RuntimeError("startup failed")
+def create_strategy(params):
+    return None
+)python";
+  const auto result = PythonWorkerStrategy::createForTesting(
+      BTE_TEST_PYTHON_EXECUTABLE, BTE_PYTHON_WORKER_BOOTSTRAP_PATH, source,
+      parameters(), true);
+  ASSERT_FALSE(result.ok());
+  EXPECT_NE(result.error().message.find("output bytes omitted"),
+            std::string::npos);
+  EXPECT_LT(result.error().message.size(), 270000U);
+}
+
 TEST(PythonWorkerStrategyTest, capturesWorkerStdoutAsAnEngineDiagnostic) {
   const std::string source = R"python(
 STOCKBT_API_VERSION = "1"
