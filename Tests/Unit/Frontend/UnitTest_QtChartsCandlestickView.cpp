@@ -27,6 +27,7 @@
 #include <QPainter>
 #include <QPoint>
 #include <QScatterSeries>
+#include <QSplitter>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTimeZone>
@@ -226,6 +227,10 @@ void QtChartsCandlestickViewTest::
   view.setIndicatorSeries("sma20", "price", "SMA 20", overlay);
   view.setIndicatorSeries("rsi14", "RSI", "RSI 14", oscillator,
                           std::pair{0.0, 100.0});
+  const auto *splitter =
+      view.findChild<QSplitter *>("replayChartPaneSplitter");
+  QVERIFY(splitter != nullptr);
+  QCOMPARE(splitter->count(), 3);
   auto *price = chartViewport(view);
   QVERIFY(price->chart()->findChild<QLineSeries *>("sma20") != nullptr);
   auto paneViews = view.findChildren<QChartView *>();

@@ -29,8 +29,10 @@ class QGraphicsSimpleTextItem;
 class QLineSeries;
 class QLabel;
 class QScatterSeries;
+class QSplitter;
 class QValueAxis;
 class QVBoxLayout;
+class QWidget;
 
 namespace bte::frontend {
 
@@ -163,7 +165,9 @@ private:
   };
   std::unordered_map<std::string, IndicatorPaneState> indicatorPanes_;
   std::unordered_map<std::string, IndicatorSeriesState> indicatorSeries_;
+  QSplitter *chartStackSplitter_ = nullptr;
   QVBoxLayout *chartStackLayout_ = nullptr;
+  QWidget *priceStack_ = nullptr;
   std::size_t presentedBarCount_ = 0;
   std::size_t renderedFirstBar_ = 0;
   std::size_t renderedEndBar_ = 0;

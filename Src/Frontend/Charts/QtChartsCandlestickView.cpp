@@ -31,6 +31,8 @@
 #include <QPointF>
 #include <QRectF>
 #include <QScatterSeries>
+#include <QSettings>
+#include <QSplitter>
 #include <QString>
 #include <QTimeZone>
 #include <QValueAxis>
@@ -732,10 +734,11 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   chartCanvasLayout->addWidget(emptyStateLabel_, 0, 0);
   priceStackLayout->addWidget(chartCanvas, 1);
 
+  priceStack_ = priceStack;
   chartStackLayout_ = std::make_unique<QVBoxLayout>(this).release();
   chartStackLayout_->setContentsMargins(0, 0, 0, 0);
   chartStackLayout_->setSpacing(0);
-  chartStackLayout_->addWidget(priceStack, 4);
+  chartStackLayout_->addWidget(priceStack_, 4);
   chartStackLayout_->addWidget(volumeChartView_, 1);
 
   markerLayer_ = std::make_unique<TradeMarkerLayer>(*chart_, *axisX_, *axisY_);
@@ -833,6 +836,33 @@ void QtChartsCandlestickView::setIndicatorSeries(
   if (paneId != "price") {
     auto pane = indicatorPanes_.find(paneId);
     if (pane == indicatorPanes_.end()) {
+      if (chartStackSplitter_ == nullptr) {
+        chartStackLayout_->removeWidget(priceStack_);
+        chartStackLayout_->removeWidget(volumeChartView_);
+        chartStackSplitter_ =
+            std::make_unique<QSplitter>(Qt::Vertical, this).release();
+        chartStackSplitter_->setObjectName("replayChartPaneSplitter");
+        chartStackSplitter_->setHandleWidth(4);
+        chartStackSplitter_->setChildrenCollapsible(false);
+        chartStackSplitter_->addWidget(priceStack_);
+        chartStackSplitter_->addWidget(volumeChartView_);
+        chartStackSplitter_->setStretchFactor(0, 4);
+        chartStackSplitter_->setStretchFactor(1, 1);
+        chartStackSplitter_->setSizes({640, 160});
+        connect(chartStackSplitter_, &QSplitter::splitterMoved, this,
+                [this](const int, const int) {
+                  const auto sizes = chartStackSplitter_->sizes();
+                  QSettings settings;
+                  for (auto index = 0; index < sizes.size(); ++index) {
+                    const auto *widget = chartStackSplitter_->widget(index);
+                    settings.setValue(
+                        QString{"ManualTrading/ChartPaneSizes/%1"}
+                            .arg(widget->objectName()),
+                        sizes.at(index));
+                  }
+                });
+        chartStackLayout_->addWidget(chartStackSplitter_, 1);
+      }
       auto *paneChart = std::make_unique<QChart>().release();
       paneChart->setTitle(QString::fromStdString(paneId));
       paneChart->setTitleBrush(QColor{198, 220, 239});
@@ -850,18 +880,37 @@ void QtChartsCandlestickView::setIndicatorSeries(
       paneChart->addAxis(paneAxisX, Qt::AlignBottom);
       paneChart->addAxis(paneAxisY, Qt::AlignLeft);
       auto *paneView = std::make_unique<QChartView>(paneChart, this).release();
+      paneView->setObjectName(
+          QString{"manualTradingIndicatorPane%1"}.arg(paneChart->title()));
       paneView->setMinimumHeight(110);
       paneView->setRenderHint(QPainter::Antialiasing);
       paneView->setStyleSheet("background-color: #06121d; border: 0;");
       paneView->setFrameShape(QFrame::NoFrame);
-      chartStackLayout_->insertWidget(
-          chartStackLayout_->indexOf(volumeChartView_), paneView, 1);
+      const auto paneIndex = chartStackSplitter_->indexOf(volumeChartView_);
+      chartStackSplitter_->insertWidget(paneIndex, paneView);
+      chartStackSplitter_->setStretchFactor(paneIndex, 1);
       IndicatorPaneState state{.chart = paneChart,
                                .view = paneView,
                                .axisX = paneAxisX,
                                .axisY = paneAxisY,
                                .fixedRange = fixedRange};
       pane = indicatorPanes_.emplace(std::move(paneId), state).first;
+      auto sizes = chartStackSplitter_->sizes();
+      QSettings settings;
+      bool hasSavedSize = false;
+      for (auto index = 0; index < sizes.size(); ++index) {
+        const auto *widget = chartStackSplitter_->widget(index);
+        const auto saved = settings.value(
+            QString{"ManualTrading/ChartPaneSizes/%1"}
+                .arg(widget->objectName()));
+        if (saved.isValid()) {
+          sizes[index] = saved.toInt();
+          hasSavedSize = true;
+        }
+      }
+      if (hasSavedSize) {
+        chartStackSplitter_->setSizes(sizes);
+      }
       connect(axisX_, &QDateTimeAxis::rangeChanged, paneAxisX,
               [this, paneAxisX, paneKey](const QDateTime &minimum,
                                          const QDateTime &maximum) {
@@ -953,7 +1002,8 @@ void QtChartsCandlestickView::removeIndicatorSeries(
     if (!hasSeries) {
       const auto pane = indicatorPanes_.find(paneId);
       if (pane != indicatorPanes_.end()) {
-        chartStackLayout_->removeWidget(pane->second.view);
+        pane->second.view->hide();
+        pane->second.view->setParent(nullptr);
         auto removedView = std::unique_ptr<QChartView>{pane->second.view};
         removedView.reset();
         indicatorPanes_.erase(pane);

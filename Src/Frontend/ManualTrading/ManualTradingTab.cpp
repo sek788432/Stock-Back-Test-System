@@ -16,6 +16,8 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QSettings>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTimer>
@@ -96,6 +98,11 @@ std::string indicatorSeriesId(
     const bte::bindings::ManualIndicatorOutput output) {
   return std::to_string(static_cast<unsigned>(id)) + ":" +
          std::to_string(static_cast<unsigned>(output));
+}
+
+QString indicatorPreferenceKey(const bte::bindings::ManualIndicatorId id) {
+  return QString{"ManualTrading/Indicators/%1"}.arg(
+      static_cast<unsigned>(id));
 }
 
 QString indicatorOutputName(
@@ -533,6 +540,7 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
       state_->timer->stop();
       state_->playing = false;
       state_->play->setText(tr("Play"));
+      QSettings{}.setValue(indicatorPreferenceKey(id), enabled);
       if (!enabled) {
         state_->indicators->disable(id);
         constexpr std::array outputs{
@@ -733,10 +741,17 @@ void ManualTradingTab::onLoaded() {
       state_->blind, start.value().barIndex - state_->windowStart);
   state_->chart->followLatest();
   for (auto &[id, action] : state_->indicatorActions) {
+    static_cast<void>(id);
     if (action->isChecked()) {
+      const QSignalBlocker blocker{action};
       action->setChecked(false);
     }
     action->setEnabled(true);
+  }
+  for (const auto &[id, action] : state_->indicatorActions) {
+    if (QSettings{}.value(indicatorPreferenceKey(id), false).toBool()) {
+      action->setChecked(true);
+    }
   }
   state_->play->setEnabled(true);
   state_->step->setEnabled(true);
