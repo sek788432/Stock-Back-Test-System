@@ -953,6 +953,26 @@ core::Result<ManualTradingSessionReview> openManualTradingSession(
                                     .isDraft = isDraft};
 }
 
+core::Result<results::FinalizedResult> publishManualTradingDraft(
+    const std::filesystem::path &resultStorePath,
+    const std::filesystem::path &dataStorePath, const std::string &resultId) {
+  auto store = results::ResultStore::open(resultStorePath, dataStorePath);
+  if (!store.ok()) {
+    return store.error();
+  }
+  return store.value()->publishDraft(resultId);
+}
+
+core::Result<void> discardManualTradingDraft(
+    const std::filesystem::path &resultStorePath,
+    const std::filesystem::path &dataStorePath, const std::string &resultId) {
+  auto store = results::ResultStore::open(resultStorePath, dataStorePath);
+  if (!store.ok()) {
+    return store.error();
+  }
+  return store.value()->discardDraft(resultId);
+}
+
 core::Result<ManualTradingStart>
 resolveManualTradingDate(const std::span<const core::Bar> bars,
                          const core::Timestamp requestedUtcDate) {

@@ -183,7 +183,13 @@ TEST(ManualTradingStartTest,
   const auto exhausted = session.value()->advance();
   ASSERT_TRUE(exhausted.ok()) << exhausted.error().message;
   ASSERT_FALSE(exhausted.value().hasNextBar);
-  const auto saved = session.value()->save();
+  const auto draftId = session.value()->resultId();
+  const auto draftReview = bte::bindings::openManualTradingSession(
+      root / "Results", root / "Data", draftId);
+  ASSERT_TRUE(draftReview.ok()) << draftReview.error().message;
+  EXPECT_TRUE(draftReview.value().isDraft);
+  const auto saved = bte::bindings::publishManualTradingDraft(
+      root / "Results", root / "Data", draftId);
   ASSERT_TRUE(saved.ok()) << saved.error().message;
   auto store = bte::results::ResultStore::open(root / "Results", root / "Data");
   ASSERT_TRUE(store.ok()) << store.error().message;

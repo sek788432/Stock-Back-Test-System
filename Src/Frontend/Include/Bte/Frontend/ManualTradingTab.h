@@ -33,10 +33,17 @@ public:
   explicit ManualTradingTab(std::filesystem::path dataStore,
                             std::string snapshotId,
                             QWidget *parent = nullptr);
+  ManualTradingTab(std::filesystem::path resultStore,
+                   std::filesystem::path dataStore, std::string snapshotId,
+                   QWidget *parent = nullptr);
   ~ManualTradingTab() override;
 
   void setSymbols(const QStringList &symbols);
   void setSelectedSymbol(const QString &symbol);
+  [[nodiscard]] bool prepareForShutdown();
+
+public slots:
+  void openSavedSession(const QString &resultId);
 
 private:
   struct State;
@@ -46,6 +53,11 @@ private:
   void onLoaded();
   void advanceOneBar();
   void endSession();
+  void saveSession();
+  void discardSession();
+  void revealSessionDate();
+  void beginNewSession();
+  void showSessions();
   void pausePlayback();
   void submitBuy();
   void submitClose();

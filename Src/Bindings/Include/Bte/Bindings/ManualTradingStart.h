@@ -128,6 +128,16 @@ openManualTradingSession(const std::filesystem::path &resultStore,
                          const std::string &resultId,
                          const core::CancellationToken &cancellation = {});
 
+[[nodiscard]] core::Result<results::FinalizedResult>
+publishManualTradingDraft(const std::filesystem::path &resultStore,
+                          const std::filesystem::path &dataStore,
+                          const std::string &resultId);
+
+[[nodiscard]] core::Result<void>
+discardManualTradingDraft(const std::filesystem::path &resultStore,
+                          const std::filesystem::path &dataStore,
+                          const std::string &resultId);
+
 [[nodiscard]] core::Result<ManualTradingStart>
 resolveManualTradingDate(std::span<const core::Bar> bars,
                          core::Timestamp requestedUtcDate);

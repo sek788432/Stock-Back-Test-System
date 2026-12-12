@@ -182,6 +182,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   const auto appData =
       QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
   auto *manualTrading = std::make_unique<frontend::ManualTradingTab>(
+                            qEnvironmentVariable("BTE_RESULT_STORE",
+                                                 appData + "/Results")
+                                .toStdString(),
                             qEnvironmentVariable("BTE_DATA_STORE",
                                                  appData + "/Data")
                                 .toStdString(),
@@ -198,7 +201,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   QObject::connect(backtestSymbol, &QComboBox::currentTextChanged,
                    manualTrading,
                    &frontend::ManualTradingTab::setSelectedSymbol);
-  tabs_->addTab(manualTrading, tr("Manual Trading"));
+  const auto manualTradingIndex =
+      tabs_->addTab(manualTrading, tr("Manual Trading"));
   const auto resultsIndex = tabs_->addTab(results, tr("Results"));
   auto *replay = std::make_unique<frontend::ReplayTab>(tabs_).release();
   const auto replayIndex = tabs_->addTab(replay, tr("Replay"));
@@ -224,6 +228,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
                      replay->openResult(resultId);
                      tabs_->setCurrentIndex(replayIndex);
                    });
+  QObject::connect(
+      results, &frontend::ResultsTab::openManualTradingSession, this,
+      [this, manualTrading, manualTradingIndex](const QString &resultId) {
+        manualTrading->openSavedSession(resultId);
+        tabs_->setCurrentIndex(manualTradingIndex);
+      });
   QObject::connect(results, &frontend::ResultsTab::resultMovedToTrash, replay,
                    &frontend::ReplayTab::closeResultIfId);
   QObject::connect(tabs_, &QTabWidget::currentChanged, results,
@@ -241,6 +251,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 
 void MainWindow::closeEvent(QCloseEvent *event) {
   for (auto index = 0; index < tabs_->count(); ++index) {
+    auto *const manualTradingTab =
+        qobject_cast<frontend::ManualTradingTab *>(tabs_->widget(index));
+    if (manualTradingTab != nullptr &&
+        !manualTradingTab->prepareForShutdown()) {
+      event->ignore();
+      return;
+    }
     auto *const strategyTab =
         qobject_cast<frontend::StrategyTab *>(tabs_->widget(index));
     if (strategyTab == nullptr || strategyTab->prepareForShutdown()) {

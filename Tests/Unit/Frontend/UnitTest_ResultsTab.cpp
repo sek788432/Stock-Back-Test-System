@@ -147,6 +147,18 @@ void ResultsTabTest::catalogModelHandlesRunningUnavailableAndInvalidEntries() {
                          .timeframe = {},
                          .runRangeStartUtcMillis = 0,
                          .runRangeEndUtcMillis = 0},
+      ResultCatalogEntry{.resultId = "blind-manual-result",
+                         .displayName = "2024-07-08 practice",
+                         .canonicalResultHash = {},
+                         .status = ResultRunStatus::completed,
+                         .savedUtcMillis = 0,
+                         .available = true,
+                         .unavailableReason = {},
+                         .strategyId = "manual-trading",
+                         .universe = {"SYN"},
+                         .timeframe = "ohlcv-1h",
+                         .runRangeStartUtcMillis = 1'720'000'000'000LL,
+                         .runRangeEndUtcMillis = 1'720'003'600'000LL},
   });
 
   const auto statusIndex =
@@ -175,6 +187,18 @@ void ResultsTabTest::catalogModelHandlesRunningUnavailableAndInvalidEntries() {
                .headerData(static_cast<int>(ResultCatalogModel::Column::count),
                            Qt::Horizontal, Qt::DisplayRole)
                .isValid());
+  const auto manualIndex =
+      model.index(3, static_cast<int>(ResultCatalogModel::Column::name));
+  QCOMPARE(model.data(manualIndex).toString(),
+           QString{"Manual Trading Session"});
+  QCOMPARE(model.data(manualIndex,
+                      ResultCatalogModel::runRangeStartUtcMillisRole)
+               .toLongLong(),
+           0LL);
+  QCOMPARE(model.data(manualIndex,
+                      ResultCatalogModel::runRangeEndUtcMillisRole)
+               .toLongLong(),
+           0LL);
 
   auto proxy = ResultCatalogProxyModel{};
   proxy.setSourceModel(&model);

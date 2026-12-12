@@ -372,6 +372,16 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
           nullptr);
   QVERIFY(manual->findChild<QPushButton *>("manualTradingRandomDayButton") !=
           nullptr);
+  QVERIFY(manual->findChild<QPushButton *>("manualTradingSessionsButton") !=
+          nullptr);
+  QVERIFY(manual->findChild<QPushButton *>("manualTradingNewSessionButton") !=
+          nullptr);
+  QVERIFY(manual->findChild<QPushButton *>("manualTradingSaveSessionButton") !=
+          nullptr);
+  QVERIFY(manual->findChild<QPushButton *>(
+              "manualTradingDiscardSessionButton") != nullptr);
+  QVERIFY(manual->findChild<QPushButton *>("manualTradingRevealDateButton") !=
+          nullptr);
   QVERIFY(manual->findChild<QPushButton *>("manualTradingEndSessionButton") !=
           nullptr);
   const auto *indicators = manual->findChild<QToolButton *>(

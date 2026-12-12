@@ -7,6 +7,8 @@
 
 #include <QComboBox>
 #include <QDateEdit>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QAbstractItemView>
 #include <QAction>
@@ -14,6 +16,8 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QMetaType>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QSettings>
@@ -176,8 +180,11 @@ indicatorOutputs(const bte::bindings::ManualIndicatorId id) {
 } // namespace
 
 struct ManualTradingTab::State final {
-  State(std::filesystem::path store, std::string snapshot)
-      : dataStore{std::move(store)}, snapshotId{std::move(snapshot)} {}
+  State(std::filesystem::path results, std::filesystem::path store,
+        std::string snapshot)
+      : resultStore{std::move(results)}, dataStore{std::move(store)},
+        snapshotId{std::move(snapshot)} {}
+  std::filesystem::path resultStore;
   std::filesystem::path dataStore;
   std::string snapshotId;
   QComboBox *symbol = nullptr;
@@ -186,6 +193,11 @@ struct ManualTradingTab::State final {
   QPushButton *play = nullptr;
   QPushButton *step = nullptr;
   QPushButton *endSession = nullptr;
+  QPushButton *saveSession = nullptr;
+  QPushButton *discardSession = nullptr;
+  QPushButton *sessions = nullptr;
+  QPushButton *newSession = nullptr;
+  QPushButton *revealDate = nullptr;
   QPushButton *startDate = nullptr;
   QPushButton *randomDay = nullptr;
   QToolButton *indicatorsButton = nullptr;
@@ -225,12 +237,23 @@ struct ManualTradingTab::State final {
   bool playing = false;
   bool orderPending = false;
   bool updatingProtectionControls = false;
+  bool readOnlyReview = false;
+  bool reviewWasBlind = false;
+  bool reviewIsDraft = false;
+  bool currentDraftResolved = false;
+  QString reviewResultId;
 };
 
 ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
                                    std::string snapshotId, QWidget *parent)
+    : ManualTradingTab({}, std::move(dataStore), std::move(snapshotId), parent) {}
+
+ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
+                                   std::filesystem::path dataStore,
+                                   std::string snapshotId, QWidget *parent)
     : QWidget{parent},
-      state_{std::make_unique<State>(std::move(dataStore),
+      state_{std::make_unique<State>(std::move(resultStore),
+                                     std::move(dataStore),
                                      std::move(snapshotId))} {
   setObjectName("manualTradingTab");
   setAccessibleName(tr("Manual Trading"));
@@ -256,6 +279,16 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   state_->capital->setValue(10'000.00);
   state_->startDate = std::make_unique<QPushButton>(tr("Select Date"), this).release();
   state_->startDate->setObjectName("manualTradingSelectDateButton");
+  state_->sessions =
+      std::make_unique<QPushButton>(tr("Sessions"), this).release();
+  state_->sessions->setObjectName("manualTradingSessionsButton");
+  state_->newSession =
+      std::make_unique<QPushButton>(tr("New Session"), this).release();
+  state_->newSession->setObjectName("manualTradingNewSessionButton");
+  state_->revealDate =
+      std::make_unique<QPushButton>(tr("Reveal Date"), this).release();
+  state_->revealDate->setObjectName("manualTradingRevealDateButton");
+  state_->revealDate->hide();
   state_->randomDay =
       std::make_unique<QPushButton>(tr("Random Day (Blind)"), this).release();
   state_->randomDay->setObjectName("manualTradingRandomDayButton");
@@ -264,6 +297,9 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   setup->addWidget(state_->date);
   setup->addWidget(state_->startDate);
   setup->addWidget(state_->randomDay);
+  setup->addWidget(state_->sessions);
+  setup->addWidget(state_->newSession);
+  setup->addWidget(state_->revealDate);
   state_->indicatorsButton =
       std::make_unique<QToolButton>(this).release();
   state_->indicatorsButton->setObjectName("manualTradingIndicatorsButton");
@@ -293,6 +329,14 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
       std::make_unique<QPushButton>(tr("End Session"), this).release();
   state_->endSession->setObjectName("manualTradingEndSessionButton");
   controls->addWidget(state_->endSession);
+  state_->saveSession =
+      std::make_unique<QPushButton>(tr("Save Session"), this).release();
+  state_->saveSession->setObjectName("manualTradingSaveSessionButton");
+  state_->discardSession =
+      std::make_unique<QPushButton>(tr("Discard Session"), this).release();
+  state_->discardSession->setObjectName("manualTradingDiscardSessionButton");
+  controls->addWidget(state_->saveSession);
+  controls->addWidget(state_->discardSession);
   controls->addWidget(state_->speed);
   controls->addWidget(state_->status, 1);
   layout->addLayout(controls);
@@ -410,10 +454,20 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
           &ManualTradingTab::loadSelectedDate);
   connect(state_->randomDay, &QPushButton::clicked, this,
           &ManualTradingTab::loadRandomDay);
+  connect(state_->sessions, &QPushButton::clicked, this,
+          &ManualTradingTab::showSessions);
+  connect(state_->newSession, &QPushButton::clicked, this,
+          &ManualTradingTab::beginNewSession);
+  connect(state_->revealDate, &QPushButton::clicked, this,
+          &ManualTradingTab::revealSessionDate);
   connect(state_->step, &QPushButton::clicked, this,
           &ManualTradingTab::advanceOneBar);
   connect(state_->endSession, &QPushButton::clicked, this,
           &ManualTradingTab::endSession);
+  connect(state_->saveSession, &QPushButton::clicked, this,
+          &ManualTradingTab::saveSession);
+  connect(state_->discardSession, &QPushButton::clicked, this,
+          &ManualTradingTab::discardSession);
   connect(state_->buy, &QPushButton::clicked, this,
           &ManualTradingTab::submitBuy);
   connect(state_->close, &QPushButton::clicked, this,
@@ -614,6 +668,8 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   state_->play->setEnabled(false);
   state_->step->setEnabled(false);
   state_->endSession->setEnabled(false);
+  state_->saveSession->setEnabled(false);
+  state_->discardSession->setEnabled(false);
   state_->capital->setEnabled(true);
   state_->quantity->setEnabled(false);
   state_->sizeMode->setEnabled(false);
@@ -627,6 +683,7 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   state_->removeProtection->setEnabled(false);
   state_->startDate->setEnabled(!state_->snapshotId.empty());
   state_->randomDay->setEnabled(!state_->snapshotId.empty());
+  state_->sessions->setEnabled(!state_->resultStore.empty());
   state_->indicatorsButton->setEnabled(!state_->snapshotId.empty());
 }
 
@@ -644,6 +701,384 @@ void ManualTradingTab::setSelectedSymbol(const QString &symbol) {
   }
 }
 
+bool ManualTradingTab::prepareForShutdown() {
+  if (!state_->execution || state_->execution->resultId().empty() ||
+      state_->currentDraftResolved) {
+    return true;
+  }
+  QMessageBox dialog{QMessageBox::Warning, tr("Manual Trading session not saved"),
+                     tr("This session is recorded as a draft. End the session "
+                        "and save or discard it before closing."),
+                     QMessageBox::NoButton, this};
+  auto *keepEditing = dialog.addButton(tr("Keep Editing"),
+                                       QMessageBox::RejectRole);
+  auto *save = dialog.addButton(tr("End and Save"), QMessageBox::AcceptRole);
+  auto *discard = dialog.addButton(tr("End and Discard"),
+                                   QMessageBox::DestructiveRole);
+  dialog.setDefaultButton(qobject_cast<QPushButton *>(keepEditing));
+  dialog.setEscapeButton(qobject_cast<QPushButton *>(keepEditing));
+  dialog.exec();
+  if (dialog.clickedButton() == keepEditing) {
+    return false;
+  }
+  if (dialog.clickedButton() != save && dialog.clickedButton() != discard) {
+    return false;
+  }
+  if (!state_->execution->snapshot().isEnded) {
+    const auto ended = state_->execution->end();
+    if (!ended.ok()) {
+      QMessageBox::critical(
+          this, tr("Unable to end session"),
+          QString::fromStdString(ended.error().message));
+      return false;
+    }
+  }
+  if (dialog.clickedButton() == save) {
+    const auto saved = state_->execution->save();
+    if (!saved.ok()) {
+      QMessageBox::critical(this, tr("Unable to save session"),
+                            QString::fromStdString(saved.error().message));
+      return false;
+    }
+  } else {
+    const auto discarded = state_->execution->discard();
+    if (!discarded.ok()) {
+      QMessageBox::critical(this, tr("Unable to discard session"),
+                            QString::fromStdString(
+                                discarded.error().message));
+      return false;
+    }
+  }
+  state_->currentDraftResolved = true;
+  return true;
+}
+
+void ManualTradingTab::showSessions() {
+  if (state_->resultStore.empty()) {
+    return;
+  }
+  auto sessions = bte::bindings::listManualTradingSessions(
+      state_->resultStore, state_->dataStore);
+  if (!sessions.ok()) {
+    state_->status->setText(tr("Unable to load sessions: %1")
+                                .arg(QString::fromStdString(
+                                    sessions.error().message)));
+    return;
+  }
+  QDialog dialog{this};
+  dialog.setWindowTitle(tr("Manual Trading Sessions"));
+  dialog.resize(680, 400);
+  auto *layout = std::make_unique<QVBoxLayout>(&dialog).release();
+  auto *table = std::make_unique<QTableWidget>(&dialog).release();
+  table->setObjectName("manualTradingSessionsTable");
+  table->setColumnCount(4);
+  table->setHorizontalHeaderLabels(
+      {tr("Name"), tr("Status"), tr("Type"), tr("Availability")});
+  table->horizontalHeader()->setStretchLastSection(true);
+  table->verticalHeader()->hide();
+  table->setSelectionBehavior(QAbstractItemView::SelectRows);
+  table->setSelectionMode(QAbstractItemView::SingleSelection);
+  table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  for (const auto &session : sessions.value()) {
+    const auto row = table->rowCount();
+    table->insertRow(row);
+    auto name = std::make_unique<QTableWidgetItem>(
+        session.summary.displayName.empty()
+            ? QString::fromStdString(session.summary.resultId)
+            : QString::fromStdString(session.summary.displayName));
+    name->setData(Qt::UserRole,
+                  QString::fromStdString(session.summary.resultId));
+    table->setItem(row, 0, name.release());
+    const auto statusText = [status = session.summary.status] {
+      using bte::results::RunStatus;
+      switch (status) {
+      case RunStatus::running:
+        return ManualTradingTab::tr("Running");
+      case RunStatus::completed:
+        return ManualTradingTab::tr("Completed");
+      case RunStatus::failed:
+        return ManualTradingTab::tr("Failed");
+      case RunStatus::canceled:
+        return ManualTradingTab::tr("Canceled");
+      case RunStatus::interrupted:
+        return ManualTradingTab::tr("Interrupted");
+      case RunStatus::incomplete:
+        return ManualTradingTab::tr("Incomplete");
+      }
+      return ManualTradingTab::tr("Unknown");
+    }();
+    table->setItem(row, 1,
+                   std::make_unique<QTableWidgetItem>(statusText).release());
+    table->setItem(row, 2, std::make_unique<QTableWidgetItem>(
+                               session.isDraft ? tr("Draft") : tr("Saved"))
+                               .release());
+    table->setItem(row, 3,
+                   std::make_unique<QTableWidgetItem>(
+                       session.summary.available ? tr("Available")
+                                                 : tr("Unavailable"))
+                       .release());
+  }
+  layout->addWidget(table);
+  auto *buttons = std::make_unique<QDialogButtonBox>(QDialogButtonBox::Close,
+                                                      &dialog)
+                      .release();
+  layout->addWidget(buttons);
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  connect(table, &QTableWidget::cellDoubleClicked, &dialog,
+          [this, &dialog, table](const int row, const int) {
+            const auto id = table->item(row, 0)->data(Qt::UserRole).toString();
+            openSavedSession(id);
+            if (table->item(row, 3)->text() == tr("Available") &&
+                state_->readOnlyReview) {
+              dialog.accept();
+            }
+          });
+  dialog.exec();
+}
+
+void ManualTradingTab::openSavedSession(const QString &resultId) {
+  if (state_->resultStore.empty() || resultId.isEmpty()) {
+    return;
+  }
+  const auto review = bte::bindings::openManualTradingSession(
+      state_->resultStore, state_->dataStore, resultId.toStdString());
+  if (!review.ok()) {
+    state_->status->setText(tr("Unable to open session: %1")
+                                .arg(QString::fromStdString(
+                                    review.error().message)));
+    return;
+  }
+  const auto &opened = review.value().opened;
+  const auto &manual = opened.result.manualTrading.value();
+  const auto &sourceBars = opened.selection.bars;
+  if (sourceBars.empty()) {
+    state_->status->setText(tr("Session contains no historical bars."));
+    return;
+  }
+  std::size_t lastReached = manual.resolvedStartBarIndex;
+  for (std::size_t recordIndex = 0;
+       recordIndex < opened.result.manualRecords.size(); ++recordIndex) {
+    const auto &record = opened.result.manualRecords[recordIndex];
+    if (const auto *portfolio = std::get_if<
+            bte::results::ManualTradingPortfolioRecord>(&record.payload)) {
+      lastReached = std::max(lastReached,
+                             static_cast<std::size_t>(portfolio->sourceBarIndex));
+    }
+  }
+  lastReached = std::min(lastReached, sourceBars.size() - 1U);
+  const auto startIndex = std::min(
+      static_cast<std::size_t>(manual.resolvedStartBarIndex), lastReached);
+  const auto windowStart = startIndex > 200U ? startIndex - 200U : 0U;
+  std::vector<bte::core::Bar> reachedBars;
+  reachedBars.reserve(lastReached + 1U);
+  for (std::size_t index = 0; index <= lastReached; ++index) {
+    const auto &bar = sourceBars[index];
+    reachedBars.push_back({
+        .ts = bar.timestamp,
+        .open = static_cast<double>(bar.openNanodollars) / 1'000'000'000.0,
+        .high = static_cast<double>(bar.highNanodollars) / 1'000'000'000.0,
+        .low = static_cast<double>(bar.lowNanodollars) / 1'000'000'000.0,
+        .close = static_cast<double>(bar.closeNanodollars) / 1'000'000'000.0,
+        .volume = static_cast<double>(bar.volumeMicroshares) / 1'000'000.0});
+  }
+  state_->readOnlyReview = true;
+  state_->reviewIsDraft = review.value().isDraft;
+  state_->data = bte::bindings::ManualTradingData{
+      .bars = std::move(reachedBars),
+      .identity = opened.result.descriptor.dataSelection};
+  state_->execution.reset();
+  state_->indicators.reset();
+  state_->reviewResultId = resultId;
+  state_->reviewWasBlind = manual.startMode ==
+                           bte::results::ManualTradingStartMode::randomDayBlind;
+  const auto revealValue =
+      QSettings{}.value("ManualTrading/RevealDate/" + resultId);
+  const auto revealed = revealValue.metaType().id() == QMetaType::Bool &&
+                        revealValue.toBool();
+  state_->blind = state_->reviewWasBlind && !revealed;
+  state_->revealDate->setText(revealed ? tr("Date Revealed")
+                                       : tr("Reveal Date"));
+  state_->revealDate->setEnabled(!revealed);
+  state_->startBarIndex = startIndex;
+  state_->windowStart = windowStart;
+  state_->reached = lastReached - windowStart + 1U;
+  const std::vector<bte::core::Bar> window{
+      state_->data->bars.begin() + static_cast<std::ptrdiff_t>(windowStart),
+      state_->data->bars.end()};
+  state_->chart->clearMarkers();
+  state_->chart->setBarWindow(window);
+  state_->chart->setReachedBarCount(state_->reached);
+  state_->chart->setBlindDateMask(state_->blind, startIndex - windowStart);
+  state_->chart->followLatest();
+  state_->symbol->setCurrentText(
+      QString::fromStdString(opened.result.descriptor.universe.front()));
+  state_->symbol->setEnabled(false);
+  state_->date->hide();
+  state_->startDate->hide();
+  state_->randomDay->hide();
+  state_->indicatorsButton->setEnabled(false);
+  state_->play->setEnabled(false);
+  state_->step->setEnabled(false);
+  state_->endSession->hide();
+  state_->saveSession->setVisible(state_->reviewIsDraft);
+  state_->saveSession->setEnabled(state_->reviewIsDraft);
+  state_->discardSession->setVisible(state_->reviewIsDraft);
+  state_->discardSession->setEnabled(state_->reviewIsDraft);
+  state_->sessions->setEnabled(!state_->reviewIsDraft);
+  state_->newSession->setEnabled(true);
+  state_->revealDate->setVisible(state_->reviewWasBlind);
+  state_->buy->setEnabled(false);
+  state_->close->setEnabled(false);
+  state_->cancelOrder->setEnabled(false);
+  state_->sizeMode->setEnabled(false);
+  state_->quantity->setEnabled(false);
+  state_->cashPercent->setEnabled(false);
+  state_->stopLoss->setEnabled(false);
+  state_->takeProfit->setEnabled(false);
+  state_->setProtection->setEnabled(false);
+  state_->removeProtection->setEnabled(false);
+  state_->ordersTable->setRowCount(0);
+  state_->fillsTable->setRowCount(0);
+  state_->closedTradesTable->setRowCount(0);
+  state_->equityCurveTable->setRowCount(0);
+  const auto dollars = [](const std::int64_t value) {
+    return QString{"$%1"}.arg(static_cast<double>(value) / 1'000'000.0, 0,
+                               'f', 2);
+  };
+  std::optional<QString> entryTime;
+  std::int64_t realizedBefore = 0;
+  for (std::size_t recordIndex = 0;
+       recordIndex < opened.result.manualRecords.size(); ++recordIndex) {
+    const auto &record = opened.result.manualRecords[recordIndex];
+    const auto bar = std::lower_bound(
+        state_->data->bars.begin(), state_->data->bars.end(), record.timestamp,
+        [](const bte::core::Bar &candidate,
+           const bte::core::Timestamp timestamp) {
+          return candidate.ts < timestamp;
+        });
+    const auto barIndex = static_cast<std::size_t>(
+        std::distance(state_->data->bars.begin(), bar));
+    const auto time = historyTimeLabel(barIndex);
+    if (const auto *order = std::get_if<
+            bte::results::ManualTradingOrderRecord>(&record.payload)) {
+      const auto orderType = order->type ==
+                                     bte::results::ManualTradingOrderType::market
+                                 ? tr("Market")
+                                 : (order->type ==
+                                            bte::results::ManualTradingOrderType::stop
+                                        ? tr("Stop")
+                                        : tr("Limit"));
+      const auto orderStatus =
+          order->status == bte::results::ManualTradingOrderStatus::working
+              ? tr("Working")
+              : (order->status ==
+                         bte::results::ManualTradingOrderStatus::filled
+                     ? tr("Filled")
+                     : (order->status ==
+                                bte::results::ManualTradingOrderStatus::canceled
+                            ? tr("Canceled")
+                            : tr("Rejected")));
+      appendHistoryRow(*state_->ordersTable,
+                       {time, order->side == bte::results::OrderSide::buy
+                                  ? tr("Buy")
+                                  : tr("Sell"),
+                        order->quantityShares.has_value()
+                            ? QString::number(order->quantityShares.value())
+                            : QString{},
+                        orderType, orderStatus,
+                        order->reason.has_value()
+                            ? QString::fromStdString(order->reason.value())
+                            : QString{}});
+    } else if (const auto *fill = std::get_if<
+                   bte::results::ManualTradingFillRecord>(&record.payload)) {
+      const auto candle = static_cast<std::size_t>(fill->sourceBarIndex);
+      const std::array marker{ChartMarker{
+          .timestamp = record.timestamp,
+          .price = static_cast<double>(fill->priceNanodollars) / 1'000'000'000.0,
+          .isBuy = fill->side == bte::results::OrderSide::buy,
+          .candleTimestamp = record.timestamp}};
+      state_->chart->appendMarkers(marker);
+      appendHistoryRow(*state_->fillsTable,
+                       {historyTimeLabel(candle),
+                        fill->side == bte::results::OrderSide::buy
+                            ? tr("Buy")
+                            : tr("Sell"),
+                        QString::number(fill->quantityShares),
+                        dollars(fill->priceNanodollars / 1000),
+                        dollars(fill->notionalMicrodollars)});
+      if (fill->side == bte::results::OrderSide::buy) {
+        entryTime = historyTimeLabel(candle);
+      } else {
+        const auto followingPortfolio = std::find_if(
+            opened.result.manualRecords.begin() +
+                static_cast<std::ptrdiff_t>(recordIndex + 1U),
+            opened.result.manualRecords.end(), [](const auto &candidate) {
+              return std::holds_alternative<
+                  bte::results::ManualTradingPortfolioRecord>(
+                  candidate.payload);
+            });
+        if (followingPortfolio != opened.result.manualRecords.end()) {
+          const auto realized =
+              std::get<bte::results::ManualTradingPortfolioRecord>(
+                  followingPortfolio->payload)
+                  .realizedPnlMicrodollars;
+          const auto netPnl = realized - realizedBefore;
+          appendHistoryRow(
+              *state_->closedTradesTable,
+              {QString{"%1 → %2"}
+                   .arg(entryTime.value_or(tr("Unknown")), time),
+               QString::number(fill->quantityShares), dollars(netPnl),
+               netPnl >= 0 ? tr("Profit") : tr("Loss")});
+        }
+        entryTime.reset();
+      }
+    } else if (const auto *portfolio = std::get_if<
+                   bte::results::ManualTradingPortfolioRecord>(&record.payload)) {
+      realizedBefore = portfolio->realizedPnlMicrodollars;
+      appendHistoryRow(*state_->equityCurveTable,
+                       {time, dollars(portfolio->cashMicrodollars),
+                        dollars(portfolio->equityMicrodollars),
+                        QString::number(portfolio->positionShares),
+                        dollars(portfolio->totalPnlMicrodollars)});
+      state_->accountSummary->setText(
+          tr("Cash %1 · Equity %2 · Position %3 · Realized P&L %4 · Unrealized P&L %5")
+              .arg(dollars(portfolio->cashMicrodollars))
+              .arg(dollars(portfolio->equityMicrodollars))
+              .arg(portfolio->positionShares)
+              .arg(dollars(portfolio->realizedPnlMicrodollars))
+              .arg(dollars(portfolio->unrealizedPnlMicrodollars)));
+    }
+  }
+  state_->status->setText(
+      state_->blind
+          ? tr("Blind session review · Read only · Dates are hidden")
+          : (state_->reviewWasBlind
+                 ? tr("Blind session review · Read only · Date revealed")
+                 : tr("Session review · Read only")));
+}
+
+void ManualTradingTab::revealSessionDate() {
+  if (!state_->readOnlyReview || !state_->reviewWasBlind ||
+      state_->reviewResultId.isEmpty()) {
+    return;
+  }
+  const auto answer = QMessageBox::question(
+      this, tr("Reveal Blind Session Date?"),
+      tr("This will reveal the actual historical dates for this blind practice session. The choice is saved for this result."),
+      QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+  if (answer != QMessageBox::Yes) {
+    return;
+  }
+  QSettings settings;
+  settings.setValue("ManualTrading/RevealDate/" + state_->reviewResultId, true);
+  settings.sync();
+  if (settings.status() != QSettings::NoError) {
+    state_->status->setText(tr("Unable to save the reveal preference."));
+    return;
+  }
+  openSavedSession(state_->reviewResultId);
+}
+
 void ManualTradingTab::loadSelectedDate() { beginLoad(false); }
 void ManualTradingTab::loadRandomDay() { beginLoad(true); }
 
@@ -656,6 +1091,8 @@ void ManualTradingTab::beginLoad(const bool randomDay) {
   state_->play->setText(tr("Play"));
   state_->startDate->setEnabled(false);
   state_->randomDay->setEnabled(false);
+  state_->sessions->setEnabled(false);
+  state_->newSession->setEnabled(false);
   state_->status->setText(tr("Loading immutable hourly bars…"));
   state_->blind = randomDay;
   const auto store = state_->dataStore;
@@ -669,6 +1106,8 @@ void ManualTradingTab::beginLoad(const bool randomDay) {
 void ManualTradingTab::onLoaded() {
   state_->startDate->setEnabled(true);
   state_->randomDay->setEnabled(true);
+  state_->sessions->setEnabled(!state_->resultStore.empty());
+  state_->newSession->setEnabled(true);
   auto loaded = state_->watcher->result();
   if (!loaded.ok()) {
     state_->data.reset();
@@ -707,8 +1146,18 @@ void ManualTradingTab::onLoaded() {
   }
   const auto initialCapital = static_cast<std::int64_t>(
       std::llround(state_->capital->value() * 1'000'000.0));
-  auto execution = bte::bindings::ManualTradingSession::start(
-      state_->data->bars, start.value().barIndex, initialCapital);
+  auto execution = state_->resultStore.empty()
+                       ? bte::bindings::ManualTradingSession::start(
+                             state_->data->bars, start.value().barIndex,
+                             initialCapital)
+                       : bte::bindings::ManualTradingSession::startRecorded(
+                             state_->data->bars, start.value().barIndex,
+                             initialCapital, state_->resultStore,
+                             state_->dataStore, state_->data->identity,
+                             state_->symbol->currentText().toStdString(),
+                             state_->blind
+                                 ? bte::results::ManualTradingStartMode::randomDayBlind
+                                 : bte::results::ManualTradingStartMode::selectedDate);
   if (!execution.ok()) {
     state_->status->setText(tr("Unable to start session: %1")
                                 .arg(QString::fromStdString(
@@ -735,6 +1184,8 @@ void ManualTradingTab::onLoaded() {
   state_->date->setEnabled(false);
   state_->startDate->setEnabled(false);
   state_->randomDay->setEnabled(false);
+  state_->sessions->setEnabled(false);
+  state_->newSession->setEnabled(false);
   state_->windowStart = start.value().barIndex > 200U
                             ? start.value().barIndex - 200U
                             : 0U;
@@ -765,6 +1216,8 @@ void ManualTradingTab::onLoaded() {
   state_->play->setEnabled(true);
   state_->step->setEnabled(true);
   state_->endSession->setEnabled(true);
+  state_->saveSession->setEnabled(false);
+  state_->discardSession->setEnabled(false);
   state_->quantity->setEnabled(true);
   state_->sizeMode->setEnabled(true);
   state_->buy->setEnabled(true);
@@ -792,6 +1245,15 @@ void ManualTradingTab::advanceOneBar() {
   state_->chart->setReachedBarCount(state_->reached);
   state_->play->setEnabled(advanced.value().hasNextBar);
   state_->step->setEnabled(advanced.value().hasNextBar);
+  state_->endSession->setEnabled(advanced.value().hasNextBar);
+  if (!advanced.value().hasNextBar) {
+    state_->sessions->setEnabled(!state_->resultStore.empty());
+    state_->newSession->setEnabled(true);
+  }
+  const bool hasFinishedDraft =
+      !advanced.value().hasNextBar && !state_->execution->resultId().empty();
+  state_->saveSession->setEnabled(hasFinishedDraft);
+  state_->discardSession->setEnabled(hasFinishedDraft);
   const auto &after = advanced.value();
   const auto indicatorPoints = state_->indicators->advance(
       state_->data->bars.at(after.currentBarIndex));
@@ -936,8 +1398,166 @@ void ManualTradingTab::endSession() {
   state_->orderPending = false;
   state_->play->setEnabled(false);
   state_->step->setEnabled(false);
+  state_->endSession->setEnabled(false);
+  state_->sessions->setEnabled(!state_->resultStore.empty());
+  state_->newSession->setEnabled(true);
+  const bool hasFinishedDraft = !state_->execution->resultId().empty();
+  state_->saveSession->setEnabled(hasFinishedDraft);
+  state_->discardSession->setEnabled(hasFinishedDraft);
   updateAccountSummary();
   updateStatus();
+}
+
+void ManualTradingTab::saveSession() {
+  if (state_->readOnlyReview && state_->reviewIsDraft &&
+      !state_->reviewResultId.isEmpty()) {
+    const auto saved = bte::bindings::publishManualTradingDraft(
+        state_->resultStore, state_->dataStore,
+        state_->reviewResultId.toStdString());
+    if (!saved.ok()) {
+      state_->status->setText(tr("Unable to save session: %1")
+                                  .arg(QString::fromStdString(
+                                      saved.error().message)));
+      return;
+    }
+    state_->reviewIsDraft = false;
+    state_->currentDraftResolved = true;
+    state_->saveSession->setVisible(false);
+    state_->discardSession->setVisible(false);
+    state_->sessions->setEnabled(true);
+    state_->newSession->setEnabled(true);
+    state_->status->setText(tr("Session saved to Results."));
+    return;
+  }
+  if (!state_->execution || state_->execution->resultId().empty()) {
+    return;
+  }
+  const auto saved = state_->execution->save();
+  if (!saved.ok()) {
+    state_->status->setText(tr("Unable to save session: %1")
+                                .arg(QString::fromStdString(
+                                    saved.error().message)));
+    return;
+  }
+  state_->saveSession->setEnabled(false);
+  state_->discardSession->setEnabled(false);
+  state_->newSession->setEnabled(true);
+  state_->currentDraftResolved = true;
+  state_->status->setText(tr("Session saved to Results."));
+}
+
+void ManualTradingTab::discardSession() {
+  if (state_->readOnlyReview && state_->reviewIsDraft &&
+      !state_->reviewResultId.isEmpty()) {
+    const auto discarded = bte::bindings::discardManualTradingDraft(
+        state_->resultStore, state_->dataStore,
+        state_->reviewResultId.toStdString());
+    if (!discarded.ok()) {
+      state_->status->setText(tr("Unable to discard session: %1")
+                                  .arg(QString::fromStdString(
+                                      discarded.error().message)));
+      return;
+    }
+    state_->reviewIsDraft = false;
+    state_->currentDraftResolved = true;
+    state_->discardSession->setVisible(false);
+    state_->saveSession->setVisible(false);
+    state_->sessions->setEnabled(true);
+    state_->newSession->setEnabled(true);
+    state_->status->setText(tr("Session discarded."));
+    return;
+  }
+  if (!state_->execution || state_->execution->resultId().empty()) {
+    return;
+  }
+  const auto discarded = state_->execution->discard();
+  if (!discarded.ok()) {
+    state_->status->setText(tr("Unable to discard session: %1")
+                                .arg(QString::fromStdString(
+                                    discarded.error().message)));
+    return;
+  }
+  state_->saveSession->setEnabled(false);
+  state_->discardSession->setEnabled(false);
+  state_->newSession->setEnabled(true);
+  state_->currentDraftResolved = true;
+  state_->status->setText(tr("Session discarded."));
+}
+
+void ManualTradingTab::beginNewSession() {
+  if (state_->readOnlyReview && state_->reviewIsDraft) {
+    state_->status->setText(
+        tr("Save or discard the reviewed draft before starting another session."));
+    return;
+  }
+  if (state_->execution && !state_->execution->snapshot().isEnded) {
+    state_->status->setText(tr("End the current session before starting another."));
+    return;
+  }
+  if (state_->execution && !state_->execution->resultId().empty() &&
+      (state_->saveSession->isEnabled() ||
+       state_->discardSession->isEnabled())) {
+    state_->status->setText(
+        tr("Save or discard the finished session before starting another."));
+    return;
+  }
+  state_->timer->stop();
+  state_->playing = false;
+  state_->play->setText(tr("Play"));
+  state_->execution.reset();
+  state_->currentDraftResolved = false;
+  state_->indicators.reset();
+  state_->data.reset();
+  state_->blind = false;
+  state_->readOnlyReview = false;
+  state_->reviewWasBlind = false;
+  state_->reviewIsDraft = false;
+  state_->reviewResultId.clear();
+  state_->orderPending = false;
+  state_->pendingOrderRow.reset();
+  state_->entryBarIndex.reset();
+  state_->ordersTable->setRowCount(0);
+  state_->fillsTable->setRowCount(0);
+  state_->closedTradesTable->setRowCount(0);
+  state_->equityCurveTable->setRowCount(0);
+  state_->chart->clearMarkers();
+  state_->chart->setBarWindow({});
+  state_->chart->setReachedBarCount(0);
+  state_->chart->setBlindDateMask(false);
+  state_->symbol->setEnabled(true);
+  state_->date->show();
+  state_->date->setEnabled(true);
+  state_->startDate->show();
+  state_->startDate->setEnabled(!state_->snapshotId.empty());
+  state_->randomDay->show();
+  state_->randomDay->setEnabled(!state_->snapshotId.empty());
+  state_->indicatorsButton->setEnabled(!state_->snapshotId.empty());
+  state_->revealDate->hide();
+  state_->revealDate->setText(tr("Reveal Date"));
+  state_->revealDate->setEnabled(true);
+  state_->newSession->setEnabled(true);
+  state_->sessions->setEnabled(!state_->resultStore.empty());
+  state_->play->setEnabled(false);
+  state_->step->setEnabled(false);
+  state_->endSession->show();
+  state_->endSession->setEnabled(false);
+  state_->saveSession->show();
+  state_->saveSession->setEnabled(false);
+  state_->discardSession->show();
+  state_->discardSession->setEnabled(false);
+  state_->capital->setEnabled(true);
+  state_->quantity->setEnabled(false);
+  state_->sizeMode->setEnabled(false);
+  state_->cashPercent->setEnabled(false);
+  state_->buy->setEnabled(false);
+  state_->close->setEnabled(false);
+  state_->cancelOrder->setEnabled(false);
+  state_->stopLoss->setEnabled(false);
+  state_->takeProfit->setEnabled(false);
+  state_->setProtection->setEnabled(false);
+  state_->removeProtection->setEnabled(false);
+  state_->accountSummary->setText(tr("Start a session to see account values."));
+  state_->status->setText(tr("Choose a symbol and start date."));
 }
 
 void ManualTradingTab::submitBuy() {
