@@ -81,7 +81,9 @@ run the same Strategy draft save guard as closing the window.
 
 The first Python milestone is a focused editor and one recoverable draft, not a
 saved Strategy library. It contains a Python source editor with the SMA sample,
-whose periods and quantity are defined in its source, **Load `.py`**,
+whose periods and quantity are defined in its source. Its debug messages
+appear in Diagnostics after Run and can be turned off with `debug = False`.
+The page offers **Load `.py`**,
 **Export `.py`**, **Check**, **Run**, and **Use in Backtest**. Draft source and
 parameters are atomically autosaved; one prior valid generation supports
 restart recovery. Load performs strict UTF-8 and size checks before replacing

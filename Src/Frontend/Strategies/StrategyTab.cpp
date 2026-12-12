@@ -81,6 +81,11 @@ def create_strategy(params):
     fast_period = 5
     slow_period = 20
     quantity = 1
+    debug = True
+
+    def log(message):
+        if debug:
+            print(message, flush=True)
 
     class SmaCrossover:
         max_history_bars = slow_period
@@ -91,16 +96,24 @@ def create_strategy(params):
 
         def __init__(self):
             self.previous = None
+            self.bars_seen = 0
+
+        def on_start(self, ctx):
+            log(f"[START] {ctx.symbol} SMA {fast_period}/{slow_period}")
 
         def on_market(self, ctx):
+            self.bars_seen += 1
             fast = ctx.indicators["fast"]
             slow = ctx.indicators["slow"]
             if fast is None or slow is None:
+                if self.bars_seen == 1:
+                    log(f"[WARMUP] Waiting for SMA {slow_period}")
                 return
 
             previous = self.previous
             self.previous = (fast, slow)
             if previous is None:
+                log(f"[READY] {ctx.symbol} fast={fast:.2f} slow={slow:.2f}")
                 return
 
             previous_fast, previous_slow = previous
@@ -109,8 +122,16 @@ def create_strategy(params):
 
             if shares == 0 and previous_fast <= previous_slow and fast > slow:
                 ctx.orders.buy_market(ctx.symbol, quantity=quantity)
+                log(f"[BUY SIGNAL] {ctx.symbol} fast={fast:.2f} slow={slow:.2f}")
             elif shares > 0 and previous_fast >= previous_slow and fast < slow:
                 ctx.orders.close_position(ctx.symbol)
+                log(f"[EXIT SIGNAL] {ctx.symbol} fast={fast:.2f} slow={slow:.2f}")
+
+        def on_fill(self, fill, ctx):
+            log(f"[FILL] {ctx.symbol} {fill['side']} shares={fill['quantity_shares']}")
+
+        def on_finish(self, ctx):
+            log(f"[FINISH] {ctx.symbol} bars={self.bars_seen}")
 
     return SmaCrossover()
 )PY";

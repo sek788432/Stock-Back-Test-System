@@ -1784,6 +1784,18 @@ void StrategyTabTest::
   QCOMPARE(downCross.value().size(), 1U);
   QCOMPARE(downCross.value().front().kind,
            bte::strategy::StrategyCommandKind::closePosition);
+  strategy->onCancel();
+  const auto diagnostics = strategy->takeDiagnostics();
+  QCOMPARE(diagnostics.records.size(), 1U);
+  QCOMPARE(diagnostics.records.front().message, std::string{"stdout"});
+  const auto fields =
+      nlohmann::json::parse(diagnostics.records.front().canonicalFieldsJson);
+  const auto output = QByteArray::fromBase64(
+      QByteArray::fromStdString(fields.at("base64").get<std::string>()));
+  QVERIFY(output.contains("[WARMUP]"));
+  QVERIFY(output.contains("[READY]"));
+  QVERIFY(output.contains("[BUY SIGNAL]"));
+  QVERIFY(output.contains("[EXIT SIGNAL]"));
 }
 
 void StrategyTabTest::preservesUnrecoverableDraftsWhenTheTabCloses() {
