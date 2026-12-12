@@ -2459,7 +2459,7 @@ void BacktestTabTest::strategyPageRunUsesBacktestSelectionAndReturnsOutput() {
   QString selectedSymbol;
   auto snapshot = filledSnapshot();
   snapshot.strategyDiagnostics = {
-      R"({"fields":{"base64":"aGVsbG8K","bytesSeen":"6","omittedBytes":"0"},"hook":"worker","level":"warning","message":"stdout"})"};
+      R"({"fields":{"base64":"aGVsbG8K","bytesSeen":"8","omittedBytes":"2"},"hook":"worker","level":"warning","message":"stdout"})"};
   bte::frontend::BacktestTab tab{
       [&calls, &snapshot,
        &selectedSymbol](const bte::bindings::BacktestConfiguration &config,
@@ -2481,6 +2481,7 @@ void BacktestTabTest::strategyPageRunUsesBacktestSelectionAndReturnsOutput() {
   QVERIFY(bte::test::waitUntil(
       [&updates, &calls] { return calls.load() == 1 && updates.size() >= 2; }));
   QVERIFY(updates.last().at(2).toString().contains("stdout:\nhello"));
+  QVERIFY(updates.last().at(2).toString().contains("[2 output bytes omitted]"));
 }
 
 void BacktestTabTest::strategyPageRunCanBeCanceled() {
@@ -2501,11 +2502,17 @@ void BacktestTabTest::strategyPageRunCanBeCanceled() {
   QSignalSpy updates{&tab, &bte::frontend::BacktestTab::pythonRunUpdated};
   tab.runPythonStrategy("source", "{}");
   QVERIFY(bte::test::waitUntil([&started] { return started.load(); }));
+  tab.runPythonStrategy("source", "{}");
+  const auto overlapStatus = updates.last().at(0).toString();
   tab.cancelPythonRun();
   QVERIFY(bte::test::waitUntil([&canceled, &updates] {
     return canceled.load() && updates.size() >= 2 &&
            !updates.last().at(1).toBool();
   }));
+  QCOMPARE(overlapStatus, QString{"Another Backtest is already running"});
+  const auto completedUpdates = updates.size();
+  tab.cancelPythonRun();
+  QCOMPARE(updates.size(), completedUpdates);
 }
 
 void BacktestTabTest::typedSymbolMustMatchSnapshotBeforeRunning() {
@@ -2523,18 +2530,38 @@ void BacktestTabTest::typedSymbolMustMatchSnapshotBeforeRunning() {
       }};
   auto *symbol = tab.findChild<QComboBox *>("backtestSymbolCombo");
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *verify =
+      tab.findChild<QPushButton *>("backtestVerifyReproducibilityButton");
   auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
-  QVERIFY(symbol && run && status);
+  QVERIFY(symbol && run && verify && status);
   symbol->setEditText("NOT_IN_SNAPSHOT");
   run->click();
   QCOMPARE(calls.load(), 0);
   QCOMPARE(status->text(),
            QString{"Select a symbol available in the data snapshot."});
+  verify->setEnabled(true);
+  verify->click();
+  QCOMPARE(status->text(),
+           QString{"Select a symbol available in the data snapshot."});
   symbol->setEditText(" msft ");
+  verify->click();
+  QCOMPARE(status->text(), QString{"Choose a Python Script draft first"});
   run->click();
   QVERIFY(bte::test::waitUntil(
       [&calls, run] { return calls.load() == 1 && run->isEnabled(); }));
   QCOMPARE(symbol->currentText(), QString{"MSFT"});
+
+  QSignalSpy updates{&tab, &bte::frontend::BacktestTab::pythonRunUpdated};
+  run->setEnabled(false);
+  tab.runPythonStrategy("source", "{}");
+  QCOMPARE(updates.last().at(0).toString(),
+           QString{"Cannot run — another Backtest operation is active"});
+
+  run->setEnabled(true);
+  tab.setConsentProvider([](const std::string &) { return false; });
+  tab.runPythonStrategy("source", "{}");
+  QCOMPARE(updates.last().at(1).toBool(), false);
+  QCOMPARE(calls.load(), 1);
 }
 
 void BacktestTabTest::defaultRunnerExecutesTrackedBars() {

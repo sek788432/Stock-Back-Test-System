@@ -8,6 +8,7 @@
 #include <QInputDialog>
 #include <QRect>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QTest>
 #include <QTextBlock>
 #include <QTextCharFormat>
@@ -62,11 +63,31 @@ void PythonSourceEditorTest::findAndClipboardShortcuts() {
   QCOMPARE(editor.textCursor().selectionStart(), 6);
   QTest::keyClick(&editor, Qt::Key_F3);
   QCOMPARE(editor.textCursor().selectionStart(), 11);
+  QTest::keyClick(&editor, Qt::Key_F3);
+  QCOMPARE(editor.textCursor().selectionStart(), 6);
   QTest::keyClick(&editor, Qt::Key_C, Qt::MetaModifier);
   QCOMPARE(QApplication::clipboard()->text(), QString{"beta"});
   editor.moveCursor(QTextCursor::End);
   QTest::keyClick(&editor, Qt::Key_V, Qt::MetaModifier);
   QCOMPARE(editor.toPlainText(), QString{"alpha beta betabeta"});
+
+  editor.setPlainText("nothing here");
+  editor.moveCursor(QTextCursor::End);
+  QTest::keyClick(&editor, Qt::Key_F3);
+  QCOMPARE(editor.textCursor().position(), 12);
+  auto *findShortcut = editor.findChild<QShortcut *>();
+  QVERIFY(findShortcut != nullptr);
+  QTimer::singleShot(0, &editor, [] {
+    if (auto *dialog =
+            qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+      dialog->reject();
+    }
+  });
+  findShortcut->activated();
+  QCOMPARE(editor.toPlainText(), QString{"nothing here"});
+  editor.setReadOnly(true);
+  QTest::keyClick(&editor, Qt::Key_V, Qt::MetaModifier);
+  QCOMPARE(editor.toPlainText(), QString{"nothing here"});
 }
 
 void PythonSourceEditorTest::tabInsertsPythonIndentation() {

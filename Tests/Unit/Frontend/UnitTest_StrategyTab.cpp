@@ -1466,7 +1466,11 @@ void StrategyTabTest::cancelRequestsActiveStrategyRunCancellation() {
   QVERIFY(!check->isEnabled());
   QTest::mouseClick(cancel, Qt::LeftButton);
   QCOMPARE(canceled.size(), 1);
-  tab.showRunUpdate("Canceled", false, {});
+  tab.showRunUpdate("Canceled", false, "worker output");
+  const auto *diagnostics =
+      tab.findChild<QPlainTextEdit *>("pythonStrategyDiagnostics");
+  QVERIFY(diagnostics != nullptr);
+  QCOMPARE(diagnostics->toPlainText(), QString{"worker output"});
   QVERIFY(run->isEnabled());
   QVERIFY(check->isEnabled());
 }

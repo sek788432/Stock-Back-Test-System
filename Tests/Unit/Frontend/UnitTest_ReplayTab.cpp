@@ -620,6 +620,9 @@ void ReplayTabTest::stepBackRewindsChartAndPortfolioSnapshot() {
   QCOMPARE(chartView->candleCount(), 0U);
   QCOMPARE(lastPriceLabel->text(), QString{"Last: --"});
   QVERIFY(barIndexLabel->text().startsWith("Bar: 0/"));
+  QVERIFY(!stepBackButton->isEnabled());
+  stepBackButton->clicked();
+  QCOMPARE(chartView->candleCount(), 0U);
 }
 
 void ReplayTabTest::loadReplayResetsPlaybackAndPortfolioSnapshot() {
