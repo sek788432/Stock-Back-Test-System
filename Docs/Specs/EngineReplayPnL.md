@@ -39,13 +39,17 @@ are not evidence that the complete engine contract below is implemented. The
 starter slice remains single-order. The removed legacy JSON summary is not part
 of the durable result contract.
 
-Historical Manual Trading is a separate accepted execution mode and remains
-under implementation. Its committed contract is in
+Historical Manual Trading is an implemented limited execution mode. It uses
+the same C++ Engine and fixed-point accounting, with a single-symbol hourly
+long-only order ticket, accepted protective orders, durable schema-4 history,
+read-only Sessions review, and blind playback. Backtest and Manual Trading
+share one app-wide execution slot. Its committed contract is in
 [`ResultPersistenceSafetyDesign.md`](ResultPersistenceSafetyDesign.md#10-manual-trading-schema-4):
 Result schema 4 owns the typed manual ledger while schemas 2/3 retain their
 existing reader and hash contracts. The current frontend, indicator and
-in-memory execution slices do not yet constitute durable Manual Trading
-Results or release acceptance.
+implementation do not claim multi-symbol, short-sale, or non-hourly support.
+Public release acceptance remains subject to the immutable-data rights and
+split-manifest gates.
 
 Task 17's previous-data-day close condition is implemented in the limited
 Selectable Conditions path and was merged in PR #81. It uses the previous

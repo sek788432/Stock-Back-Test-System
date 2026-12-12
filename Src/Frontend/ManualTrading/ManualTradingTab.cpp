@@ -4,6 +4,7 @@
 #include "Bte/Bindings/ManualTradingIndicators.h"
 #include "Bte/Core/Time.h"
 #include "Bte/Frontend/QtChartsCandlestickView.h"
+#include "Bte/Frontend/ExecutionSlot.h"
 
 #include <QComboBox>
 #include <QDateEdit>
@@ -186,6 +187,7 @@ struct ManualTradingTab::State final {
         snapshotId{std::move(snapshot)} {}
   std::filesystem::path resultStore;
   std::filesystem::path dataStore;
+  std::shared_ptr<ExecutionSlot> executionSlot;
   std::string snapshotId;
   QComboBox *symbol = nullptr;
   QDateEdit *date = nullptr;
@@ -689,7 +691,11 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
   state_->indicatorsButton->setEnabled(!state_->snapshotId.empty());
 }
 
-ManualTradingTab::~ManualTradingTab() = default;
+ManualTradingTab::~ManualTradingTab() {
+  if (state_->executionSlot != nullptr) {
+    state_->executionSlot->release(this);
+  }
+}
 
 void ManualTradingTab::setSymbols(const QStringList &symbols) {
   state_->symbol->clear();
@@ -701,6 +707,10 @@ void ManualTradingTab::setSelectedSymbol(const QString &symbol) {
   if (index >= 0) {
     state_->symbol->setCurrentIndex(index);
   }
+}
+
+void ManualTradingTab::setExecutionSlot(std::shared_ptr<ExecutionSlot> slot) {
+  state_->executionSlot = std::move(slot);
 }
 
 bool ManualTradingTab::prepareForShutdown() {
@@ -1163,6 +1173,15 @@ void ManualTradingTab::onLoaded() {
   }
   const auto initialCapital = static_cast<std::int64_t>(
       std::llround(state_->capital->value() * 1'000'000.0));
+  if (state_->executionSlot != nullptr &&
+      !state_->executionSlot->tryAcquire(this)) {
+    state_->status->setText(
+        tr("Another Backtest or Manual Trading session is using the execution slot."));
+    state_->data.reset();
+    state_->play->setEnabled(false);
+    state_->step->setEnabled(false);
+    return;
+  }
   auto execution = state_->resultStore.empty()
                        ? bte::bindings::ManualTradingSession::start(
                              state_->data->bars, start.value().barIndex,
@@ -1176,6 +1195,9 @@ void ManualTradingTab::onLoaded() {
                                  ? bte::results::ManualTradingStartMode::randomDayBlind
                                  : bte::results::ManualTradingStartMode::selectedDate);
   if (!execution.ok()) {
+    if (state_->executionSlot != nullptr) {
+      state_->executionSlot->release(this);
+    }
     state_->status->setText(tr("Unable to start session: %1")
                                 .arg(QString::fromStdString(
                                     execution.error().message)));
@@ -1193,6 +1215,9 @@ void ManualTradingTab::onLoaded() {
                                     indicators.error().message)));
     state_->execution.reset();
     state_->data.reset();
+    if (state_->executionSlot != nullptr) {
+      state_->executionSlot->release(this);
+    }
     return;
   }
   state_->indicators = std::move(indicators).value();
@@ -1270,6 +1295,9 @@ void ManualTradingTab::advanceOneBar() {
   if (!advanced.value().hasNextBar) {
     state_->sessions->setEnabled(!state_->resultStore.empty());
     state_->newSession->setEnabled(true);
+    if (state_->executionSlot != nullptr) {
+      state_->executionSlot->release(this);
+    }
   }
   const bool hasFinishedDraft =
       !advanced.value().hasNextBar && !state_->execution->resultId().empty();
@@ -1409,6 +1437,9 @@ void ManualTradingTab::endSession() {
                                     ended.error().message)));
     return;
   }
+  if (state_->executionSlot != nullptr) {
+    state_->executionSlot->release(this);
+  }
   if (state_->pendingOrderRow.has_value()) {
     state_->ordersTable->item(state_->pendingOrderRow.value(), 4)
         ->setText(tr("Canceled"));
@@ -1526,6 +1557,9 @@ void ManualTradingTab::beginNewSession() {
   state_->playing = false;
   state_->play->setText(tr("Play"));
   state_->execution.reset();
+  if (state_->executionSlot != nullptr) {
+    state_->executionSlot->release(this);
+  }
   state_->currentDraftResolved = false;
   state_->indicators.reset();
   state_->data.reset();

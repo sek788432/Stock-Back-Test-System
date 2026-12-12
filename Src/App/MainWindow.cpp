@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "Bte/Frontend/BacktestTab.h"
+#include "Bte/Frontend/ExecutionSlot.h"
 #include "Bte/Frontend/ManualTradingTab.h"
 #include "Bte/Frontend/ReplayTab.h"
 #include "Bte/Frontend/ResultsTab.h"
@@ -152,6 +153,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   auto backtestOwner =
       frontend::BacktestTab::createApplicationConfigured(tabs_);
   auto *backtest = backtestOwner.release();
+  auto executionSlot = std::make_shared<frontend::ExecutionSlot>();
+  backtest->setExecutionSlot(executionSlot);
   tabs_->addTab(backtest, tr("Backtest"));
   auto *backtestSymbol =
       backtest->findChild<QComboBox *>("backtestSymbolCombo");
@@ -192,6 +195,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
                                 .toStdString(),
                             tabs_)
                             .release();
+  manualTrading->setExecutionSlot(executionSlot);
   QStringList manualSymbols;
   for (auto index = 0; index < backtestSymbol->count(); ++index) {
     manualSymbols.push_back(backtestSymbol->itemText(index));

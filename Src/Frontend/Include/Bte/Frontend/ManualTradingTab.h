@@ -25,6 +25,7 @@ struct ManualTradingAccount;
 namespace bte::frontend {
 
 class QtChartsCandlestickView;
+class ExecutionSlot;
 
 class ManualTradingTab final : public QWidget {
   Q_OBJECT
@@ -40,6 +41,7 @@ public:
 
   void setSymbols(const QStringList &symbols);
   void setSelectedSymbol(const QString &symbol);
+  void setExecutionSlot(std::shared_ptr<ExecutionSlot> slot);
   [[nodiscard]] bool prepareForShutdown();
 
 public slots:

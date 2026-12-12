@@ -412,6 +412,9 @@ An interrupted running session is recovered as a read-only draft at its last
 committed checkpoint. Ambiguous journal-write failures freeze trading and offer
 recovery on the next app launch. Closing an active recorded session prompts the
 user to keep editing, end and save, or end and discard.
+Backtest runs and reproducibility verification share one app-wide execution
+slot with Manual Trading sessions; a second Engine operation is rejected until
+the current run or session releases the slot.
 
 Blind dates remain hidden in playback, accessible chart summaries, axes,
 trade-marker tooltips, account history, Results rows, and generic Replay routes.
