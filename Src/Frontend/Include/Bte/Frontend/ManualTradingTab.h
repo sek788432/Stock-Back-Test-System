@@ -46,6 +46,7 @@ private:
   void onLoaded();
   void advanceOneBar();
   void endSession();
+  void pausePlayback();
   void submitBuy();
   void submitClose();
   void submitProtection();

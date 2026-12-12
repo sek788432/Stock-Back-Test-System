@@ -423,6 +423,7 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   connect(state_->removeProtection, &QPushButton::clicked, this,
           &ManualTradingTab::removeProtection);
   connect(state_->cancelOrder, &QPushButton::clicked, this, [this] {
+    pausePlayback();
     if (!state_->execution || !state_->orderPending) {
       return;
     }
@@ -905,6 +906,12 @@ void ManualTradingTab::advanceOneBar() {
   }
 }
 
+void ManualTradingTab::pausePlayback() {
+  state_->timer->stop();
+  state_->playing = false;
+  state_->play->setText(tr("Play"));
+}
+
 void ManualTradingTab::endSession() {
   if (!state_->execution) {
     return;
@@ -934,6 +941,7 @@ void ManualTradingTab::endSession() {
 }
 
 void ManualTradingTab::submitBuy() {
+  pausePlayback();
   if (!state_->execution || state_->orderPending) {
     return;
   }
@@ -973,6 +981,7 @@ void ManualTradingTab::submitBuy() {
 }
 
 void ManualTradingTab::submitClose() {
+  pausePlayback();
   if (!state_->execution || state_->orderPending) {
     return;
   }
@@ -1032,12 +1041,10 @@ void ManualTradingTab::submitProtection() {
 }
 
 void ManualTradingTab::removeProtection() {
+  pausePlayback();
   if (!state_->execution || state_->orderPending) {
     return;
   }
-  state_->timer->stop();
-  state_->playing = false;
-  state_->play->setText(tr("Play"));
   const auto accepted = state_->execution->setProtection(std::nullopt,
                                                           std::nullopt);
   if (!accepted.ok()) {
