@@ -3017,6 +3017,11 @@ TEST_F(ResultStoreFixture, schemaFourRecoveryAddsInterruptedTerminalRecord) {
   EXPECT_EQ(drafts.value().front().resultId, resultId);
   EXPECT_EQ(drafts.value().front().status,
             bte::results::RunStatus::interrupted);
+  const auto recoveredDraft = recovered.value()->openDraftWithData(resultId);
+  ASSERT_TRUE(recoveredDraft.ok()) << recoveredDraft.error().message;
+  EXPECT_EQ(recoveredDraft.value().result.status,
+            bte::results::RunStatus::interrupted);
+  ASSERT_EQ(recoveredDraft.value().result.manualRecords.size(), 2U);
   ASSERT_TRUE(recovered.value()->publishDraft(resultId).ok());
   const auto opened = recovered.value()->openResult(resultId);
   ASSERT_TRUE(opened.ok()) << opened.error().message;

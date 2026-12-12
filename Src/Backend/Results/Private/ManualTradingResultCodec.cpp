@@ -146,7 +146,7 @@ Json encodePayload(const ManualTradingRecordPayload &payload) {
                   {"orderId", optionalText(record.orderId)},
                   {"percentBasisPoints",
                    record.percentBasisPoints.has_value()
-                       ? Json{record.percentBasisPoints.value()}
+                       ? Json(record.percentBasisPoints.value())
                        : Json(nullptr)},
                   {"quantityShares", optionalNumber(record.quantityShares)},
                   {"recordType", "action"},
@@ -481,15 +481,13 @@ core::Result<ManualTradingRecord> parseManualTradingRecord(
     const auto target = readNullableInteger("takeProfitNanodollars", valid);
     std::optional<std::int32_t> percent;
     if (!value.at("percentBasisPoints").is_null()) {
-      if (!value.at("percentBasisPoints").is_number_integer()) {
+      const auto raw = readUnsigned(value.at("percentBasisPoints"));
+      if (!raw.has_value() ||
+          raw.value() > static_cast<std::uint64_t>(
+                            std::numeric_limits<std::int32_t>::max())) {
         valid = false;
       } else {
-        const auto raw = value.at("percentBasisPoints").get<std::int64_t>();
-        if (raw < 0 || raw > std::numeric_limits<std::int32_t>::max()) {
-          valid = false;
-        } else {
-          percent = static_cast<std::int32_t>(raw);
-        }
+        percent = static_cast<std::int32_t>(raw.value());
       }
     }
     std::optional<OrderSide> side;

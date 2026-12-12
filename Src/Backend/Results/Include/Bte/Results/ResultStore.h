@@ -460,6 +460,9 @@ public:
   [[nodiscard]] core::Result<OpenedResultWithData>
   openResultWithData(const std::string &resultId,
                      const core::CancellationToken &cancellation = {}) const;
+  [[nodiscard]] core::Result<OpenedResultWithData>
+  openDraftWithData(const std::string &resultId,
+                    const core::CancellationToken &cancellation = {}) const;
   [[nodiscard]] core::Result<FinalizedResult>
   importResult(const std::filesystem::path &source) const;
   [[nodiscard]] core::Result<FinalizedResult>

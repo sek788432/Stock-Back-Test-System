@@ -2703,11 +2703,17 @@ core::Result<OpenedResult> readResultFile(
       auto record = detail::parseManualTradingRecord(sequence, timestamp,
                                                      canonicalJson);
       auto parsedRecord = parseCanonicalJson(canonicalJson);
-      if (!record.ok() || !parsedRecord.ok() ||
+      if (!record.ok()) {
+        return core::makeError(
+            core::ErrorCode::schemaMismatch,
+            "Manual Trading record " + std::to_string(sequence) +
+                " is invalid: " + record.error().message);
+      }
+      if (!parsedRecord.ok() ||
           textColumn(manualRecords.handle(), 1) !=
               parsedRecord.value().at("recordType").get<std::string>()) {
         return core::makeError(core::ErrorCode::schemaMismatch,
-                               "Manual Trading record is invalid");
+                               "Manual Trading record type index is invalid");
       }
       result.manualRecords.push_back(std::move(record).value());
     }
@@ -4948,6 +4954,39 @@ core::Result<OpenedResultWithData> ResultStore::openResultWithData(
     source->requestCancellation();
   }
 #endif
+  auto selection = reader.value()->readExact(
+      result.value().descriptor.dataSelection, cancellation);
+  if (!selection.ok()) {
+    return selection.error();
+  }
+  return OpenedResultWithData{.result = std::move(result).value(),
+                              .selection = std::move(selection).value()};
+}
+
+core::Result<OpenedResultWithData> ResultStore::openDraftWithData(
+    const std::string &resultId,
+    const core::CancellationToken &cancellation) const {
+  if (!validResultId(resultId)) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Draft Result ID is invalid");
+  }
+  const auto path = root_ / "Drafts" / (resultId + ".bteresult");
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(path, error) || error) {
+    return core::makeError(core::ErrorCode::notFound,
+                           "Result draft is unavailable");
+  }
+  auto result = readManagedResult(path, dataStore_, resultId,
+                                  DataValidationPolicy::deferToCaller,
+                                  cancellation);
+  if (!result.ok()) {
+    return result.error();
+  }
+  auto reader = data::ReleaseSnapshotReader::openExact(
+      dataStore_, result.value().descriptor.dataSelection, cancellation);
+  if (!reader.ok()) {
+    return reader.error();
+  }
   auto selection = reader.value()->readExact(
       result.value().descriptor.dataSelection, cancellation);
   if (!selection.ok()) {
