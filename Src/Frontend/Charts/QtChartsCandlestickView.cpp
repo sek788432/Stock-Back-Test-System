@@ -298,7 +298,8 @@ public:
   }
 
   void append(const ChartMarker &marker, const qreal slot,
-              const double candleEdgePrice, QScatterSeries &series) {
+              const double candleEdgePrice, const QString &displayTime,
+              QScatterSeries &series) {
     const auto slotKey = static_cast<qint64>(slot);
     if (marker.isBuy) {
       const auto existing = buyEntryBySlot_.find(slotKey);
@@ -321,11 +322,7 @@ public:
     glyph->hide();
     glyph->setToolTip(
         tr("%1 fill — %2 — Price: %3")
-            .arg(marker.isBuy ? tr("Buy ▲") : tr("Sell ▼"),
-                 QDateTime::fromMSecsSinceEpoch(
-                     static_cast<qint64>(toEpochMilliseconds(marker.timestamp)),
-                     QTimeZone::UTC)
-                     .toString(Qt::ISODate),
+            .arg(marker.isBuy ? tr("Buy ▲") : tr("Sell ▼"), displayTime,
                  QString::number(marker.price, 'g', 15)));
     auto leader = std::make_unique<QGraphicsLineItem>(&chart_);
     leader->setPen(QPen{series.color(), 1.0});
@@ -1353,12 +1350,31 @@ void QtChartsCandlestickView::appendMarkers(
     const auto barIndex =
         static_cast<std::size_t>(slot->second / slotIntervalMilliseconds);
     const auto &bar = bars_.at(barIndex);
+    const auto displayTime = [&] {
+      if (blindDateMask_) {
+        const auto origin = std::chrono::floor<std::chrono::days>(
+            bars_.at(blindStartingBarIndex_).ts);
+        const auto current = std::chrono::floor<std::chrono::days>(bar.ts);
+        const auto relativeDay = (current - origin).count();
+        const auto relativeBar = barIndex >= blindStartingBarIndex_
+                                     ? barIndex - blindStartingBarIndex_ + 1U
+                                     : blindStartingBarIndex_ - barIndex;
+        return tr("Day %1 · Bar %2")
+            .arg(relativeDay)
+            .arg(static_cast<qulonglong>(relativeBar));
+      }
+      return QDateTime::fromMSecsSinceEpoch(
+                 static_cast<qint64>(toEpochMilliseconds(marker.timestamp)),
+                 QTimeZone::UTC)
+          .toString(Qt::ISODate);
+    }();
     auto *series = marker.isBuy ? buyMarkers_ : sellMarkers_;
     auto &cachedPoints =
         marker.isBuy ? cachedBuyMarkerPoints_ : cachedSellMarkerPoints_;
     cachedPoints.emplace_back(slot->second, marker.price);
     markerLayer_->append(marker, slot->second,
-                         marker.isBuy ? bar.low : bar.high, *series);
+                         marker.isBuy ? bar.low : bar.high, displayTime,
+                         *series);
   }
   updatePresentedMarkerSeries();
   markerLayer_->arrange();
