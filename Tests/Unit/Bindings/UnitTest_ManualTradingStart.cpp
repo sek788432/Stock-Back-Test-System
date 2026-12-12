@@ -68,6 +68,13 @@ TEST(ManualTradingStartTest, RequestedDateAndRandomDayRejectMissingFutureBar) {
   EXPECT_EQ(empty.error().code, bte::core::ErrorCode::dataUnavailable);
 }
 
+TEST(ManualTradingStartTest, SnapshotLoaderRejectsEmptySymbolBeforeOpeningData) {
+  const auto loaded = bte::bindings::loadManualTradingData({}, {}, {});
+
+  ASSERT_FALSE(loaded.ok());
+  EXPECT_EQ(loaded.error().code, bte::core::ErrorCode::invalidArgument);
+}
+
 TEST(ManualTradingStartTest, RandomDayIsDeterministicAndSamplesDistinctDays) {
   const auto &bars = unequalDayBars();
   const auto first = bte::bindings::chooseRandomManualTradingDay(bars, 13U);

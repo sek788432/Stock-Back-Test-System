@@ -1,8 +1,12 @@
 #include "Bte/Bindings/ManualTradingStart.h"
 
 #include "Bte/Core/Time.h"
+#include "Bte/Data/ReleaseSnapshot.h"
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <string>
 #include <chrono>
 #include <random>
 #include <vector>
@@ -52,6 +56,55 @@ ManualTradingStart toStart(const EligibleDay &day) {
 }
 
 } // namespace
+
+core::Result<ManualTradingData>
+loadManualTradingData(const std::filesystem::path &dataStore,
+                      const std::string &snapshotId, const std::string &symbol,
+                      const core::CancellationToken &cancellation) {
+  if (symbol.empty()) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Manual Trading symbol is empty");
+  }
+  auto reader =
+      data::ReleaseSnapshotReader::open(dataStore, snapshotId, cancellation);
+  if (!reader.ok()) {
+    return reader.error();
+  }
+  if (reader.value()->summary().timeframe != "ohlcv-1h") {
+    return core::makeError(core::ErrorCode::schemaMismatch,
+                           "Manual Trading requires an hourly snapshot");
+  }
+  using namespace std::chrono;
+  const auto rangeStart = core::Timestamp{sys_days{year{1} / January / 1}};
+  const auto rangeEnd =
+      core::Timestamp{sys_days{year{10000} / January / 1}};
+  auto selection = reader.value()->select(
+      {.symbols = {symbol},
+       .range = {.start = rangeStart, .end = rangeEnd},
+       .timeframe = "ohlcv-1h"},
+      cancellation);
+  if (!selection.ok()) {
+    return selection.error();
+  }
+  if (selection.value().bars.empty()) {
+    return core::makeError(core::ErrorCode::dataUnavailable,
+                           "Manual Trading snapshot has no bars for the symbol");
+  }
+  ManualTradingData dataSnapshot{.bars = {},
+                                 .identity = selection.value().identity};
+  dataSnapshot.bars.reserve(selection.value().bars.size());
+  for (const auto &bar : selection.value().bars) {
+    dataSnapshot.bars.push_back(
+        {.ts = bar.timestamp,
+         .open = static_cast<double>(bar.openNanodollars) / 1'000'000'000.0,
+         .high = static_cast<double>(bar.highNanodollars) / 1'000'000'000.0,
+         .low = static_cast<double>(bar.lowNanodollars) / 1'000'000'000.0,
+         .close = static_cast<double>(bar.closeNanodollars) / 1'000'000'000.0,
+         .volume =
+             static_cast<double>(bar.volumeMicroshares) / 1'000'000.0});
+  }
+  return dataSnapshot;
+}
 
 core::Result<ManualTradingStart>
 resolveManualTradingDate(const std::span<const core::Bar> bars,
