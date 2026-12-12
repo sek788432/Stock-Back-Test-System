@@ -646,11 +646,11 @@ void StrategyTab::buildUi() {
     date->setCalendarPopup(true);
     date->setDisplayFormat("yyyy-MM-dd");
   }
-  const auto addMarketField = [content, marketLayout](const QString &title,
+  const auto addMarketField = [content, marketLayout](const QString &labelText,
                                                       QWidget *control) {
-    auto *label = std::make_unique<QLabel>(title, content).release();
+    auto *label = std::make_unique<QLabel>(labelText, content).release();
     label->setBuddy(control);
-    control->setAccessibleName(title);
+    control->setAccessibleName(labelText);
     marketLayout->addWidget(label);
     marketLayout->addWidget(control);
   };

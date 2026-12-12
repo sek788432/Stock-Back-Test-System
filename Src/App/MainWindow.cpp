@@ -1,5 +1,5 @@
 #include "MainWindow.h"
-#include <QDateTime>
+#include <QDate> // IWYU pragma: keep
 
 #include "Bte/Frontend/BacktestTab.h"
 #include "Bte/Frontend/ReplayTab.h"
