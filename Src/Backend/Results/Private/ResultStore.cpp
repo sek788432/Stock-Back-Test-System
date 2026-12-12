@@ -3417,19 +3417,40 @@ core::Result<void> interruptArtifact(const std::filesystem::path &path,
   FinalSummary summary;
   summary.diagnosticsComplete = staged.schemaVersion != schemaThreeVersion;
   auto manualRecords = staged.manualRecords;
+  std::optional<ManualTradingRecord> manualRecoveryCheckpoint;
   std::optional<ManualTradingRecord> manualTerminal;
   if (staged.schemaVersion == schemaFourVersion) {
     if (manualRecords.empty() ||
-        !std::holds_alternative<ManualTradingPortfolioRecord>(
-            manualRecords.back().payload)) {
+        std::ranges::none_of(manualRecords, [](const auto &record) {
+          return std::holds_alternative<ManualTradingPortfolioRecord>(
+              record.payload);
+        })) {
       return core::makeError(core::ErrorCode::schemaMismatch,
                              "Running Manual Trading session has no safe recovery checkpoint");
     }
-    const auto &portfolio =
-        std::get<ManualTradingPortfolioRecord>(manualRecords.back().payload);
+    const auto checkpoint = std::find_if(
+        manualRecords.rbegin(), manualRecords.rend(), [](const auto &record) {
+          return std::holds_alternative<ManualTradingPortfolioRecord>(
+              record.payload);
+        });
+    const auto &portfolio = std::get<ManualTradingPortfolioRecord>(
+        checkpoint->payload);
+    const auto lastTimestamp = manualRecords.back().timestamp;
+    if (checkpoint != manualRecords.rbegin()) {
+      // Accepted actions and order revisions are durable before a bar moves.
+      // Preserve those records as pending and repeat the last committed
+      // portfolio state so the terminal record remains attached to a
+      // checkpoint, as required by the schema-4 reader.
+      manualRecoveryCheckpoint = ManualTradingRecord{
+          .sequence = static_cast<std::uint64_t>(manualRecords.size()),
+          .timestamp = lastTimestamp,
+          .payload = portfolio,
+      };
+      manualRecords.push_back(*manualRecoveryCheckpoint);
+    }
     manualTerminal = ManualTradingRecord{
         .sequence = static_cast<std::uint64_t>(manualRecords.size()),
-        .timestamp = manualRecords.back().timestamp,
+        .timestamp = lastTimestamp,
         .payload = ManualTradingTerminalRecord{
             .reason = ManualTradingTerminalReason::interrupted,
             .finalBarIndex = portfolio.sourceBarIndex,
@@ -3456,41 +3477,47 @@ core::Result<void> interruptArtifact(const std::filesystem::path &path,
   if (!inserted.ok()) {
     return inserted.error();
   }
-  if (manualTerminal.has_value()) {
-    auto serialized =
-        detail::serializeManualTradingRecord(*manualTerminal);
-    if (!serialized.ok()) {
-      (void)database.value()->execute("ROLLBACK");
-      return serialized.error();
+  if (manualRecoveryCheckpoint.has_value() || manualTerminal.has_value()) {
+    std::vector<ManualTradingRecord> recoveryRecords;
+    if (manualRecoveryCheckpoint.has_value()) {
+      recoveryRecords.push_back(*manualRecoveryCheckpoint);
     }
-    auto parsed = parseCanonicalJson(serialized.value());
-    if (!parsed.ok()) {
-      (void)database.value()->execute("ROLLBACK");
-      return parsed.error();
-    }
-    Statement terminalRecord;
-    auto prepared = terminalRecord.prepare(
-        *database.value(),
-        "INSERT INTO manual_records VALUES(?1,?2,?3,?4)");
-    if (!prepared.ok() ||
-        !terminalRecord
-             .integer(1, static_cast<std::int64_t>(manualTerminal->sequence))
-             .ok() ||
-        !terminalRecord
-             .text(2, parsed.value().at("recordType").get<std::string>())
-             .ok() ||
-        !terminalRecord
-             .integer(3, core::time::toUnixMillis(manualTerminal->timestamp))
-             .ok() ||
-        !terminalRecord.text(4, serialized.value()).ok()) {
-      (void)database.value()->execute("ROLLBACK");
-      return database.value()->error(
-          "Unable to bind recovered Manual Trading terminal record");
-    }
-    inserted = terminalRecord.done();
-    if (!inserted.ok()) {
-      (void)database.value()->execute("ROLLBACK");
-      return inserted.error();
+    recoveryRecords.push_back(*manualTerminal);
+    for (const auto &record : recoveryRecords) {
+      auto serialized = detail::serializeManualTradingRecord(record);
+      if (!serialized.ok()) {
+        (void)database.value()->execute("ROLLBACK");
+        return serialized.error();
+      }
+      auto parsed = parseCanonicalJson(serialized.value());
+      if (!parsed.ok()) {
+        (void)database.value()->execute("ROLLBACK");
+        return parsed.error();
+      }
+      Statement terminalRecord;
+      auto prepared = terminalRecord.prepare(
+          *database.value(),
+          "INSERT INTO manual_records VALUES(?1,?2,?3,?4)");
+      if (!prepared.ok() ||
+          !terminalRecord
+               .integer(1, static_cast<std::int64_t>(record.sequence))
+               .ok() ||
+          !terminalRecord
+               .text(2, parsed.value().at("recordType").get<std::string>())
+               .ok() ||
+          !terminalRecord
+               .integer(3, core::time::toUnixMillis(record.timestamp))
+               .ok() ||
+          !terminalRecord.text(4, serialized.value()).ok()) {
+        (void)database.value()->execute("ROLLBACK");
+        return database.value()->error(
+            "Unable to bind recovered Manual Trading terminal record");
+      }
+      inserted = terminalRecord.done();
+      if (!inserted.ok()) {
+        (void)database.value()->execute("ROLLBACK");
+        return inserted.error();
+      }
     }
   }
   if (staged.schemaVersion == schemaThreeVersion) {

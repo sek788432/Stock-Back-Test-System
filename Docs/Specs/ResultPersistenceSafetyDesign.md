@@ -368,7 +368,10 @@ preservation paths.
 
 ## 10. Manual Trading schema 4
 
-**Status:** Accepted design; implementation remains in progress.
+**Status:** Implemented limited slice; automated and manual acceptance evidence
+is recorded in §9 and the Manual Trading implementation commits. The supported
+scope and exclusions are listed in the product spec. Multi-symbol, short-sale,
+and non-hourly execution remain outside this implementation.
 
 Manual Trading uses Result schema 4. Schemas 2 and 3 retain their current
 tables, validators, canonical hash frames, saved files, and migration behavior.
@@ -457,10 +460,11 @@ Recovery validates SQLite integrity, schema, session descriptor, record
 sequence, event order, order/fill links, checkpoint arithmetic, referenced
 segments, and the committed canonical prefix. A transaction tail without a
 commit is rolled back by SQLite. A validated running Staging artifact becomes
-an `Interrupted` draft at its last committed checkpoint; it never becomes
-Completed and is never resumed. Invalid or missing references use the existing
-quarantine and recovery-notice policy. Accepted actions without a later
-committed bar remain visible as pending in interrupted review.
+an `Interrupted` draft at its last committed checkpoint; when durable actions
+or order revisions follow that checkpoint, recovery preserves them as pending,
+repeats the last committed portfolio state, and appends the terminal record.
+It never becomes Completed and is never resumed. Invalid or missing references
+use the existing quarantine and recovery-notice policy.
 
 An ambiguous write failure stops execution and reports the last acknowledged
 checkpoint. The client does not retry with a new request ID. Reusing a

@@ -3035,6 +3035,59 @@ TEST_F(ResultStoreFixture, schemaFourRecoveryAddsInterruptedTerminalRecord) {
 }
 
 TEST_F(ResultStoreFixture,
+       schemaFourRecoveryPreservesAcceptedActionsPendingAfterLastCheckpoint) {
+  using namespace bte::results;
+  const auto directory = root_ / "SchemaFourPendingActionRecovery";
+  std::string resultId;
+  {
+    auto store = ResultStore::open(directory, root_ / "Data");
+    ASSERT_TRUE(store.ok()) << store.error().message;
+    auto writer = store.value()->begin(manualTradingDescriptor());
+    ASSERT_TRUE(writer.ok()) << writer.error().message;
+    resultId = writer.value()->resultId();
+    auto records = manualTradingRecords();
+    ASSERT_TRUE(writer.value()
+                    ->appendManualRecords("checkpoint", {records.front()})
+                    .ok());
+    const ManualTradingRecord acceptedAction{
+        .sequence = 1,
+        .timestamp = records.front().timestamp,
+        .payload = ManualTradingActionRecord{
+            .actionOrdinal = 0,
+            .sourceBarIndex = 0,
+            .effectiveBarIndex = 1,
+            .kind = ManualTradingActionKind::buyShares,
+            .orderId = "pending-buy",
+            .side = OrderSide::buy,
+            .quantityShares = 5,
+        },
+    };
+    ASSERT_TRUE(writer.value()
+                    ->appendManualRecords("accepted-action", {acceptedAction})
+                    .ok());
+  }
+
+  auto recovered = ResultStore::open(directory, root_ / "Data");
+  ASSERT_TRUE(recovered.ok()) << recovered.error().message;
+  EXPECT_TRUE(recovered.value()->recoveryNotices().empty());
+  const auto draft = recovered.value()->openDraftWithData(resultId);
+  ASSERT_TRUE(draft.ok()) << draft.error().message;
+  const auto &ledger = draft.value().result.manualRecords;
+  ASSERT_EQ(ledger.size(), 4U);
+  EXPECT_TRUE(std::holds_alternative<ManualTradingActionRecord>(
+      ledger[1].payload));
+  EXPECT_TRUE(std::holds_alternative<ManualTradingPortfolioRecord>(
+      ledger[2].payload));
+  EXPECT_EQ(std::get<ManualTradingPortfolioRecord>(ledger[2].payload),
+            std::get<ManualTradingPortfolioRecord>(ledger[0].payload));
+  ASSERT_TRUE(std::holds_alternative<ManualTradingTerminalRecord>(
+      ledger.back().payload));
+  EXPECT_EQ(std::get<ManualTradingTerminalRecord>(ledger.back().payload)
+                .reason,
+            ManualTradingTerminalReason::interrupted);
+}
+
+TEST_F(ResultStoreFixture,
        schemaThreePersistsTypedPythonProvenanceAndMatchesIndependentHash) {
   const auto value = schemaThreeDescriptor();
   auto store =
