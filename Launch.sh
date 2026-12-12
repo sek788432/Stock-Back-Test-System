@@ -40,12 +40,14 @@ if [[ -z "${BTE_DATA_STORE:-}" ]]; then
   readonly EMPTY_SHA256="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   readonly SNAPSHOT_BUILDER="$ROOT/Output/qt-dev/Src/Backend/Data/bte_snapshot_builder"
   export BTE_DATA_STORE="$ROOT/Output/DevData"
+  default_symbols="AAPL AMD AMZN AVGO COST GOOG GOOGL INTC JPM MA META MSFT NFLX NVDA TSLA UNH V WMT XOM"
+  read -r -a snapshot_symbols <<< "${BTE_DEV_SYMBOLS:-$default_symbols}"
   BTE_DATA_SNAPSHOT_ID="$("$SNAPSHOT_BUILDER" \
     "$ROOT/StockData/Extracted" \
     "$BTE_DATA_STORE" \
     "$EMPTY_SHA256" \
     "$EMPTY_SHA256" \
-    AAPL MSFT NVDA)"
+    "${snapshot_symbols[@]}")"
   export BTE_DATA_SNAPSHOT_ID
 
   if [[ ! "$BTE_DATA_SNAPSHOT_ID" =~ ^[0-9a-f]{64}$ ]]; then

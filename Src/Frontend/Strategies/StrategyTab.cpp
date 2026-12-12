@@ -1,20 +1,24 @@
 #include "Bte/Frontend/StrategyTab.h"
+#include <initializer_list>
 
 #include "Bte/Core/CanonicalJson.h"
 #include "Bte/Core/Digest.h"
 #include "DesktopTabStyle.h"
 #include "PythonSourceEditor.h"
+#include "SymbolPicker.h"
 
-#include <QBoxLayout>
 #include <QChar>
+#include <QComboBox>
+#include <QDateEdit>
 #include <QDebug>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFont>
-#include <QFormLayout>
-#include <QFrame>
 #include <QFuture> // IWYU pragma: keep
 #include <QFutureWatcher>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLockFile>
 #include <QMessageBox>
@@ -23,10 +27,9 @@
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QSettings>
-#include <QSizePolicy>
-#include <QSpinBox>
 #include <QStandardPaths>
 #include <QStringDecoder>
+#include <QTextBrowser>
 #include <QTimer>
 #include <QToolButton>
 #include <QVariant>
@@ -37,12 +40,10 @@
 #include <QtCore/qcoreapplication.h>
 #include <QtCore/qfiledevice.h>
 #include <QtCore/qiodevice.h>
-#include <QtCore/qsize.h>
 #include <QtGlobal>
 #include <cstdint>
 #include <exception>
 #include <map>
-#include <qevent.h>
 
 #include <cstddef>
 #include <filesystem>
@@ -74,11 +75,16 @@ constexpr auto sampleSource = R"PY(import stockbt
 STOCKBT_API_VERSION = "1"
 STOCKBT_TEMPLATE_VERSION = "1.0.0"
 
-
 def create_strategy(params):
-    fast_period = params["fast_period"]
-    slow_period = params["slow_period"]
-    quantity = params["quantity"]
+    # Edit the strategy settings here. Older scripts can still use params.
+    fast_period = 5
+    slow_period = 20
+    quantity = 1
+    debug = True
+
+    def log(message):
+        if debug:
+            print(message, flush=True)
 
     class SmaCrossover:
         max_history_bars = slow_period
@@ -89,16 +95,24 @@ def create_strategy(params):
 
         def __init__(self):
             self.previous = None
+            self.bars_seen = 0
+
+        def on_start(self, ctx):
+            log(f"[START] {ctx.symbol} SMA {fast_period}/{slow_period}")
 
         def on_market(self, ctx):
+            self.bars_seen += 1
             fast = ctx.indicators["fast"]
             slow = ctx.indicators["slow"]
             if fast is None or slow is None:
+                if self.bars_seen == 1:
+                    log(f"[WARMUP] Waiting for SMA {slow_period}")
                 return
 
             previous = self.previous
             self.previous = (fast, slow)
             if previous is None:
+                log(f"[READY] {ctx.symbol} fast={fast:.2f} slow={slow:.2f}")
                 return
 
             previous_fast, previous_slow = previous
@@ -107,8 +121,16 @@ def create_strategy(params):
 
             if shares == 0 and previous_fast <= previous_slow and fast > slow:
                 ctx.orders.buy_market(ctx.symbol, quantity=quantity)
+                log(f"[BUY SIGNAL] {ctx.symbol} fast={fast:.2f} slow={slow:.2f}")
             elif shares > 0 and previous_fast >= previous_slow and fast < slow:
                 ctx.orders.close_position(ctx.symbol)
+                log(f"[EXIT SIGNAL] {ctx.symbol} fast={fast:.2f} slow={slow:.2f}")
+
+        def on_fill(self, fill, ctx):
+            log(f"[FILL] {ctx.symbol} {fill['side']} shares={fill['quantity_shares']}")
+
+        def on_finish(self, ctx):
+            log(f"[FINISH] {ctx.symbol} bars={self.bars_seen}")
 
     return SmaCrossover()
 )PY";
@@ -303,18 +325,15 @@ struct StrategyTab::State final {
   std::filesystem::path draftDirectory;
   ValidationRunner validationRunner;
   ConsentProvider consentProvider;
-  QWidget *parameters = nullptr;
-  QBoxLayout *workspaceLayout = nullptr;
+  StrategyDraft restoredDraft;
   QPlainTextEdit *editor = nullptr;
-  QSpinBox *fastPeriod = nullptr;
-  QSpinBox *slowPeriod = nullptr;
-  QSpinBox *quantity = nullptr;
   QPushButton *saveDraft = nullptr;
   QPushButton *loadSource = nullptr;
   QPushButton *exportSource = nullptr;
   QPushButton *validate = nullptr;
   QPushButton *cancelValidation = nullptr;
   QPushButton *useInBacktest = nullptr;
+  QPushButton *run = nullptr;
   QLabel *draftStatus = nullptr;
   QLabel *status = nullptr;
   QToolButton *diagnosticsDisclosure = nullptr;
@@ -327,6 +346,8 @@ struct StrategyTab::State final {
   bool savedDiskFingerprintAvailable = true;
   std::uint64_t draftGeneration = 0;
   std::uint64_t validationGeneration = 0;
+  std::uint64_t runGeneration = 0;
+  bool runActive = false;
   bool loadingDraft = false;
   bool closing = false;
   bool discardDraftOnShutdown = false;
@@ -337,9 +358,9 @@ namespace {
 
 StrategyDraft currentDraft(const StrategyTab::State &state) {
   return {.source = normalizedSource(state.editor->toPlainText()),
-          .fastPeriod = state.fastPeriod->value(),
-          .slowPeriod = state.slowPeriod->value(),
-          .quantity = state.quantity->value()};
+          .fastPeriod = state.restoredDraft.fastPeriod,
+          .slowPeriod = state.restoredDraft.slowPeriod,
+          .quantity = state.restoredDraft.quantity};
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
 
 QByteArray fingerprint(const StrategyDraft &draft) { return draftBytes(draft); }
@@ -356,7 +377,7 @@ bool requestSourceConsent(const std::string &sourceHash) {
     return true;
   }
   QMessageBox dialog{QMessageBox::Warning,
-                     QObject::tr("Allow Python Strategy code?"),
+                     QObject::tr("Allow Python Script code?"),
                      QObject::tr("Python strategies run trusted local code. "
                                  "They are not sandboxed and may access the "
                                  "same account and files as this application."),
@@ -463,7 +484,7 @@ StrategyTab::StrategyTab(std::filesystem::path draftDirectory,
 
 void StrategyTab::buildUi() {
   setObjectName("pythonStrategyTab");
-  setAccessibleName(tr("Python Strategy"));
+  setAccessibleName(tr("Python Script"));
   setStyleSheet(desktopTabStyleSheet());
   auto *pageLayout = std::make_unique<QVBoxLayout>(this).release();
   pageLayout->setContentsMargins(0, 0, 0, 0);
@@ -477,7 +498,7 @@ void StrategyTab::buildUi() {
   root->setContentsMargins(20, 16, 20, 20);
   root->setSpacing(12);
   pageLayout->addWidget(scrollArea);
-  auto *title = std::make_unique<QLabel>(tr("Python Strategy"), this).release();
+  auto *title = std::make_unique<QLabel>(tr("Python Script"), this).release();
   title->setObjectName("pythonStrategyTitleLabel");
   title->setAccessibleName(title->text());
   auto titleFont = title->font();
@@ -485,71 +506,68 @@ void StrategyTab::buildUi() {
   titleFont.setWeight(QFont::DemiBold);
   title->setFont(titleFont);
   root->addWidget(title);
-  auto *description =
-      std::make_unique<QLabel>(
-          tr("Edit a Python strategy, validate it in the "
-             "managed worker, then send this draft to Backtest."),
-          this)
-          .release();
-  description->setObjectName("pythonStrategyDescriptionLabel");
-  description->setWordWrap(true);
-  root->addWidget(description);
-
+  auto *apiGuide =
+      std::make_unique<QPushButton>(tr("Python API Guide"), this).release();
+  apiGuide->setObjectName("pythonStrategyApiGuideButton");
+  root->addWidget(apiGuide, 0, Qt::AlignLeft);
+  QObject::connect(apiGuide, &QPushButton::clicked, this, [this] {
+    QDialog guide{this};
+    guide.setWindowTitle(tr("Python Script API"));
+    guide.resize(720, 600);
+    auto *layout = std::make_unique<QVBoxLayout>(&guide).release();
+    auto *text = std::make_unique<QTextBrowser>(&guide).release();
+    text->setObjectName("pythonStrategyApiGuideText");
+    text->setAccessibleName(tr("Python Script API guide"));
+    text->setHtml(tr(R"GUIDE(
+<h2>Quick start</h2>
+<p>Edit the SMA starter, select a symbol and date range above the editor, then click
+<b>Run</b> in Script. Use <b>Check</b> to validate the script and factory.</p>
+<h3>Strategy setup</h3>
+<table border="1" cellspacing="0" cellpadding="6" width="100%">
+<tr><th>Field or hook</th><th>Purpose</th></tr>
+<tr><td><code>STOCKBT_API_VERSION = "1"<br>STOCKBT_TEMPLATE_VERSION = "1.0.0"</code></td><td>Required declarations.</td></tr>
+<tr><td><code>create_strategy(params)</code></td><td>Return the strategy object with <code>max_history_bars</code> (1–10,000) and an <code>indicators</code> mapping.</td></tr>
+<tr><td><code>on_market(ctx)</code></td><td>Required. Called for each actual market bar. Submit at most one order here.</td></tr>
+<tr><td><code>on_start(ctx)<br>on_fill(fill, ctx)<br>on_finish(ctx)</code></td><td>Optional hooks for setup, fill notifications and cleanup. Orders are available only in <code>on_market</code>.</td></tr>
+</table>
+<h3>API reference</h3>
+<table border="1" cellspacing="0" cellpadding="6" width="100%">
+<tr><th>Field or example</th><th>Result</th></tr>
+<tr><td><code>ctx.symbol<br>ctx.timestamp_utc_ms</code></td><td>Selected symbol and event time in UTC milliseconds.</td></tr>
+<tr><td><code>ctx.bar</code></td><td>Current bar with open, high, low, close and volume.</td></tr>
+<tr><td><code>ctx.history(ctx.symbol, count=5)</code></td><td>Up to five actual bars, oldest first. Count must fit the history budget. No future data or history in <code>on_start</code>.</td></tr>
+<tr><td><code>ctx.portfolio</code></td><td>Read-only cash, equity and positions.</td></tr>
+<tr><td><code>stockbt.SMA("fast", period=5)<br>ctx.indicators["fast"]</code></td><td>Register the SMA in the indicators mapping, then read it by name. Returns <code>None</code> until warmed up.</td></tr>
+<tr><td><code>ctx.orders.buy_market(ctx.symbol, quantity=1)<br>ctx.orders.close_position(ctx.symbol)</code></td><td>Open or close a long position. Market orders become eligible at the next actual bar open. Use whole shares.</td></tr>
+<tr><td><code>print("signal", flush=True)<br>ctx.log.info("signal")</code></td><td>Read captured output in Diagnostics after the worker stops.</td></tr>
+</table>
+<h3>Limits and files</h3>
+<table border="1" cellspacing="0" cellpadding="6" width="100%">
+<tr><th>Topic</th><th>What to know</th></tr>
+<tr><td>Backtest</td><td>One symbol, hourly bars and long-only market orders.</td></tr>
+<tr><td>Imports</td><td>Allowed roots include stockbt, numpy, pandas, math, statistics, decimal, fractions, datetime, zoneinfo, collections, itertools, functools, operator, bisect, heapq, dataclasses, enum, typing, random and json. Dynamic imports are rejected.</td></tr>
+<tr><td>Save Draft</td><td>Immediately save the same local recovery draft that the editor autosaves.</td></tr>
+<tr><td>Export .py</td><td>Save a separate source file. Put any settings the script needs in its source for portability.</td></tr>
+</table>
+)GUIDE"));
+    layout->addWidget(text);
+    auto *buttons =
+        std::make_unique<QDialogButtonBox>(QDialogButtonBox::Close, &guide)
+            .release();
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &guide,
+                     &QDialog::reject);
+    layout->addWidget(buttons);
+    guide.exec();
+  });
   auto *workspace = std::make_unique<QWidget>(this).release();
   workspace->setObjectName("pythonStrategyWorkspace");
-  workspace->setAccessibleName(tr("Python Strategy workspace"));
-  state_->workspaceLayout =
-      std::make_unique<QBoxLayout>(QBoxLayout::TopToBottom, workspace)
-          .release();
-  state_->workspaceLayout->setContentsMargins(0, 0, 0, 0);
-  state_->workspaceLayout->setSpacing(12);
-
-  state_->parameters = std::make_unique<QWidget>(workspace).release();
-  state_->parameters->setObjectName("pythonStrategyParameters");
-  state_->parameters->setAccessibleName(tr("Strategy parameters"));
-  state_->parameters->setStyleSheet(
-      "QWidget#pythonStrategyParameters {"
-      " background: palette(alternate-base);"
-      " border: 1px solid palette(mid); border-radius: 8px; }");
-  auto *parameterLayout =
-      std::make_unique<QVBoxLayout>(state_->parameters).release();
-  parameterLayout->setContentsMargins(12, 12, 12, 12);
-  parameterLayout->setSpacing(10);
-  auto *parameterHeading =
-      std::make_unique<QLabel>(tr("Parameters"), state_->parameters).release();
-  parameterHeading->setObjectName("pythonStrategyParametersHeading");
-  auto parameterHeadingFont = parameterHeading->font();
-  parameterHeadingFont.setWeight(QFont::DemiBold);
-  parameterHeading->setFont(parameterHeadingFont);
-  parameterLayout->addWidget(parameterHeading);
-  auto *form = std::make_unique<QFormLayout>().release();
-  form->setContentsMargins(0, 0, 0, 0);
-  form->setHorizontalSpacing(10);
-  form->setVerticalSpacing(8);
-  form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-  state_->fastPeriod = std::make_unique<QSpinBox>(state_->parameters).release();
-  state_->fastPeriod->setObjectName("pythonStrategyFastPeriodSpinBox");
-  state_->fastPeriod->setAccessibleName(tr("Fast SMA period"));
-  state_->fastPeriod->setRange(1, 10'000);
-  state_->fastPeriod->setValue(5);
-  state_->slowPeriod = std::make_unique<QSpinBox>(state_->parameters).release();
-  state_->slowPeriod->setObjectName("pythonStrategySlowPeriodSpinBox");
-  state_->slowPeriod->setAccessibleName(tr("Slow SMA period"));
-  state_->slowPeriod->setRange(1, 10'000);
-  state_->slowPeriod->setValue(20);
-  state_->quantity = std::make_unique<QSpinBox>(state_->parameters).release();
-  state_->quantity->setObjectName("pythonStrategyQuantitySpinBox");
-  state_->quantity->setAccessibleName(tr("Whole-share quantity"));
-  state_->quantity->setRange(1, 1'000'000'000);
-  state_->quantity->setValue(1);
-  form->addRow(tr("Fast SMA period"), state_->fastPeriod);
-  form->addRow(tr("Slow SMA period"), state_->slowPeriod);
-  form->addRow(tr("Quantity (shares)"), state_->quantity);
-  parameterLayout->addLayout(form);
+  workspace->setAccessibleName(tr("Python Script workspace"));
+  auto *workspaceLayout = std::make_unique<QVBoxLayout>(workspace).release();
+  workspaceLayout->setContentsMargins(0, 0, 0, 0);
 
   auto *actions = std::make_unique<QWidget>(this).release();
   actions->setObjectName("pythonStrategyActions");
-  actions->setAccessibleName(tr("Python Strategy actions"));
+  actions->setAccessibleName(tr("Python Script actions"));
   auto *actionLayout = std::make_unique<QHBoxLayout>(actions).release();
   actionLayout->setContentsMargins(0, 0, 0, 0);
   actionLayout->setSpacing(8);
@@ -566,18 +584,17 @@ void StrategyTab::buildUi() {
       std::make_unique<QPushButton>(tr("Export .py"), fileActions).release();
   state_->exportSource->setObjectName("pythonStrategyExportButton");
   state_->exportSource->setAccessibleName(tr("Export Python source file"));
+  state_->exportSource->setToolTip(
+      tr("Save the source to a Python file you choose."));
   state_->saveDraft =
       std::make_unique<QPushButton>(tr("Save Draft"), fileActions).release();
   state_->saveDraft->setObjectName("pythonStrategySaveDraftButton");
-  state_->saveDraft->setAccessibleName(tr("Save Python Strategy draft"));
+  state_->saveDraft->setAccessibleName(tr("Save Python Script draft"));
+  state_->saveDraft->setToolTip(tr("Save the single local recovery draft. Use "
+                                   "Export .py for a separate file."));
   fileActionLayout->addWidget(state_->loadSource);
   fileActionLayout->addWidget(state_->exportSource);
   fileActionLayout->addWidget(state_->saveDraft);
-
-  auto *separator = std::make_unique<QFrame>(actions).release();
-  separator->setFrameShape(QFrame::VLine);
-  separator->setFrameShadow(QFrame::Plain);
-  separator->setObjectName("pythonStrategyActionsSeparator");
 
   auto *validationActions = std::make_unique<QWidget>(actions).release();
   validationActions->setObjectName("pythonStrategyValidationActions");
@@ -586,10 +603,11 @@ void StrategyTab::buildUi() {
   validationActionLayout->setContentsMargins(0, 0, 0, 0);
   validationActionLayout->setSpacing(6);
   state_->validate =
-      std::make_unique<QPushButton>(tr("Validate"), validationActions)
-          .release();
+      std::make_unique<QPushButton>(tr("Check"), validationActions).release();
   state_->validate->setObjectName("pythonStrategyValidateButton");
-  state_->validate->setAccessibleName(tr("Validate Python Strategy"));
+  state_->validate->setAccessibleName(tr("Validate Python Script"));
+  state_->validate->setToolTip(
+      tr("Check syntax and strategy contract without running a backtest."));
   state_->validate->setProperty("visualRole", "secondary");
   state_->validate->setMinimumHeight(36);
   state_->cancelValidation =
@@ -597,7 +615,7 @@ void StrategyTab::buildUi() {
   state_->cancelValidation->setObjectName(
       "pythonStrategyCancelValidationButton");
   state_->cancelValidation->setAccessibleName(
-      tr("Cancel Python Strategy validation"));
+      tr("Cancel Python Script operation"));
   state_->cancelValidation->setEnabled(false);
   state_->cancelValidation->setMinimumHeight(36);
   validationActionLayout->addWidget(state_->validate);
@@ -609,22 +627,49 @@ void StrategyTab::buildUi() {
   state_->useInBacktest->setProperty("visualRole", "primary");
   state_->useInBacktest->setMinimumHeight(40);
   actionLayout->addWidget(fileActions);
-  actionLayout->addWidget(separator);
   actionLayout->addWidget(validationActions);
   actionLayout->addStretch(1);
   actionLayout->addWidget(state_->useInBacktest);
+  state_->run = std::make_unique<QPushButton>(tr("Run"), actions).release();
+  state_->run->setObjectName("pythonStrategyRunButton");
+  state_->run->setAccessibleName(tr("Run Python Script with Backtest data"));
+  actionLayout->addWidget(state_->run);
+  auto *marketLayout = std::make_unique<QHBoxLayout>().release();
+  auto *symbol = std::make_unique<QComboBox>(content).release();
+  symbol->setObjectName("pythonStrategySymbolCombo");
+  internal::configureSymbolPicker(*symbol);
+  auto *start = std::make_unique<QDateEdit>(content).release();
+  auto *end = std::make_unique<QDateEdit>(content).release();
+  start->setObjectName("pythonStrategyStartDateEdit");
+  end->setObjectName("pythonStrategyEndDateEdit");
+  for (auto *date : {start, end}) {
+    date->setCalendarPopup(true);
+    date->setDisplayFormat("yyyy-MM-dd");
+  }
+  const auto addMarketField = [content, marketLayout](const QString &labelText,
+                                                      QWidget *control) {
+    auto *label = std::make_unique<QLabel>(labelText, content).release();
+    label->setBuddy(control);
+    control->setAccessibleName(labelText);
+    marketLayout->addWidget(label);
+    marketLayout->addWidget(control);
+  };
+  addMarketField(tr("Symbol"), symbol);
+  addMarketField(tr("From"), start);
+  addMarketField(tr("Through"), end);
+  marketLayout->addStretch();
+  root->addLayout(marketLayout);
   root->addWidget(actions);
 
   state_->editor =
       std::make_unique<internal::PythonSourceEditor>(workspace).release();
   state_->editor->setObjectName("pythonStrategySourceEditor");
-  state_->editor->setAccessibleName(tr("Python Strategy source editor"));
+  state_->editor->setAccessibleName(tr("Python Script source editor"));
   state_->editor->setMinimumHeight(300);
   state_->editor->setStyleSheet(
       "QPlainTextEdit#pythonStrategySourceEditor {"
       " border: 1px solid palette(mid); border-radius: 8px; padding: 8px; }");
-  state_->workspaceLayout->addWidget(state_->parameters);
-  state_->workspaceLayout->addWidget(state_->editor, 1);
+  workspaceLayout->addWidget(state_->editor);
   root->addWidget(workspace, 1);
   scrollArea->setWidget(content);
 
@@ -637,23 +682,35 @@ void StrategyTab::buildUi() {
   state_->draftStatus =
       std::make_unique<QLabel>(tr("Draft not saved"), statusStrip).release();
   state_->draftStatus->setObjectName("pythonStrategyDraftStatusLabel");
-  state_->draftStatus->setAccessibleName(tr("Python Strategy draft status"));
+  state_->draftStatus->setAccessibleName(tr("Python Script draft status"));
   state_->draftStatus->setWordWrap(true);
 
   state_->status = std::make_unique<QLabel>(tr("Ready"), statusStrip).release();
   state_->status->setObjectName("pythonStrategyStatusLabel");
-  state_->status->setAccessibleName(tr("Python Strategy status"));
+  state_->status->setAccessibleName(tr("Python Script status"));
   state_->status->setWordWrap(true);
   statusLayout->addWidget(state_->draftStatus, 1);
   statusLayout->addWidget(state_->status, 1);
   root->addWidget(statusStrip);
+  auto *draftLocation =
+      std::make_unique<QLabel>(
+          tr("Recovery draft (automatically saved): %1")
+              .arg(QString::fromStdString(
+                  (state_->draftDirectory / "python-draft.json").string())),
+          this)
+          .release();
+  draftLocation->setObjectName("pythonStrategyDraftLocationLabel");
+  draftLocation->setWordWrap(true);
+  draftLocation->setTextInteractionFlags(Qt::TextSelectableByMouse |
+                                         Qt::TextSelectableByKeyboard);
+  root->addWidget(draftLocation);
 
   state_->diagnosticsDisclosure = std::make_unique<QToolButton>(this).release();
   state_->diagnosticsDisclosure->setObjectName(
       "pythonStrategyDiagnosticsDisclosure");
   state_->diagnosticsDisclosure->setText(tr("Diagnostics"));
   state_->diagnosticsDisclosure->setAccessibleName(
-      tr("Show Python Strategy diagnostics"));
+      tr("Show Python Script diagnostics"));
   state_->diagnosticsDisclosure->setCheckable(true);
   state_->diagnosticsDisclosure->setToolButtonStyle(
       Qt::ToolButtonTextBesideIcon);
@@ -663,7 +720,7 @@ void StrategyTab::buildUi() {
 
   state_->diagnostics = std::make_unique<QPlainTextEdit>(this).release();
   state_->diagnostics->setObjectName("pythonStrategyDiagnostics");
-  state_->diagnostics->setAccessibleName(tr("Python Strategy diagnostics"));
+  state_->diagnostics->setAccessibleName(tr("Python Script diagnostics"));
   state_->diagnostics->setReadOnly(true);
   state_->diagnostics->setTextInteractionFlags(Qt::TextSelectableByMouse |
                                                Qt::TextSelectableByKeyboard);
@@ -672,8 +729,6 @@ void StrategyTab::buildUi() {
   state_->diagnostics->setMaximumHeight(150);
   root->addWidget(state_->diagnostics);
   setDiagnosticsText({});
-
-  updateWorkspaceLayout(width());
 
   state_->draftTimer = std::make_unique<QTimer>(this).release();
   state_->draftTimer->setSingleShot(true);
@@ -685,12 +740,6 @@ void StrategyTab::connectUi() {
                    &StrategyTab::handleDraftTimerTimeout);
   QObject::connect(state_->editor, &QPlainTextEdit::textChanged, this,
                    &StrategyTab::markDraftChanged);
-  QObject::connect(state_->fastPeriod, qOverload<int>(&QSpinBox::valueChanged),
-                   this, &StrategyTab::markDraftChanged);
-  QObject::connect(state_->slowPeriod, qOverload<int>(&QSpinBox::valueChanged),
-                   this, &StrategyTab::markDraftChanged);
-  QObject::connect(state_->quantity, qOverload<int>(&QSpinBox::valueChanged),
-                   this, &StrategyTab::markDraftChanged);
   QObject::connect(state_->saveDraft, &QPushButton::clicked, this,
                    &StrategyTab::handleSaveDraft);
   QObject::connect(state_->loadSource, &QPushButton::clicked, this,
@@ -706,6 +755,8 @@ void StrategyTab::connectUi() {
                    &StrategyTab::finishValidation);
   QObject::connect(state_->useInBacktest, &QPushButton::clicked, this,
                    &StrategyTab::useDraftInBacktest);
+  QObject::connect(state_->run, &QPushButton::clicked, this,
+                   &StrategyTab::requestDraftRun);
   QObject::connect(state_->diagnosticsDisclosure, &QToolButton::toggled, this,
                    [this](bool) { updateDiagnosticsVisibility(); });
 
@@ -713,29 +764,10 @@ void StrategyTab::connectUi() {
   QWidget::setTabOrder(state_->exportSource, state_->saveDraft);
   QWidget::setTabOrder(state_->saveDraft, state_->validate);
   QWidget::setTabOrder(state_->validate, state_->cancelValidation);
-  QWidget::setTabOrder(state_->cancelValidation, state_->fastPeriod);
-  QWidget::setTabOrder(state_->fastPeriod, state_->slowPeriod);
-  QWidget::setTabOrder(state_->slowPeriod, state_->quantity);
-  QWidget::setTabOrder(state_->quantity, state_->editor);
+  QWidget::setTabOrder(state_->cancelValidation, state_->editor);
   QWidget::setTabOrder(state_->editor, state_->useInBacktest);
   QWidget::setTabOrder(state_->useInBacktest, state_->diagnosticsDisclosure);
   QWidget::setTabOrder(state_->diagnosticsDisclosure, state_->diagnostics);
-}
-
-void StrategyTab::resizeEvent(QResizeEvent *event) {
-  QWidget::resizeEvent(event);
-  updateWorkspaceLayout(event->size().width());
-}
-
-void StrategyTab::updateWorkspaceLayout(const int availableWidth) {
-  const auto wide = availableWidth >= 960;
-  state_->workspaceLayout->setDirection(wide ? QBoxLayout::LeftToRight
-                                             : QBoxLayout::TopToBottom);
-  state_->workspaceLayout->setSpacing(wide ? 16 : 10);
-  state_->parameters->setMinimumWidth(wide ? 230 : 0);
-  state_->parameters->setMaximumWidth(wide ? 280 : QWIDGETSIZE_MAX);
-  state_->parameters->setSizePolicy(QSizePolicy::Preferred,
-                                    QSizePolicy::Maximum);
 }
 
 void StrategyTab::setDiagnosticsText(const QString &text) {
@@ -754,11 +786,10 @@ void StrategyTab::updateDiagnosticsVisibility() {
   state_->diagnosticsDisclosure->setArrowType(expanded ? Qt::DownArrow
                                                        : Qt::RightArrow);
   state_->diagnosticsDisclosure->setAccessibleName(
-      expanded ? tr("Hide Python Strategy diagnostics")
-               : tr("Show Python Strategy diagnostics"));
+      expanded ? tr("Hide Python Script diagnostics")
+               : tr("Show Python Script diagnostics"));
   state_->diagnosticsDisclosure->setAccessibleDescription(
-      expanded ? tr("Collapse the validation details")
-               : tr("Expand the validation details"));
+      expanded ? tr("Collapse the diagnostics") : tr("Expand the diagnostics"));
   state_->diagnosticsDisclosure->setVisible(hasDiagnostics);
   state_->diagnostics->setVisible(expanded);
 }
@@ -797,9 +828,7 @@ void StrategyTab::restoreSavedDraft() {
   state_->preserveUnrecoverableDrafts = preserveUnrecoverableDrafts;
   if (draft.has_value()) {
     state_->editor->setPlainText(draft->source);
-    state_->fastPeriod->setValue(draft->fastPeriod);
-    state_->slowPeriod->setValue(draft->slowPeriod);
-    state_->quantity->setValue(draft->quantity);
+    state_->restoredDraft = *draft;
     state_->savedFingerprint = fingerprint(*draft);
     state_->draftStatus->setText(tr("Draft restored"));
   } else if (preserveUnrecoverableDrafts) {
@@ -863,7 +892,7 @@ void StrategyTab::beginValidation() {
     state_->status->setText(tr("Managed Python validation is unavailable"));
     return;
   }
-  if (state_->fastPeriod->value() >= state_->slowPeriod->value()) {
+  if (state_->restoredDraft.fastPeriod >= state_->restoredDraft.slowPeriod) {
     setDiagnosticsText(
         tr("InvalidStrategyParameters: fast_period must be less than "
            "slow_period."));
@@ -904,6 +933,7 @@ void StrategyTab::beginValidation() {
   const auto cancellation = state_->validationCancellation.token();
   const auto runner = state_->validationRunner;
   state_->validate->setEnabled(false);
+  state_->run->setEnabled(false);
   state_->cancelValidation->setEnabled(true);
   state_->status->setText(tr("Validating in a fresh managed worker…"));
   setDiagnosticsText({});
@@ -913,6 +943,12 @@ void StrategyTab::beginValidation() {
 }
 
 void StrategyTab::requestValidationCancellation() {
+  if (state_->runActive) {
+    emit cancelRunRequested();
+    state_->cancelValidation->setEnabled(false);
+    state_->status->setText(tr("Cancel requested…"));
+    return;
+  }
   state_->validationCancellation.requestCancellation();
   state_->cancelValidation->setEnabled(false);
   state_->status->setText(tr("Cancel requested…"));
@@ -920,6 +956,7 @@ void StrategyTab::requestValidationCancellation() {
 
 void StrategyTab::finishValidation() {
   state_->validate->setEnabled(true);
+  state_->run->setEnabled(true);
   state_->cancelValidation->setEnabled(false);
   if (state_->validationGeneration != state_->draftGeneration) {
     state_->status->setText(tr("Draft changed during validation; the "
@@ -939,7 +976,13 @@ void StrategyTab::finishValidation() {
 }
 
 void StrategyTab::useDraftInBacktest() {
-  if (state_->fastPeriod->value() >= state_->slowPeriod->value()) {
+  submitDraft(DraftDestination::backtest);
+}
+
+void StrategyTab::requestDraftRun() { submitDraft(DraftDestination::run); }
+
+void StrategyTab::submitDraft(const DraftDestination destination) {
+  if (state_->restoredDraft.fastPeriod >= state_->restoredDraft.slowPeriod) {
     state_->status->setText(tr("InvalidStrategyParameters: fast_period must "
                                "be less than slow_period"));
     return;
@@ -951,8 +994,22 @@ void StrategyTab::useDraftInBacktest() {
         tr("Source must be valid UTF-8, non-empty, and at most 1 MiB"));
     return;
   }
-  emit useInBacktest(QString::fromStdString(encodedSource),
-                     QString::fromStdString(canonicalParametersJson()));
+  auto *symbol = findChild<QComboBox *>("pythonStrategySymbolCombo");
+  if ((symbol->count() > 0 || !symbol->currentText().trimmed().isEmpty()) &&
+      !internal::commitSymbolInput(*symbol)) {
+    state_->status->setText(
+        tr("Select a symbol available in the data snapshot."));
+    return;
+  }
+  const auto text = QString::fromStdString(encodedSource);
+  const auto parameters = QString::fromStdString(canonicalParametersJson());
+  if (destination == DraftDestination::run) {
+    state_->runGeneration = state_->draftGeneration;
+    state_->run->setEnabled(false);
+    emit runRequested(text, parameters);
+  } else {
+    emit useInBacktest(text, parameters);
+  }
 }
 
 bool StrategyTab::prepareForShutdown() {
@@ -988,15 +1045,14 @@ StrategyTab::~StrategyTab() {
   try {
     if (fingerprint(currentDraft(*state_)) != state_->savedFingerprint) {
       if (!autosaveDraft()) {
-        qWarning()
-            << "Failed to autosave Python Strategy draft during shutdown";
+        qWarning() << "Failed to autosave Python Script draft during shutdown";
       }
     }
   } catch (const std::exception &error) {
-    qWarning() << "Failed to autosave Python Strategy draft during shutdown:"
+    qWarning() << "Failed to autosave Python Script draft during shutdown:"
                << error.what();
   } catch (...) {
-    qWarning() << "Failed to autosave Python Strategy draft during shutdown";
+    qWarning() << "Failed to autosave Python Script draft during shutdown";
   } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
 }
 
@@ -1159,12 +1215,28 @@ std::string StrategyTab::sourceUtf8() const {
 
 std::string StrategyTab::canonicalParametersJson() const {
   const nlohmann::json parameters{
-      {"fast_period", state_->fastPeriod->value()},
-      {"quantity", state_->quantity->value()},
-      {"slow_period", state_->slowPeriod->value()},
+      {"fast_period", state_->restoredDraft.fastPeriod},
+      {"quantity", state_->restoredDraft.quantity},
+      {"slow_period", state_->restoredDraft.slowPeriod},
   };
   const auto canonical = core::serializeCanonicalJson(parameters);
   return canonical.ok() ? canonical.value() : std::string{};
+}
+
+void StrategyTab::showRunUpdate(const QString &status, const bool active,
+                                const QString &diagnostics) {
+  state_->runActive = active;
+  state_->run->setEnabled(!active);
+  state_->validate->setEnabled(!active);
+  state_->cancelValidation->setEnabled(active);
+  if (state_->runGeneration != state_->draftGeneration) {
+    return;
+  }
+  state_->status->setText(status);
+  setDiagnosticsText(diagnostics);
+  if (!diagnostics.isEmpty()) {
+    state_->diagnosticsDisclosure->setChecked(true);
+  }
 }
 
 } // namespace bte::frontend

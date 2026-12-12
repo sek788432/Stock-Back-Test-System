@@ -620,6 +620,9 @@ void ReplayTabTest::stepBackRewindsChartAndPortfolioSnapshot() {
   QCOMPARE(chartView->candleCount(), 0U);
   QCOMPARE(lastPriceLabel->text(), QString{"Last: --"});
   QVERIFY(barIndexLabel->text().startsWith("Bar: 0/"));
+  QVERIFY(!stepBackButton->isEnabled());
+  stepBackButton->clicked();
+  QCOMPARE(chartView->candleCount(), 0U);
 }
 
 void ReplayTabTest::loadReplayResetsPlaybackAndPortfolioSnapshot() {
@@ -672,10 +675,9 @@ void ReplayTabTest::initialCapitalChangeUpdatesPortfolioSnapshot() {
   QVERIFY(pnlLabel != nullptr);
 
   initialCapital->setValue(250'000.0);
-
-  QCOMPARE(cashLabel->text(), QString{"Cash: $250,000.00"});
-  QCOMPARE(equityLabel->text(), QString{"Equity: $250,000.00"});
-  QCOMPARE(pnlLabel->text(), QString{"PnL: $0.00"});
+  QCOMPARE(cashLabel->text(), QString{"Cash: --"});
+  QCOMPARE(equityLabel->text(), QString{"Equity: --"});
+  QCOMPARE(pnlLabel->text(), QString{"PnL: --"});
 }
 
 void ReplayTabTest::playAdvancesReplay() {
@@ -917,16 +919,10 @@ void ReplayTabTest::expandedSetupFitsAndCanBeReachedAtSupportedWindowSizes() {
   QTest::mouseClick(setupToggle, Qt::LeftButton);
   QVERIFY(setup->isVisible());
 
-  const std::array<QWidget *, 9> controls{
+  const std::array<QWidget *, 3> controls{
       tab.findChild<QComboBox *>("replayResultCombo"),
       tab.findChild<QComboBox *>("replayResultTimeframeCombo"),
-      tab.findChild<QPushButton *>("replayOpenResultButton"),
-      tab.findChild<QComboBox *>("replaySymbolCombo"),
-      tab.findChild<QComboBox *>("replaySchemaCombo"),
-      tab.findChild<QDateEdit *>("replayStartDateEdit"),
-      tab.findChild<QDateEdit *>("replayEndDateEdit"),
-      tab.findChild<QDoubleSpinBox *>("replayInitialCapitalSpinBox"),
-      tab.findChild<QPushButton *>("replayLoadButton")};
+      tab.findChild<QPushButton *>("replayOpenResultButton")};
   for (auto *control : controls) {
     QVERIFY(control != nullptr);
     QVERIFY(control->isEnabled());
@@ -934,9 +930,7 @@ void ReplayTabTest::expandedSetupFitsAndCanBeReachedAtSupportedWindowSizes() {
 
   const std::array<QSize, 3> windowSizes{QSize{1024, 768}, QSize{1200, 800},
                                          QSize{1440, 900}};
-  const std::array<QWidget *, 8> keyboardOrder{
-      controls[1], controls[2], controls[3], controls[4],
-      controls[5], controls[6], controls[7], controls[8]};
+  const std::array<QWidget *, 2> keyboardOrder{controls[1], controls[2]};
   for (const auto &windowSize : windowSizes) {
     tab.resize(windowSize);
     QCoreApplication::processEvents();
@@ -1009,29 +1003,16 @@ void ReplayTabTest::collapsedSetupKeepsModeSourceAndResultStatusVisible() {
   QVERIFY(timeframe != nullptr);
   QVERIFY(setup->isHidden());
   QVERIFY(context->isVisible());
-  QVERIFY(context->text().contains("Bar-only preview"));
-  QVERIFY(context->text().contains("AAPL"));
+  QVERIFY(context->text().contains("Result replay"));
   QVERIFY(bte::test::waitUntil([status] {
     return status->text().startsWith("Cannot load saved results");
   }));
   QVERIFY(status->isVisible());
-  const auto hourlyIndex = timeframe->findText("ohlcv-1h");
-  QVERIFY(hourlyIndex >= 0);
-  timeframe->setCurrentIndex(hourlyIndex);
-  QVERIFY(context->text().contains("ohlcv-1h"));
-  QVERIFY(status->isVisible());
-  const auto catalogError = status->text();
   setupToggle->click();
   QVERIFY(setup->isVisible());
-  loadButton->click();
-  QVERIFY(status->text() == catalogError ||
-          status->text().startsWith("Loading CSV preview"));
-  QVERIFY(bte::test::waitUntil(
-      [status] { return status->text().startsWith("Bar-only preview —"); }));
-  QVERIFY(status->isVisible());
+  QVERIFY(!loadButton->isVisible());
+  QVERIFY(!timeframe->isVisible());
   setupToggle->click();
-  QVERIFY(setup->isHidden());
-  QVERIFY(status->isVisible());
 
   std::filesystem::remove(blockedCatalog);
   std::filesystem::create_directories(blockedCatalog);
@@ -1039,7 +1020,7 @@ void ReplayTabTest::collapsedSetupKeepsModeSourceAndResultStatusVisible() {
   tab.show();
   QVERIFY(bte::test::waitUntil(
       [status] { return status->text() == "No saved Backtest results"; }));
-  QVERIFY(!status->isVisible());
+  QVERIFY(status->isVisible());
 
   tab.openResult("missing-result");
   QVERIFY(bte::test::waitUntil(
@@ -1062,7 +1043,7 @@ void ReplayTabTest::collapsedSetupKeepsModeSourceAndResultStatusVisible() {
     return neutralStatus->text() == "No saved Backtest results";
   }));
   QVERIFY(neutralContext->isVisible());
-  QVERIFY(!neutralStatus->isVisible());
+  QVERIFY(neutralStatus->isVisible());
 
   neutral.openResult(QString{});
   QVERIFY(bte::test::waitUntil([neutralStatus] {
@@ -1088,8 +1069,7 @@ void ReplayTabTest::collapsedSetupKeepsModeSourceAndResultStatusVisible() {
     auto *noSourceSchema = noSource.findChild<QComboBox *>("replaySchemaCombo");
     QVERIFY(noSourceContext != nullptr);
     QVERIFY(noSourceSchema != nullptr);
-    QCOMPARE(noSourceContext->text(),
-             QString{"Bar-only preview · No supported CSV sources"});
+    QCOMPARE(noSourceContext->text(), QString{"Result replay · Hourly"});
     QVERIFY(noSourceSchema->currentText().isEmpty());
   }
 }
@@ -1415,9 +1395,11 @@ void ReplayTabTest::expandedSetupKeepsControlsReachableAtWindowSizes() {
   QTest::mouseClick(toggle, Qt::LeftButton);
   QCoreApplication::processEvents();
   const std::array sizes{QSize{1024, 768}, QSize{1200, 800}, QSize{1440, 900}};
-  const std::array<QWidget *, 9> controls{
-      symbol, schema, start, end, capital, load, result, timeframe, open};
-  QVERIFY(loadPreview(tab));
+  const std::array<QWidget *, 3> controls{result, timeframe, open};
+  QVERIFY(!symbol->isVisible());
+  QVERIFY(!schema->isVisible());
+  QVERIFY(!capital->isVisible());
+  QVERIFY(!load->isVisible());
   for (const auto size : sizes) {
     tab.resize(size);
     QCoreApplication::processEvents();
@@ -1440,12 +1422,11 @@ void ReplayTabTest::expandedSetupKeepsControlsReachableAtWindowSizes() {
     QCoreApplication::processEvents();
     QVERIFY(setup->isHidden());
     QVERIFY(activeSource->isVisible());
-    QVERIFY(activeSource->text().contains("Preview"));
+    QVERIFY(activeSource->text().contains("saved result"));
     QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
     QVERIFY(stepBack->isVisible());
     QVERIFY(!stepBack->isEnabled());
-    const std::array<QWidget *, 3> collapsedControls{toggle, playPause,
-                                                     stepForward};
+    const std::array<QWidget *, 1> collapsedControls{toggle};
     for (auto *control : collapsedControls) {
       QVERIFY(control->isVisible());
       QVERIFY(control->focusPolicy() != Qt::NoFocus);
@@ -1470,7 +1451,7 @@ void ReplayTabTest::previewLoadsOnlyOnExplicitRequestAndReportsFailure() {
   auto *status = tab.findChild<QLabel *>("replayResultStatusLabel");
   QVERIFY(symbol && load && status);
   QCOMPARE(bte::bindings::testing::replayPreviewRequestCount(), 0U);
-  QVERIFY(status->text().contains("Load"));
+  QVERIFY(!load->isVisible());
 
   symbol->setCurrentText("MSFT");
   QCoreApplication::processEvents();

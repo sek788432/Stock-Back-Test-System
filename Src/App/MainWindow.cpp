@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include <QDate> // IWYU pragma: keep
 
 #include "Bte/Frontend/BacktestTab.h"
 #include "Bte/Frontend/ReplayTab.h"
@@ -7,6 +8,8 @@
 
 #include <QApplication>
 #include <QCloseEvent>
+#include <QComboBox>
+#include <QDateEdit>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QObject>
@@ -144,11 +147,36 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   tabs_->setObjectName("mainTabWidget");
   tabs_->setAccessibleName("Main tabs");
   auto *strategies = std::make_unique<frontend::StrategyTab>(tabs_).release();
-  tabs_->addTab(strategies, tr("Strategies"));
+  tabs_->addTab(strategies, tr("Script"));
   auto backtestOwner =
       frontend::BacktestTab::createApplicationConfigured(tabs_);
   auto *backtest = backtestOwner.release();
   tabs_->addTab(backtest, tr("Backtest"));
+  auto *backtestSymbol =
+      backtest->findChild<QComboBox *>("backtestSymbolCombo");
+  auto *strategySymbol =
+      strategies->findChild<QComboBox *>("pythonStrategySymbolCombo");
+  strategySymbol->setModel(backtestSymbol->model());
+  strategySymbol->setCurrentIndex(backtestSymbol->currentIndex());
+  QObject::connect(backtestSymbol, &QComboBox::currentIndexChanged,
+                   strategySymbol, &QComboBox::setCurrentIndex);
+  QObject::connect(strategySymbol, &QComboBox::currentIndexChanged,
+                   backtestSymbol, &QComboBox::setCurrentIndex);
+  const auto shareDate = [backtest, strategies](const char *backtestName,
+                                                const char *strategyName) {
+    auto *backtestDate = backtest->findChild<QDateEdit *>(backtestName);
+    auto *strategyDate = strategies->findChild<QDateEdit *>(strategyName);
+    strategyDate->setDateRange(backtestDate->minimumDate(),
+                               backtestDate->maximumDate());
+    strategyDate->setDate(backtestDate->date());
+    QObject::connect(backtestDate, &QDateEdit::dateChanged, strategyDate,
+                     &QDateEdit::setDate);
+    QObject::connect(strategyDate, &QDateEdit::dateChanged, backtestDate,
+                     &QDateEdit::setDate);
+  };
+  shareDate("backtestStartDateEdit", "pythonStrategyStartDateEdit");
+  shareDate("backtestEndDateEdit", "pythonStrategyEndDateEdit");
+
   auto *results = std::make_unique<frontend::ResultsTab>(tabs_).release();
   const auto resultsIndex = tabs_->addTab(results, tr("Results"));
   auto *replay = std::make_unique<frontend::ReplayTab>(tabs_).release();
@@ -164,6 +192,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
         backtest->setPythonStrategyDraft(source, parameters);
         tabs_->setCurrentWidget(backtest);
       });
+  QObject::connect(strategies, &frontend::StrategyTab::runRequested, backtest,
+                   &frontend::BacktestTab::runPythonStrategy);
+  QObject::connect(strategies, &frontend::StrategyTab::cancelRunRequested,
+                   backtest, &frontend::BacktestTab::cancelPythonRun);
+  QObject::connect(backtest, &frontend::BacktestTab::pythonRunUpdated,
+                   strategies, &frontend::StrategyTab::showRunUpdate);
   QObject::connect(results, &frontend::ResultsTab::openResultInReplay, this,
                    [this, replay, replayIndex](const QString &resultId) {
                      replay->openResult(resultId);

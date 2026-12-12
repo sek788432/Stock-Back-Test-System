@@ -17,22 +17,22 @@ in [`EngineReplayPnL.md`](EngineReplayPnL.md).
 | Task 18 historical data-day conditions | **Implemented limited slice** | Backtest offers a 30-data-day close-to-close gain and 21-data-day high/low drawdown, rebound, and strict breakout conditions. Prior UTC data dates come from the same immutable snapshot and stay out of Result/Replay bars. |
 | Saved strategies and complete Results library | **Accepted design / partially implemented** | Backend Result storage and a limited Results management page exist, but saved Strategies and the complete Results library remain planned. |
 | Durable results and result replay | **Implemented limited slice** | The current Backtest records canonical warnings, orders, fills, fixed-point slippage costs, and one post-slice portfolio checkpoint per processed bar in a durable draft. Save publishes the same `.bteresult` artifact, which Replay can open without engine execution. Unsupported record families are declared in persisted capability metadata. An internal schema-2-to-3 copy migration is implemented and tested; its Results UI action, the complete engine, and remaining canonical record families are planned. |
-| Python Strategy first-milestone UI, backend, and optional runtime bundle | **Implemented; release acceptance remains** | The editor, recoverable draft, Validate/Run/Cancel/Verify actions, schema-3 result provenance, verification evidence coordinator, and locked macOS Apple Silicon runtime bundle are implemented and tested. The default developer app omits the profile; builds with `BTE_BUNDLE_MANAGED_PYTHON_RUNTIME=ON` include CPython so users need no separate Python installation. Signed-installer and manual edit-to-Replay acceptance remain incomplete. Debug Run is not implemented. |
+| Python Script first-milestone UI, backend, and optional runtime bundle | **Implemented; release acceptance remains** | The editor, recoverable draft, Validate/Run/Cancel/Verify actions, schema-3 result provenance, verification evidence coordinator, and locked macOS Apple Silicon runtime bundle are implemented and tested. The default developer app omits the profile; builds with `BTE_BUNDLE_MANAGED_PYTHON_RUNTIME=ON` include CPython so users need no separate Python installation. Signed-installer and manual edit-to-Replay acceptance remain incomplete. Debug Run is not implemented. |
 | Public product release containing market data | **Blocked** | Redistribution rights for every included dataset, a verified redistribution-cleared split manifest, and exact snapshot hashes are required. |
 
 The UI, README, release notes, and screenshots must preserve these distinctions.
 
 ## Application navigation
 
-The accepted product has separate **Strategies**, **Backtest**, **Results**, and
+The accepted product has separate **Script**, **Backtest**, **Results**, and
 **Replay** pages. The current shell exposes exactly those four pages;
-Strategies contains the first-milestone Python editor and one recoverable
+Script contains the first-milestone Python editor and one recoverable
 draft. Results has limited list/details,
 Open Replay, Trash and Restore actions; its full library remains planned.
 AI authoring and a canonical Stock Screener remain outside
 accepted scope.
 
-- **Strategies** stores reusable authoring artifacts. A saved strategy can fill
+- **Script** stores reusable authoring artifacts. A saved strategy can fill
   the strategy section of the Backtest page but never starts a run by itself.
 - **Backtest** edits a Run Configuration and executes it.
 - **Results** stores completed and diagnostic Backtest Results for inspection,
@@ -43,10 +43,12 @@ accepted scope.
 ## Strategy authoring
 
 The first Python milestone is a basic editor, not a complete saved/versioned
-Strategy library. The Strategies page shows an SMA sample, a source editor,
-fast/slow/quantity controls, `.py` Load/Export, **Validate**, and **Use in
-Backtest**. The app retains one recoverable editing draft of normalized source
-and parameters; it does not create logical Strategy IDs, immutable versions,
+Strategy library. The Script page shows an SMA sample, a source editor,
+`.py` Load/Export, **Check**, **Run**, and **Use in
+Backtest**. Run uses the current Backtest data selection and reports its status
+and captured output on the Script page. The app retains one recoverable
+editing draft of normalized source and parameters; it does not create logical
+Strategy IDs, immutable versions,
 imports of Strategy packages, or Active/Trash library folders. Full versioned
 Strategy storage is deferred until after first-milestone acceptance.
 
@@ -106,13 +108,15 @@ page does not require horizontal scrolling.
 
 For Python Script Strategy, the Backtest page displays the selected symbol,
 range, and capital; it captures the frozen source identity and parameters for
-the run and retains them in Result provenance. **Validate** checks syntax,
+the run and retains them in Result provenance. **Check** checks syntax,
 imports, API/template, parameters, and factory output in the managed worker
 after hash-scoped consent; it never creates a Result.
 **Run** starts one worker and one Engine execution. **Cancel** stops the active
 callback under the parent-side deadline and preserves only committed slices.
 The run panel displays progress, bounded structured logs, source-line
 traceback, terminal error code, fills, and the normal Result draft actions.
+Worker stdout and stderr are shown as decoded text in Backtest diagnostics
+after the worker stops, with omitted-byte counts when capture is truncated.
 The Python runtime process never fills orders or owns portfolio values.
 
 Normal runs create no verification evidence and are not shown with a verified
@@ -184,7 +188,7 @@ hand it an exact promoted Result ID.
 The limited Result details view enumerates every schema-2 capability from the
 persisted capability metadata and displays persisted warning records. Schema-3
 Python Results declare structured logs as a supported record family and
-persist worker output and hook failures. The Strategies and Backtest pages
+persist worker output and hook failures. The Script and Backtest pages
 provide the first-milestone Python authoring, validation, execution,
 cancellation, reproducibility, and diagnostic workflow; actual execution
 requires an app bundle built with the pinned runtime profile. The UI does not

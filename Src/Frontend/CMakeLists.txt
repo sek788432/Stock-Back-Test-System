@@ -22,6 +22,7 @@ add_library(
     Strategies/PythonSourceEditor.h
     Strategies/PythonSourceEditor.cpp
     Shared/DesktopTabStyle.h
+    Shared/SymbolPicker.h
     Strategies/StrategyTab.cpp
     Results/ResultRecoveryNoticeLabel.h)
 

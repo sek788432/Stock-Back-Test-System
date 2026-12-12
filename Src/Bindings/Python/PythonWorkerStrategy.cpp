@@ -1301,6 +1301,27 @@ struct PythonWorkerStrategy::Impl final {
     } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
   }
 
+  [[nodiscard]] core::Error startupErrorWithOutput(core::Error error) {
+    shutdownNoexcept();
+    const auto streams = process.diagnostics();
+    const auto append = [&error](const std::string_view name,
+                                 const CapturedDiagnosticStream &stream) {
+      if (stream.bytesSeen == 0 && stream.omittedBytes == 0) {
+        return;
+      }
+      error.message.append("\n").append(name).append(":\n");
+      error.message.append(stream.retainedBytes);
+      if (stream.omittedBytes > 0) {
+        error.message.append("\n[")
+            .append(std::to_string(stream.omittedBytes))
+            .append(" output bytes omitted]");
+      }
+    };
+    append("stdout", streams.standardOutput);
+    append("stderr", streams.standardError);
+    return error;
+  }
+
   ~Impl() noexcept { shutdownNoexcept(); }
 
   Impl() = default;
@@ -1482,13 +1503,13 @@ PythonWorkerStrategy::createInternal(
 
   const auto moduleLoaded = impl->loadWorkerModule(cancellation);
   if (!moduleLoaded.ok()) {
-    return moduleLoaded.error();
+    return impl->startupErrorWithOutput(moduleLoaded.error());
   }
 
   const auto strategyCreated =
       impl->createStrategy(std::move(parameters), cancellation);
   if (!strategyCreated.ok()) {
-    return strategyCreated.error();
+    return impl->startupErrorWithOutput(strategyCreated.error());
   }
   auto strategyInstance =
       std::make_unique<PythonWorkerStrategy>(std::move(impl));

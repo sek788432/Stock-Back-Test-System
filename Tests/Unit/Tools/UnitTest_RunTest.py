@@ -27,3 +27,12 @@ class RunTestScriptTest(unittest.TestCase):
     def test_runtime_profile_is_explicit_for_default_and_bundled_runs(self) -> None:
         self.assertIn("-DBTE_BUNDLE_MANAGED_PYTHON_RUNTIME=OFF", self.runScript())
         self.assertIn("-DBTE_BUNDLE_MANAGED_PYTHON_RUNTIME=ON", self.runScript("--managed-runtime"))
+
+    def test_test_build_does_not_modify_launch_app_bundle(self) -> None:
+        for arguments in ((), ("--managed-runtime",)):
+            with self.subTest(arguments=arguments):
+                calls = self.runScript(*arguments).splitlines()
+                test_build = ROOT / "Output" / "qt-test"
+                self.assertIn(f"-B {test_build}", calls[0])
+                self.assertEqual(calls[1], f"--build {test_build} --parallel")
+                self.assertEqual(calls[2], f"--test-dir {test_build} --output-on-failure --no-tests=error")

@@ -1,8 +1,10 @@
 #include "Bte/Frontend/BacktestTab.h"
+#include <QtCore/qjsonvalue.h>
 
 #include "BacktestSnapshotSummaryWorker.h"
 #include "DesktopTabStyle.h"
 #include "ResultRecoveryNoticeLabel.h"
+#include "SymbolPicker.h"
 
 #include "Bte/Bindings/BacktestSessionVm.h"
 #include "Bte/Core/Digest.h"
@@ -27,6 +29,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
@@ -50,6 +53,7 @@
 #include <QtCore/Qt>
 #include <QtCore/qbytearray.h>
 #include <QtCore/qchar.h>
+#include <QtCore/qjsondocument.h>
 #include <QtCore/qtenvironmentvariables.h>
 #include <QtCore/qtimezone.h>
 #include <QtGlobal>
@@ -76,6 +80,35 @@ namespace bte::frontend {
 namespace {
 
 constexpr auto yearSelectorMinimumWidth = 96;
+
+QString displayStrategyDiagnostic(const std::string &message) {
+  const auto raw = QByteArray::fromStdString(message);
+  const auto document = QJsonDocument::fromJson(raw);
+  const auto object = document.object();
+  const auto stream = object.value(QStringLiteral("message")).toString();
+  const auto fields = object.value(QStringLiteral("fields")).toObject();
+  if (object.value(QStringLiteral("hook")).toString() !=
+          QStringLiteral("worker") ||
+      (stream != QStringLiteral("stdout") &&
+       stream != QStringLiteral("stderr")) ||
+      !fields.value(QStringLiteral("base64")).isString()) {
+    return QString::fromUtf8(raw);
+  }
+  const auto encoded =
+      fields.value(QStringLiteral("base64")).toString().toLatin1();
+  const auto decoded = QByteArray::fromBase64Encoding(
+      encoded, QByteArray::AbortOnBase64DecodingErrors);
+  if (!decoded) {
+    return QString::fromUtf8(raw);
+  }
+  auto text =
+      stream + QStringLiteral(":\n") + QString::fromUtf8(decoded.decoded);
+  const auto omitted = fields.value(QStringLiteral("omittedBytes")).toString();
+  if (!omitted.isEmpty() && omitted != QStringLiteral("0")) {
+    text += QObject::tr("\n[%1 output bytes omitted]").arg(omitted);
+  }
+  return text;
+}
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): distinct Qt fields
 QLabel *makeLabel(const QString &text, const QString &objectName,
@@ -193,7 +226,7 @@ QString statusText(const bindings::BacktestOutcome outcome,
   if (mode == RunStrategy::python) {
     switch (outcome) {
     case bindings::BacktestOutcome::filled:
-      return BacktestTab::tr("Completed — Python strategy");
+      return BacktestTab::tr("Completed — Python script");
     case bindings::BacktestOutcome::rejectedInsufficientCash:
       return BacktestTab::tr(
           "Completed — Python order rejected: insufficient cash");
@@ -201,7 +234,7 @@ QString statusText(const bindings::BacktestOutcome outcome,
       return BacktestTab::tr(
           "Completed — Python order cancelled: no future market data");
     default:
-      return BacktestTab::tr("Completed — Python strategy submitted no orders");
+      return BacktestTab::tr("Completed — Python script submitted no orders");
     }
   }
   const auto strategyName = mode == RunStrategy::selectable
@@ -856,6 +889,8 @@ struct BacktestTab::RunState final {
   QFutureWatcher<DiscardResult> discardWatcher;
   RunStrategy strategyMode = RunStrategy::starter;
   bool openAfterPublish = false;
+  bool runFromStrategy = false;
+  bool strategyRunStarted = false;
   QString pythonSourceUtf8;
   QString pythonParametersJson;
   BacktestTab::VerificationRunner verificationRunner;
@@ -1022,7 +1057,7 @@ bool requestPythonSourceConsent(const std::string &sourceHash) {
     return true;
   }
   QMessageBox dialog{QMessageBox::Warning,
-                     QObject::tr("Allow Python Strategy code?"),
+                     QObject::tr("Allow Python Script code?"),
                      QObject::tr("Python strategies run trusted local code. "
                                  "They are not sandboxed and may access the "
                                  "same account and files as this application."),
@@ -1501,6 +1536,7 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   auto *symbol = std::make_unique<QComboBox>(configuration).release();
   symbol->setObjectName("backtestSymbolCombo");
   symbol->setAccessibleName("Backtest symbol");
+  internal::configureSymbolPicker(*symbol);
   symbol->addItems({"AAPL", "MSFT", "NVDA"});
 
   auto *strategyCombo = std::make_unique<QComboBox>(configuration).release();
@@ -1508,7 +1544,7 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   strategyCombo->setAccessibleName("Backtest strategy");
   strategyCombo->addItem(tr("Starter market buy"));
   strategyCombo->addItem(tr("Selectable conditions"));
-  strategyCombo->addItem(tr("Python Strategy draft"));
+  strategyCombo->addItem(tr("Python Script draft"));
 
   auto *start =
       std::make_unique<QDateEdit>(QDate{2018, 5, 1}, configuration).release();
@@ -1549,7 +1585,7 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
       std::make_unique<QPushButton>(tr("Verify Reproducibility"), configuration)
           .release();
   verify->setObjectName("backtestVerifyReproducibilityButton");
-  verify->setAccessibleName(tr("Verify Python Strategy reproducibility"));
+  verify->setAccessibleName(tr("Verify Python Script reproducibility"));
   verify->setProperty("actionEmphasis", "secondary");
   auto *cancel =
       std::make_unique<QPushButton>(tr("Cancel"), configuration).release();
@@ -2024,7 +2060,7 @@ void BacktestTab::handleStrategySelectionChanged(const int index) {
   strategyCombo->setEnabled(!operationActive);
   quantity->setEnabled(index != 2);
   quantity->setAccessibleName(index == 2
-                                  ? tr("Unused for Python Strategy")
+                                  ? tr("Unused for Python Script")
                                   : tr("Starter order quantity in shares"));
 }
 
@@ -2072,6 +2108,10 @@ void BacktestTab::handleBacktestFinished(
         emptyState,
         tr("No fills were recorded because this Backtest did not complete."));
     emptyState->setVisible(true);
+    if (runState_->runFromStrategy) {
+      runState_->runFromStrategy = false;
+      emit pythonRunUpdated(status->text(), false, message);
+    }
     beginDraftRefresh();
     return;
   }
@@ -2082,7 +2122,7 @@ void BacktestTab::handleBacktestFinished(
     if (!diagnostics.isEmpty()) {
       diagnostics.append('\n');
     }
-    diagnostics.append(QString::fromStdString(message));
+    diagnostics.append(displayStrategyDiagnostic(message));
   }
   if (!snapshot.terminalReason.empty()) {
     if (!diagnostics.isEmpty()) {
@@ -2172,6 +2212,10 @@ void BacktestTab::handleBacktestFinished(
     tradeLog->setItem(row, 3, makeItem(QString::number(fill.quantityShares)));
     tradeLog->setItem(row, 4, makeItem(formatMoney(fill.amount)));
   }
+  if (runState_->runFromStrategy) {
+    runState_->runFromStrategy = false;
+    emit pythonRunUpdated(status->text(), false, diagnostics);
+  }
 }
 
 std::optional<bindings::PythonStrategyConfiguration>
@@ -2179,7 +2223,7 @@ BacktestTab::currentPythonStrategyDraft() {
   if (runState_->pythonSourceUtf8.isEmpty() ||
       runState_->pythonParametersJson.isEmpty()) {
     setLabelText(findChild<QLabel *>("backtestStatusLabel"),
-                 tr("Choose a Python Strategy draft first"));
+                 tr("Choose a Python Script draft first"));
     return std::nullopt;
   }
   auto configuration = bindings::PythonStrategyConfiguration{
@@ -2269,6 +2313,9 @@ void BacktestTab::resetBacktestView() {
 
 void BacktestTab::startBacktest(bindings::BacktestConfiguration configuration,
                                 const BacktestRunner &runner) {
+  if (runState_->runFromStrategy) {
+    runState_->strategyRunStarted = true;
+  }
   runState_->strategyMode = RunStrategy::starter;
   if (configuration.pythonStrategy.has_value()) {
     runState_->strategyMode = RunStrategy::python;
@@ -2302,6 +2349,12 @@ void BacktestTab::handleBacktestRequested(const BacktestRunner &runner) {
                  tr("Cannot run — verify or configure a data snapshot first"));
     return;
   }
+  auto *symbol = findChild<QComboBox *>("backtestSymbolCombo");
+  if (!internal::commitSymbolInput(*symbol)) {
+    setLabelText(findChild<QLabel *>("backtestStatusLabel"),
+                 tr("Select a symbol available in the data snapshot."));
+    return;
+  }
   auto *strategyCombo = findChild<QComboBox *>("backtestStrategyCombo");
   auto pythonStrategy = std::optional<bindings::PythonStrategyConfiguration>{};
   if (strategyCombo->currentIndex() == 2) {
@@ -2325,10 +2378,16 @@ void BacktestTab::handleVerificationRequested() {
       runState_->verificationWatcher.isRunning()) {
     return;
   }
+  auto *symbol = findChild<QComboBox *>("backtestSymbolCombo");
+  if (!internal::commitSymbolInput(*symbol)) {
+    setLabelText(findChild<QLabel *>("backtestStatusLabel"),
+                 tr("Select a symbol available in the data snapshot."));
+    return;
+  }
   auto *strategyCombo = findChild<QComboBox *>("backtestStrategyCombo");
   if (strategyCombo->currentIndex() != 2) {
     setLabelText(findChild<QLabel *>("backtestStatusLabel"),
-                 tr("Choose a Python Strategy draft first"));
+                 tr("Choose a Python Script draft first"));
     return;
   }
   if (!runState_->verificationRunner) {
@@ -2474,6 +2533,45 @@ void BacktestTab::showVerificationProgress(const QString &statusText) {
 
 BacktestTab::~BacktestTab() = default;
 
+void BacktestTab::runPythonStrategy(QString sourceUtf8,
+                                    QString canonicalParametersJson) {
+  if (runState_->watcher.isRunning() ||
+      runState_->verificationWatcher.isRunning()) {
+    emit pythonRunUpdated(tr("Another Backtest is already running"), false, {});
+    return;
+  }
+  if (!runState_->dataSourceReady) {
+    emit pythonRunUpdated(
+        tr("Cannot run — configure a data snapshot in Backtest first"), false,
+        {});
+    return;
+  }
+  auto *run = findChild<QPushButton *>("backtestRunButton");
+  if (run == nullptr || !run->isEnabled()) {
+    emit pythonRunUpdated(
+        tr("Cannot run — another Backtest operation is active"), false, {});
+    return;
+  }
+  auto *symbol = findChild<QComboBox *>("backtestSymbolCombo");
+  symbol->setEditText(symbol->itemText(symbol->currentIndex()));
+  setPythonStrategyDraft(std::move(sourceUtf8),
+                         std::move(canonicalParametersJson));
+  runState_->runFromStrategy = true;
+  runState_->strategyRunStarted = false;
+  run->click();
+  auto *status = findChild<QLabel *>("backtestStatusLabel");
+  if (!runState_->strategyRunStarted) {
+    runState_->runFromStrategy = false;
+  }
+  emit pythonRunUpdated(status->text(), runState_->strategyRunStarted, {});
+}
+
+void BacktestTab::cancelPythonRun() {
+  if (runState_->runFromStrategy) {
+    handleCancelRequested();
+  }
+}
+
 void BacktestTab::setPythonStrategyDraft(QString sourceUtf8,
                                          QString canonicalParametersJson) {
   runState_->pythonSourceUtf8 = std::move(sourceUtf8);
@@ -2482,7 +2580,7 @@ void BacktestTab::setPythonStrategyDraft(QString sourceUtf8,
     strategy->setCurrentIndex(2);
   }
   if (auto *status = findChild<QLabel *>("backtestStatusLabel")) {
-    setLabelText(status, tr("Python Strategy draft is ready to run"));
+    setLabelText(status, tr("Python Script draft is ready to run"));
   }
 }
 

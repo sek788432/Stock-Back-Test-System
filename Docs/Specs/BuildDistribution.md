@@ -11,7 +11,7 @@ belong to [`../BUILD.md`](../BUILD.md) and [`CiDevFlow.md`](CiDevFlow.md).
 - **Implemented locally:** the locked CPython profile builder, runtime
   integrity manifest, and macOS Apple Silicon `.app` bundle integration below.
   The signed full-install packages and immutable release-data manifest are
-  still planned. Windows and Linux builds keep Python Strategy unavailable
+  still planned. Windows and Linux builds keep Python Script unavailable
   until their worker/runtime profiles receive separate acceptance.
 - **Blocked:** no public product release containing managed data may ship
   without documented redistribution rights, a verified redistribution-cleared
@@ -39,7 +39,7 @@ The macOS installer contains the application, required dynamically linked Qt
 libraries, licenses, one immutable default Python runtime profile, and a
 verified release-data manifest when redistribution is permitted. The first
 Python runtime profile targets `aarch64-apple-darwin`; other platform
-installers do not enable Python Strategy until their own immutable profile and
+installers do not enable Python Script until their own immutable profile and
 worker acceptance exist. No installer contains provider credentials, system
 Python integration, arbitrary packages, or mutable user data.
 
@@ -137,7 +137,7 @@ Before publication:
   assemble from a pre-populated cache with networking disabled, import the
   pinned packages, verify the managed timezone database, and run success,
   timeout, cancel, missing-profile, and tampered-profile Worker tests; on
-  Windows/Linux, verify that Python Strategy is unavailable without falling
+  Windows/Linux, verify that Python Script is unavailable without falling
   back to a system interpreter;
 - verify user data survives upgrade and uninstall as documented;
 - run the implemented Selectable Conditions and Python result workflows;

@@ -271,7 +271,7 @@ class ProjectScriptsTest(unittest.TestCase):
                 f"{self.root / 'Output/DevData'} "
                 f"{'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'} "
                 f"{'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'} "
-                "AAPL MSFT NVDA",
+                "AAPL AMD AMZN AVGO COST GOOG GOOGL INTC JPM MA META MSFT NFLX NVDA TSLA UNH V WMT XOM",
                 f"app {self.root} data={self.root / 'Output/DevData'} "
                 f"snapshot={'a' * 64}",
             ],
@@ -551,10 +551,10 @@ fi
         self.assertEqual(
             self.logged_commands(),
             [
-                "cmake --preset qt-dev -DBTE_BUILD_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "
+                f"cmake --preset qt-dev -B {self.root / 'Output/qt-test'} -DBTE_BUILD_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "
                 "-DBTE_BUNDLE_MANAGED_PYTHON_RUNTIME=OFF",
-                "cmake --build --preset qt-dev --parallel",
-                "ctest --preset qt-dev --no-tests=error",
+                f"cmake --build {self.root / 'Output/qt-test'} --parallel",
+                f"ctest --test-dir {self.root / 'Output/qt-test'} --output-on-failure --no-tests=error",
             ],
         )
 
@@ -568,7 +568,7 @@ fi
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.logged_commands()[-1],
-            "ctest --preset qt-dev --no-tests=error --verbose",
+            f"ctest --test-dir {self.root / 'Output/qt-test'} --output-on-failure --no-tests=error --verbose",
         )
 
     def install_quality_commands(self) -> None:
