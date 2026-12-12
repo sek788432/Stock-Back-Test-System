@@ -2933,11 +2933,22 @@ TEST_F(ResultStoreFixture,
   const auto ledger = manualTradingRecords();
   const std::vector<bte::results::ManualTradingRecord> checkpoint{
       ledger.front()};
-  ASSERT_TRUE(writer.value()->appendManualRecords(checkpoint).ok());
+  ASSERT_TRUE(
+      writer.value()->appendManualRecords("checkpoint-0", checkpoint).ok());
+  ASSERT_TRUE(
+      writer.value()->appendManualRecords("checkpoint-0", checkpoint).ok());
+  auto reusedRequest = checkpoint;
+  std::get<bte::results::ManualTradingPortfolioRecord>(
+      reusedRequest.front().payload)
+      .cashMicrodollars++;
+  EXPECT_FALSE(writer.value()
+                   ->appendManualRecords("checkpoint-0", reusedRequest)
+                   .ok());
   const auto rejectedGenericAppend = writer.value()->append(records());
   EXPECT_FALSE(rejectedGenericAppend.ok());
   const std::vector<bte::results::ManualTradingRecord> terminal{ledger.back()};
-  ASSERT_TRUE(writer.value()->appendManualRecords(terminal).ok());
+  ASSERT_TRUE(
+      writer.value()->appendManualRecords("terminal-1", terminal).ok());
   const auto summary = bte::results::FinalSummary{
       .finalEquityMicrodollars = 100'000'000,
       .pnlMicrodollars = 0,
@@ -2966,10 +2977,12 @@ TEST_F(ResultStoreFixture,
   auto ledger = manualTradingRecords();
   ledger.front().sequence = 1;
   const auto invalidCheckpoint =
-      writer.value()->appendManualRecords({ledger.front()});
+      writer.value()->appendManualRecords("wrong-checkpoint",
+                                          {ledger.front()});
   EXPECT_FALSE(invalidCheckpoint.ok());
   EXPECT_TRUE(writer.value()
-                  ->appendManualRecords({manualTradingRecords().front()})
+                  ->appendManualRecords("checkpoint",
+                                        {manualTradingRecords().front()})
                   .ok());
   const auto missingTerminal = writer.value()->finalizeDraft(
       bte::results::RunStatus::completed,
@@ -2988,7 +3001,8 @@ TEST_F(ResultStoreFixture, schemaFourRecoveryAddsInterruptedTerminalRecord) {
     ASSERT_TRUE(writer.ok()) << writer.error().message;
     resultId = writer.value()->resultId();
     ASSERT_TRUE(writer.value()
-                    ->appendManualRecords({manualTradingRecords().front()})
+                    ->appendManualRecords("checkpoint",
+                                          {manualTradingRecords().front()})
                     .ok());
   }
 

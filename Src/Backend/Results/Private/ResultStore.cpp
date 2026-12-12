@@ -4051,13 +4051,56 @@ ResultWriter::~ResultWriter() { impl_->database.reset(); }
 const std::string &ResultWriter::resultId() const noexcept { return impl_->id; }
 
 core::Result<void> ResultWriter::appendManualRecords(
+    const std::string &requestId,
     const std::vector<ManualTradingRecord> &records) {
   if (impl_->finalized || impl_->database == nullptr || records.empty() ||
       impl_->descriptor.schemaVersion != schemaFourVersion ||
       !impl_->descriptor.manualTrading.has_value() ||
-      !impl_->records.empty()) {
+      !impl_->records.empty() || requestId.empty() || requestId.size() > 128U ||
+      !std::ranges::all_of(requestId, [](const char character) {
+        return (character >= 'a' && character <= 'z') ||
+               (character >= 'A' && character <= 'Z') ||
+               (character >= '0' && character <= '9') || character == '-' ||
+               character == '_' || character == '.';
+      })) {
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Manual Trading record batch is invalid");
+  }
+  std::string requestPayload;
+  for (const auto &record : records) {
+    const auto serialized = detail::serializeManualTradingRecord(record);
+    if (!serialized.ok()) {
+      return serialized.error();
+    }
+    requestPayload.append(std::to_string(serialized.value().size()));
+    requestPayload.push_back(':');
+    requestPayload.append(serialized.value());
+  }
+  const auto payloadHash = core::sha256(requestPayload);
+  Statement existingRequest;
+  const auto existingPrepared = existingRequest.prepare(
+      *impl_->database,
+      "SELECT payload_hash FROM manual_request_outcomes WHERE request_id=?1");
+  if (!existingPrepared.ok() || !existingRequest.text(1, requestId).ok()) {
+    return impl_->database->error(
+        "Unable to inspect Manual Trading request outcome");
+  }
+  const auto existingStep = existingRequest.step();
+  if (existingStep == SQLITE_ROW) {
+    const auto samePayload = textColumn(existingRequest.handle(), 0) == payloadHash;
+    if (existingRequest.step() != SQLITE_DONE) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Manual Trading request outcome is invalid");
+    }
+    if (!samePayload) {
+      return core::makeError(core::ErrorCode::invalidArgument,
+                             "Manual Trading request ID was reused with different data");
+    }
+    return {};
+  }
+  if (existingStep != SQLITE_DONE) {
+    return impl_->database->error(
+        "Unable to read Manual Trading request outcome");
   }
   auto candidate = impl_->manualRecords;
   candidate.reserve(candidate.size() + records.size());
@@ -4136,6 +4179,25 @@ core::Result<void> ResultWriter::appendManualRecords(
       (void)impl_->database->execute("ROLLBACK");
       return inserted.error();
     }
+  }
+  Statement outcome;
+  const auto outcomePrepared = outcome.prepare(
+      *impl_->database,
+      "INSERT INTO manual_request_outcomes VALUES(?1,?2,?3,?4)");
+  if (!outcomePrepared.ok() || !outcome.text(1, requestId).ok() ||
+      !outcome.text(2, payloadHash).ok() ||
+      !outcome.integer(3, static_cast<std::int64_t>(records.front().sequence))
+           .ok() ||
+      !outcome.integer(4, static_cast<std::int64_t>(records.back().sequence))
+           .ok()) {
+    (void)impl_->database->execute("ROLLBACK");
+    return impl_->database->error(
+        "Unable to bind Manual Trading request outcome");
+  }
+  auto outcomeInserted = outcome.done();
+  if (!outcomeInserted.ok()) {
+    (void)impl_->database->execute("ROLLBACK");
+    return outcomeInserted.error();
   }
   auto committed = impl_->database->execute("COMMIT");
   if (!committed.ok()) {
