@@ -121,6 +121,7 @@ struct ManualTradingSession::Impl final {
   std::optional<std::string> targetOrderId;
   std::optional<std::string> ocoGroupId;
   bool draftFinalized = false;
+  bool persistenceFailed = false;
   results::RunStatus terminalStatus = results::RunStatus::running;
   std::string terminalReason;
   std::deque<std::vector<results::ManualTradingRecord>> pendingBatches;
@@ -150,6 +151,7 @@ struct ManualTradingSession::Impl final {
                              std::to_string(batch.front().sequence);
       auto written = writer->appendManualRecords(requestId, batch);
       if (!written.ok()) {
+        persistenceFailed = true;
         return written.error();
       }
       pendingBatches.pop_front();
@@ -309,6 +311,10 @@ core::Result<std::unique_ptr<ManualTradingSession>> ManualTradingSession::start(
 
 core::Result<void>
 ManualTradingSession::buy(const std::int64_t quantityShares) {
+  if (impl_->persistenceFailed) {
+    return core::makeError(core::ErrorCode::internal,
+                           "Manual Trading recording failed; execution is paused");
+  }
   auto accepted = impl_->execution->buy(quantityShares);
   if (!accepted.ok() || !impl_->writer) {
     return accepted;
@@ -344,6 +350,10 @@ ManualTradingSession::buy(const std::int64_t quantityShares) {
 
 core::Result<void> ManualTradingSession::buyByCashPercent(
     const std::int32_t percentBasisPoints) {
+  if (impl_->persistenceFailed) {
+    return core::makeError(core::ErrorCode::internal,
+                           "Manual Trading recording failed; execution is paused");
+  }
   auto accepted = impl_->execution->buyByCashPercent(percentBasisPoints);
   if (!accepted.ok() || !impl_->writer) {
     return accepted;
@@ -378,6 +388,10 @@ core::Result<void> ManualTradingSession::buyByCashPercent(
 }
 
 core::Result<void> ManualTradingSession::cancelWorkingOrder() {
+  if (impl_->persistenceFailed) {
+    return core::makeError(core::ErrorCode::internal,
+                           "Manual Trading recording failed; execution is paused");
+  }
   auto canceled = impl_->execution->cancelWorkingOrder();
   if (!canceled.ok() || !impl_->writer) {
     return canceled;
@@ -413,6 +427,10 @@ core::Result<void> ManualTradingSession::cancelWorkingOrder() {
 }
 
 core::Result<void> ManualTradingSession::closePosition() {
+  if (impl_->persistenceFailed) {
+    return core::makeError(core::ErrorCode::internal,
+                           "Manual Trading recording failed; execution is paused");
+  }
   auto accepted = impl_->execution->closePosition();
   if (!accepted.ok() || !impl_->writer) {
     return accepted;
@@ -449,6 +467,10 @@ core::Result<void> ManualTradingSession::closePosition() {
 core::Result<void> ManualTradingSession::setProtection(
     const std::optional<std::int64_t> stopLossNanodollars,
     const std::optional<std::int64_t> takeProfitNanodollars) {
+  if (impl_->persistenceFailed) {
+    return core::makeError(core::ErrorCode::internal,
+                           "Manual Trading recording failed; execution is paused");
+  }
   auto accepted = impl_->execution->setProtection(stopLossNanodollars,
                                                   takeProfitNanodollars);
   if (!accepted.ok() || !impl_->writer) {
@@ -538,6 +560,10 @@ core::Result<void> ManualTradingSession::setProtection(
 }
 
 core::Result<ManualTradingAccount> ManualTradingSession::advance() {
+  if (impl_->persistenceFailed) {
+    return core::makeError(core::ErrorCode::internal,
+                           "Manual Trading recording failed; execution is paused");
+  }
   const auto before = impl_->execution->snapshot();
   auto advanced = impl_->execution->advance();
   if (!advanced.ok()) {
@@ -730,6 +756,10 @@ core::Result<ManualTradingAccount> ManualTradingSession::advance() {
 }
 
 core::Result<ManualTradingAccount> ManualTradingSession::end() {
+  if (impl_->persistenceFailed) {
+    return core::makeError(core::ErrorCode::internal,
+                           "Manual Trading recording failed; execution is paused");
+  }
   const auto before = impl_->execution->snapshot();
   auto ended = impl_->execution->end();
   if (!ended.ok()) {
@@ -831,6 +861,10 @@ const std::string &ManualTradingSession::resultId() const noexcept {
 
 ManualTradingAccount ManualTradingSession::snapshot() const {
   return toAccount(impl_->execution->snapshot());
+}
+
+bool ManualTradingSession::persistenceFailed() const noexcept {
+  return impl_->persistenceFailed;
 }
 
 core::Result<ManualTradingData>

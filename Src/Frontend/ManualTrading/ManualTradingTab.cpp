@@ -486,6 +486,7 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
       state_->status->setText(tr("Order cancellation failed: %1")
                                   .arg(QString::fromStdString(
                                       canceled.error().message)));
+      updateAccountSummary();
       return;
     }
     state_->orderPending = false;
@@ -577,6 +578,7 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
               state_->status->setText(tr("Protection edit rejected: %1")
                                           .arg(QString::fromStdString(
                                               accepted.error().message)));
+              updateAccountSummary();
               return;
             }
             updateAccountSummary();
@@ -705,6 +707,21 @@ bool ManualTradingTab::prepareForShutdown() {
   if (!state_->execution || state_->execution->resultId().empty() ||
       state_->currentDraftResolved) {
     return true;
+  }
+  if (state_->execution->persistenceFailed()) {
+    QMessageBox dialog{
+        QMessageBox::Critical, tr("Manual Trading recording failed"),
+        tr("Trading stopped at the last committed checkpoint. Close and reopen "
+           "the app to recover this session as an interrupted draft."),
+        QMessageBox::NoButton, this};
+    auto *keepEditing = dialog.addButton(tr("Keep Editing"),
+                                         QMessageBox::RejectRole);
+    auto *recover = dialog.addButton(tr("Close and Recover"),
+                                     QMessageBox::DestructiveRole);
+    dialog.setDefaultButton(qobject_cast<QPushButton *>(keepEditing));
+    dialog.setEscapeButton(qobject_cast<QPushButton *>(keepEditing));
+    dialog.exec();
+    return dialog.clickedButton() == recover;
   }
   QMessageBox dialog{QMessageBox::Warning, tr("Manual Trading session not saved"),
                      tr("This session is recorded as a draft. End the session "
@@ -1238,6 +1255,10 @@ void ManualTradingTab::advanceOneBar() {
     state_->timer->stop();
     state_->playing = false;
     state_->play->setText(tr("Play"));
+    state_->status->setText(tr("Unable to advance session: %1")
+                                .arg(QString::fromStdString(
+                                    advanced.error().message)));
+    updateAccountSummary();
     return;
   }
   state_->orderPending = false;
@@ -1575,6 +1596,7 @@ void ManualTradingTab::submitBuy() {
     state_->status->setText(tr("Buy rejected: %1")
                                 .arg(QString::fromStdString(
                                     accepted.error().message)));
+    updateAccountSummary();
     return;
   }
   state_->orderPending = true;
@@ -1610,6 +1632,7 @@ void ManualTradingTab::submitClose() {
     state_->status->setText(tr("Close rejected: %1")
                                 .arg(QString::fromStdString(
                                     accepted.error().message)));
+    updateAccountSummary();
     return;
   }
   state_->orderPending = true;
@@ -1654,6 +1677,7 @@ void ManualTradingTab::submitProtection() {
     state_->status->setText(tr("Protection rejected: %1")
                                 .arg(QString::fromStdString(
                                     accepted.error().message)));
+    updateAccountSummary();
     return;
   }
   state_->status->setText(tr("Protection accepted for the next actual bar."));
@@ -1671,6 +1695,7 @@ void ManualTradingTab::removeProtection() {
     state_->status->setText(tr("Protection removal rejected: %1")
                                 .arg(QString::fromStdString(
                                     accepted.error().message)));
+    updateAccountSummary();
     return;
   }
   state_->stopLoss->setValue(0.0);
@@ -1684,6 +1709,8 @@ void ManualTradingTab::updateAccountSummary() {
     return;
   }
   const auto account = state_->execution->snapshot();
+  const auto recordingAvailable =
+      !state_->execution->persistenceFailed();
   state_->chart->setProtectionPrices(
       account.stopLossNanodollars.has_value()
           ? std::optional<double>{static_cast<double>(
@@ -1736,14 +1763,25 @@ void ManualTradingTab::updateAccountSummary() {
   if (account.protectionAmbiguityWarning) {
     summary += tr("\nBoth protection levels touched; stop priority applied.");
   }
+  if (!recordingAvailable) {
+    summary += tr("\nRecording failed. Trading is paused; close and reopen "
+                  "the app to recover the last committed checkpoint.");
+    state_->timer->stop();
+    state_->playing = false;
+    state_->play->setText(tr("Play"));
+    state_->play->setEnabled(false);
+    state_->step->setEnabled(false);
+    state_->endSession->setEnabled(false);
+  }
   state_->accountSummary->setText(summary);
   if (account.isEnded) {
     state_->endSession->setEnabled(false);
   }
   if (!account.isEnded) {
-    state_->endSession->setEnabled(account.hasNextBar);
+    state_->endSession->setEnabled(account.hasNextBar && recordingAvailable);
   }
-  const bool canTrade = account.hasNextBar && !state_->orderPending;
+  const bool canTrade = account.hasNextBar && !state_->orderPending &&
+                        recordingAvailable;
   state_->buy->setEnabled(canTrade && account.positionShares == 0 &&
                           !account.hasWorkingOrder);
   state_->close->setEnabled(canTrade && account.positionShares > 0);

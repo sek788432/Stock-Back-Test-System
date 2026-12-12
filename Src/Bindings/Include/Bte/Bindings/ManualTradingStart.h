@@ -107,6 +107,7 @@ public:
   [[nodiscard]] core::Result<void> discard();
   [[nodiscard]] const std::string &resultId() const noexcept;
   [[nodiscard]] ManualTradingAccount snapshot() const;
+  [[nodiscard]] bool persistenceFailed() const noexcept;
 
 private:
   std::unique_ptr<Impl> impl_;
