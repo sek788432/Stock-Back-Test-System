@@ -26,6 +26,14 @@ struct ManualTradingStart final {
   bool operator==(const ManualTradingStart &) const = default;
 };
 
+struct ManualTradingFill final {
+  core::Timestamp timestamp;
+  bool isBuy = false;
+  std::int64_t quantityShares = 0;
+  std::int64_t priceNanodollars = 0;
+  std::int64_t amountMicrodollars = 0;
+};
+
 struct ManualTradingAccount final {
   std::int64_t cashMicrodollars = 0;
   std::int64_t equityMicrodollars = 0;
@@ -41,6 +49,7 @@ struct ManualTradingAccount final {
   std::size_t currentBarIndex = 0;
   bool lastOrderRejectedInsufficientCash = false;
   bool hasNextBar = false;
+  std::vector<ManualTradingFill> fills;
 };
 
 class ManualTradingSession final {

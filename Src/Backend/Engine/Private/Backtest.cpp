@@ -1732,6 +1732,7 @@ core::Result<ManualTradingSnapshot> ManualTradingExecution::advance() {
   }
   const auto nextIndex = impl_->currentBarIndex + 1U;
   const auto &bar = impl_->bars[nextIndex];
+  const auto previousFillCount = impl_->account.fills.size();
   const auto previousAccount = impl_->account;
   const auto previousBasis = impl_->openBasisMicrodollars;
   const auto previousRealized = impl_->realizedPnlMicrodollars;
@@ -1897,13 +1898,29 @@ core::Result<ManualTradingSnapshot> ManualTradingExecution::advance() {
   if (nextIndex + 1U == impl_->bars.size()) {
     impl_->account.status = results::RunStatus::completed;
   }
-  return snapshot();
+  auto state = snapshot();
+  state.newFills.assign(
+      impl_->account.fills.begin() +
+          static_cast<std::ptrdiff_t>(previousFillCount),
+      impl_->account.fills.end());
+  return state;
 }
 
 ManualTradingSnapshot ManualTradingExecution::snapshot() const {
   const auto unrealized =
       impl_->account.pnlMicrodollars - impl_->realizedPnlMicrodollars;
-  return {.account = impl_->account,
+  return {.account =
+              {.initialCapitalMicrodollars =
+                   impl_->account.initialCapitalMicrodollars,
+               .cashMicrodollars = impl_->account.cashMicrodollars,
+               .marketValueMicrodollars =
+                   impl_->account.marketValueMicrodollars,
+               .equityMicrodollars = impl_->account.equityMicrodollars,
+               .pnlMicrodollars = impl_->account.pnlMicrodollars,
+               .finalPriceNanodollars = impl_->account.finalPriceNanodollars,
+               .positionShares = impl_->account.positionShares,
+               .barsProcessed = impl_->account.barsProcessed,
+               .status = impl_->account.status},
           .currentBarIndex = impl_->currentBarIndex,
           .realizedPnlMicrodollars = impl_->realizedPnlMicrodollars,
           .unrealizedPnlMicrodollars = unrealized,

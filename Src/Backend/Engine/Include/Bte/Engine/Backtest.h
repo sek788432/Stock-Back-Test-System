@@ -169,8 +169,21 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
+struct ManualTradingAccountState final {
+  std::int64_t initialCapitalMicrodollars = 0;
+  std::int64_t cashMicrodollars = 0;
+  std::int64_t marketValueMicrodollars = 0;
+  std::int64_t equityMicrodollars = 0;
+  std::int64_t pnlMicrodollars = 0;
+  std::int64_t finalPriceNanodollars = 0;
+  std::int64_t positionShares = 0;
+  std::size_t barsProcessed = 0;
+  results::RunStatus status = results::RunStatus::running;
+};
+
 struct ManualTradingSnapshot final {
-  BacktestResult account;
+  ManualTradingAccountState account;
+  std::vector<BacktestFill> newFills;
   std::size_t currentBarIndex = 0;
   std::int64_t realizedPnlMicrodollars = 0;
   std::int64_t unrealizedPnlMicrodollars = 0;

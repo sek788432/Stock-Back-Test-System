@@ -114,8 +114,8 @@ TEST(ManualTradingExecutionTest, MarketOrdersFillOnNextActualOpenAndTrackPnl) {
   ASSERT_TRUE(execution.value()->buy(2).ok());
   const auto entry = execution.value()->advance();
   ASSERT_TRUE(entry.ok()) << entry.error().message;
-  EXPECT_EQ(entry.value().account.fills.size(), 1U);
-  EXPECT_EQ(entry.value().account.fills.front().timestamp,
+  EXPECT_EQ(entry.value().newFills.size(), 1U);
+  EXPECT_EQ(entry.value().newFills.front().timestamp,
             makeBar(2, 101.0, 105.0).ts);
   EXPECT_EQ(entry.value().account.cashMicrodollars, 797'979'800);
   EXPECT_EQ(entry.value().account.equityMicrodollars, 1'007'979'800);
@@ -143,7 +143,7 @@ TEST(ManualTradingExecutionTest, RejectsInvalidAndUnaffordableOrdersWithoutFill)
   ASSERT_TRUE(rejected.ok()) << rejected.error().message;
   EXPECT_TRUE(rejected.value().lastOrderRejectedInsufficientCash);
   EXPECT_EQ(rejected.value().currentBarIndex, 1U);
-  EXPECT_TRUE(rejected.value().account.fills.empty());
+  EXPECT_TRUE(rejected.value().newFills.empty());
   EXPECT_EQ(rejected.value().account.cashMicrodollars, 100'500'000);
   EXPECT_EQ(rejected.value().account.positionShares, 0);
   EXPECT_EQ(rejected.value().account.status, bte::results::RunStatus::completed);
@@ -170,8 +170,8 @@ TEST(ManualTradingExecutionTest,
 
   const auto closed = execution.value()->advance();
   ASSERT_TRUE(closed.ok()) << closed.error().message;
-  ASSERT_EQ(closed.value().account.fills.size(), 2U);
-  const auto &exit = closed.value().account.fills.back();
+  ASSERT_EQ(closed.value().newFills.size(), 1U);
+  const auto &exit = closed.value().newFills.back();
   EXPECT_EQ(exit.side, bte::engine::BacktestOrderSide::sell);
   EXPECT_EQ(exit.priceNanodollars, 94'990'500'000);
   EXPECT_EQ(exit.amountMicrodollars, 474'952'500);
@@ -206,8 +206,8 @@ TEST(ManualTradingExecutionTest,
 
   const auto closed = execution.value()->advance();
   ASSERT_TRUE(closed.ok());
-  ASSERT_EQ(closed.value().account.fills.size(), 2U);
-  EXPECT_EQ(closed.value().account.fills.back().priceNanodollars,
+  ASSERT_EQ(closed.value().newFills.size(), 1U);
+  EXPECT_EQ(closed.value().newFills.back().priceNanodollars,
             111'988'800'000);
   EXPECT_FALSE(closed.value().protectionAmbiguityWarning);
 }
@@ -233,7 +233,7 @@ TEST(ManualTradingExecutionTest,
   EXPECT_EQ(queued.reservedCashMicrodollars, 0);
   const auto advanced = execution.value()->advance();
   ASSERT_TRUE(advanced.ok());
-  EXPECT_TRUE(advanced.value().account.fills.empty());
+  EXPECT_TRUE(advanced.value().newFills.empty());
   EXPECT_EQ(advanced.value().account.cashMicrodollars, 500'000'000);
 }
 
@@ -246,9 +246,9 @@ TEST(ManualTradingExecutionTest,
   ASSERT_TRUE(execution.value()->buyByCashPercent(10'000).ok());
   const auto filled = execution.value()->advance();
   ASSERT_TRUE(filled.ok());
-  ASSERT_EQ(filled.value().account.fills.size(), 1U);
-  EXPECT_EQ(filled.value().account.fills.front().quantityShares, 4);
-  EXPECT_EQ(filled.value().account.fills.front().priceNanodollars,
+  ASSERT_EQ(filled.value().newFills.size(), 1U);
+  EXPECT_EQ(filled.value().newFills.front().quantityShares, 4);
+  EXPECT_EQ(filled.value().newFills.front().priceNanodollars,
             100'010'000'000);
   EXPECT_EQ(filled.value().account.cashMicrodollars, 99'960'000);
   EXPECT_FALSE(filled.value().hasWorkingOrder);

@@ -2,6 +2,7 @@
 
 #include <QWidget>
 #include <QStringList>
+#include <QString>
 
 #include <filesystem>
 #include <memory>
@@ -14,7 +15,12 @@ class QLabel;
 class QPushButton;
 class QSpinBox;
 class QDoubleSpinBox;
+class QTableWidget;
 class QTimer;
+
+namespace bte::bindings {
+struct ManualTradingAccount;
+}
 
 namespace bte::frontend {
 
@@ -45,6 +51,8 @@ private:
   void removeProtection();
   void updateStatus();
   void updateAccountSummary();
+  [[nodiscard]] QString historyTimeLabel(std::size_t barIndex) const;
+  void appendEquityPoint(const bte::bindings::ManualTradingAccount &account);
 
   std::unique_ptr<State> state_;
 };

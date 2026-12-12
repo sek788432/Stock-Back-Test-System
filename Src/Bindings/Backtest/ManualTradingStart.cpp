@@ -58,7 +58,8 @@ ManualTradingStart toStart(const EligibleDay &day) {
 }
 
 ManualTradingAccount toAccount(const engine::ManualTradingSnapshot &snapshot) {
-  return {.cashMicrodollars = snapshot.account.cashMicrodollars,
+  ManualTradingAccount account{
+      .cashMicrodollars = snapshot.account.cashMicrodollars,
           .equityMicrodollars = snapshot.account.equityMicrodollars,
           .positionShares = snapshot.account.positionShares,
           .queuedQuantityShares = snapshot.queuedQuantityShares,
@@ -72,7 +73,17 @@ ManualTradingAccount toAccount(const engine::ManualTradingSnapshot &snapshot) {
           .currentBarIndex = snapshot.currentBarIndex,
           .lastOrderRejectedInsufficientCash =
               snapshot.lastOrderRejectedInsufficientCash,
-          .hasNextBar = snapshot.hasNextBar};
+          .hasNextBar = snapshot.hasNextBar,
+          .fills = {}};
+  account.fills.reserve(snapshot.newFills.size());
+  for (const auto &fill : snapshot.newFills) {
+    account.fills.push_back({.timestamp = fill.timestamp,
+                             .isBuy = fill.side == engine::BacktestOrderSide::buy,
+                             .quantityShares = fill.quantityShares,
+                             .priceNanodollars = fill.priceNanodollars,
+                             .amountMicrodollars = fill.amountMicrodollars});
+  }
+  return account;
 }
 
 } // namespace

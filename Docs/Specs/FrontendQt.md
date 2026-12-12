@@ -390,7 +390,9 @@ affordable whole-share amount using the reached close plus estimated slippage
 and reserves that estimate. A working market order can be canceled before the
 next bar. The account panel reports fixed-point cash, equity, position shares,
 and realized/unrealized P&L from the Bindings adapter over the Engine. The setup
-locks after the session starts.
+locks after the session starts. A resizable history area shows Orders, Fills,
+Closed Trades, and the per-bar Equity Curve. Blind-session history uses relative
+day and bar labels and does not display absolute timestamps.
 Account state currently exists only in memory. Numeric Stop Loss and Take Profit
 controls accept cents and apply protection from the next actual bar; edits pause
 playback, invalid changes preserve the prior accepted levels, and removal is

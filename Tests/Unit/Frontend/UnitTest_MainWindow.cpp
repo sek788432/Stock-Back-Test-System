@@ -28,7 +28,9 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QTabWidget>
+#include <QTableWidget>
 #include <QTest>
 #include <QTimer>
 #include <QWidget>
@@ -50,6 +52,7 @@ private slots:
   void strategyPrimaryActionMeetsContrastTargetsInsideAppShell();
   void exposesOnlyApprovedApplicationPages();
   void manualTradingPageExposesStartAndPlaybackControls();
+  void manualTradingWorkspaceKeepsChartDominantAtCompactDesktopSize();
   void shellShowsOnlyActionableMenuAndNoStaticStatus();
   void applicationQuitUsesCloseGuard();
   void libraryPagesExplainCurrentDeliveryStatus();
@@ -388,6 +391,16 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
               "manualTradingSetProtectionButton") != nullptr);
   QVERIFY(manual->findChild<QLabel *>("manualTradingAccountSummary") !=
           nullptr);
+  QVERIFY(manual->findChild<QTabWidget *>("manualTradingHistoryTabs") !=
+          nullptr);
+  QVERIFY(manual->findChild<QTableWidget *>("manualTradingOrdersTable") !=
+          nullptr);
+  QVERIFY(manual->findChild<QTableWidget *>("manualTradingFillsTable") !=
+          nullptr);
+  QVERIFY(manual->findChild<QTableWidget *>(
+              "manualTradingClosedTradesTable") != nullptr);
+  QVERIFY(manual->findChild<QTableWidget *>(
+              "manualTradingEquityCurveTable") != nullptr);
   const auto *play =
       manual->findChild<QPushButton *>("manualTradingPlayButton");
   const auto *step =
@@ -396,6 +409,27 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
   QVERIFY(step != nullptr);
   QVERIFY(!play->isEnabled());
   QVERIFY(!step->isEnabled());
+}
+
+void MainWindowTest::
+    manualTradingWorkspaceKeepsChartDominantAtCompactDesktopSize() {
+  bte::frontend::ManualTradingTab manual{{}, {}};
+  manual.resize(1024, 768);
+  manual.show();
+  QCoreApplication::processEvents();
+
+  auto *splitter =
+      manual.findChild<QSplitter *>("manualTradingWorkspaceSplitter");
+  QVERIFY(splitter != nullptr);
+  QCOMPARE(splitter->orientation(), Qt::Vertical);
+  QCOMPARE(splitter->sizes().size(), 2);
+  QVERIFY(splitter->sizes().front() > splitter->sizes().back());
+  auto *chart = manual.findChild<QWidget *>("manualTradingChart");
+  auto *history = manual.findChild<QTabWidget *>("manualTradingHistoryTabs");
+  QVERIFY(chart != nullptr);
+  QVERIFY(history != nullptr);
+  QVERIFY(chart->width() > history->width() / 2);
+  QVERIFY(chart->height() > history->height());
 }
 
 void MainWindowTest::shellShowsOnlyActionableMenuAndNoStaticStatus() {
