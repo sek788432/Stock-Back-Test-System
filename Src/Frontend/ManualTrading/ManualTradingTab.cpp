@@ -43,11 +43,14 @@ struct ManualTradingTab::State final {
   QPushButton *randomDay = nullptr;
   QLabel *status = nullptr;
   QDoubleSpinBox *capital = nullptr;
+  QDoubleSpinBox *cashPercent = nullptr;
   QDoubleSpinBox *stopLoss = nullptr;
   QDoubleSpinBox *takeProfit = nullptr;
   QSpinBox *quantity = nullptr;
+  QComboBox *sizeMode = nullptr;
   QPushButton *buy = nullptr;
   QPushButton *close = nullptr;
+  QPushButton *cancelOrder = nullptr;
   QPushButton *setProtection = nullptr;
   QPushButton *removeProtection = nullptr;
   QLabel *accountSummary = nullptr;
@@ -138,7 +141,21 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   state_->quantity->setAccessibleName(tr("Order quantity in whole shares"));
   state_->quantity->setRange(1, 1'000'000'000);
   state_->quantity->setValue(1);
+  state_->sizeMode = std::make_unique<QComboBox>(this).release();
+  state_->sizeMode->setObjectName("manualTradingSizeModeCombo");
+  state_->sizeMode->setAccessibleName(tr("Order size mode"));
+  state_->sizeMode->addItems({tr("Shares"), tr("% of cash")});
+  ticket->addWidget(state_->sizeMode);
   ticket->addWidget(state_->quantity);
+  state_->cashPercent = std::make_unique<QDoubleSpinBox>(this).release();
+  state_->cashPercent->setObjectName("manualTradingCashPercentSpinBox");
+  state_->cashPercent->setAccessibleName(tr("Percent of available cash"));
+  state_->cashPercent->setSuffix(" %");
+  state_->cashPercent->setDecimals(2);
+  state_->cashPercent->setRange(0.01, 100.00);
+  state_->cashPercent->setValue(100.00);
+  state_->cashPercent->setVisible(false);
+  ticket->addWidget(state_->cashPercent);
   state_->buy = std::make_unique<QPushButton>(tr("Buy"), this).release();
   state_->buy->setObjectName("manualTradingBuyButton");
   ticket->addWidget(state_->buy);
@@ -146,6 +163,10 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
       std::make_unique<QPushButton>(tr("Close Position"), this).release();
   state_->close->setObjectName("manualTradingCloseButton");
   ticket->addWidget(state_->close);
+  state_->cancelOrder =
+      std::make_unique<QPushButton>(tr("Cancel Working Order"), this).release();
+  state_->cancelOrder->setObjectName("manualTradingCancelOrderButton");
+  ticket->addWidget(state_->cancelOrder);
   state_->stopLoss = std::make_unique<QDoubleSpinBox>(this).release();
   state_->stopLoss->setObjectName("manualTradingStopLossSpinBox");
   state_->stopLoss->setAccessibleName(tr("Stop Loss price"));
@@ -199,6 +220,27 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
           &ManualTradingTab::submitProtection);
   connect(state_->removeProtection, &QPushButton::clicked, this,
           &ManualTradingTab::removeProtection);
+  connect(state_->cancelOrder, &QPushButton::clicked, this, [this] {
+    if (!state_->execution || !state_->orderPending) {
+      return;
+    }
+    const auto canceled = state_->execution->cancelWorkingOrder();
+    if (!canceled.ok()) {
+      state_->status->setText(tr("Order cancellation failed: %1")
+                                  .arg(QString::fromStdString(
+                                      canceled.error().message)));
+      return;
+    }
+    state_->orderPending = false;
+    updateAccountSummary();
+    state_->status->setText(tr("Working order canceled."));
+  });
+  connect(state_->sizeMode, qOverload<int>(&QComboBox::currentIndexChanged),
+          this, [this](const int index) {
+            const bool usePercent = index == 1;
+            state_->quantity->setVisible(!usePercent);
+            state_->cashPercent->setVisible(usePercent);
+          });
   const auto pauseForProtectionEdit = [this] {
     if (state_->updatingProtectionControls) {
       return;
@@ -279,8 +321,11 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   state_->step->setEnabled(false);
   state_->capital->setEnabled(true);
   state_->quantity->setEnabled(false);
+  state_->sizeMode->setEnabled(false);
+  state_->cashPercent->setEnabled(false);
   state_->buy->setEnabled(false);
   state_->close->setEnabled(false);
+  state_->cancelOrder->setEnabled(false);
   state_->stopLoss->setEnabled(false);
   state_->takeProfit->setEnabled(false);
   state_->setProtection->setEnabled(false);
@@ -399,6 +444,7 @@ void ManualTradingTab::onLoaded() {
   state_->play->setEnabled(true);
   state_->step->setEnabled(true);
   state_->quantity->setEnabled(true);
+  state_->sizeMode->setEnabled(true);
   state_->buy->setEnabled(true);
   updateAccountSummary();
   updateStatus();
@@ -434,8 +480,12 @@ void ManualTradingTab::submitBuy() {
   if (!state_->execution || state_->orderPending) {
     return;
   }
-  const auto accepted =
-      state_->execution->buy(static_cast<std::int64_t>(state_->quantity->value()));
+  const auto accepted = state_->sizeMode->currentIndex() == 0
+                            ? state_->execution->buy(static_cast<std::int64_t>(
+                                  state_->quantity->value()))
+                            : state_->execution->buyByCashPercent(
+                                  static_cast<std::int32_t>(std::llround(
+                                      state_->cashPercent->value() * 100.0)));
   if (!accepted.ok()) {
     state_->status->setText(tr("Buy rejected: %1")
                                 .arg(QString::fromStdString(
@@ -443,9 +493,19 @@ void ManualTradingTab::submitBuy() {
     return;
   }
   state_->orderPending = true;
+  state_->cashPercent->setEnabled(false);
+  state_->sizeMode->setEnabled(false);
+  const auto queued = state_->execution->snapshot();
+  const auto estimatedCost = static_cast<double>(
+                                 queued.reservedCashMicrodollars) /
+                             1'000'000.0;
   state_->buy->setEnabled(false);
   state_->close->setEnabled(false);
-  state_->status->setText(tr("Market buy queued for the next actual bar open."));
+  state_->cancelOrder->setEnabled(true);
+  state_->status->setText(
+      tr("Market buy queued: %1 shares, estimated cost $%2. It will be evaluated at the next actual bar open.")
+          .arg(static_cast<qlonglong>(queued.queuedQuantityShares))
+          .arg(estimatedCost, 0, 'f', 2));
 }
 
 void ManualTradingTab::submitClose() {
@@ -462,6 +522,11 @@ void ManualTradingTab::submitClose() {
   state_->orderPending = true;
   state_->buy->setEnabled(false);
   state_->close->setEnabled(false);
+  state_->stopLoss->setEnabled(false);
+  state_->takeProfit->setEnabled(false);
+  state_->setProtection->setEnabled(false);
+  state_->removeProtection->setEnabled(false);
+  state_->cancelOrder->setEnabled(true);
   state_->status->setText(tr("Market close queued for the next actual bar open."));
 }
 
@@ -553,6 +618,13 @@ void ManualTradingTab::updateAccountSummary() {
   } else {
     state_->stopLoss->setValue(0.0);
   }
+  if (account.hasWorkingOrder) {
+    summary += tr("\nWorking order: %1 shares · reserved $%2")
+                   .arg(static_cast<qlonglong>(account.queuedQuantityShares))
+                   .arg(static_cast<double>(account.reservedCashMicrodollars) /
+                            1'000'000.0,
+                        0, 'f', 2);
+  }
   if (account.takeProfitNanodollars.has_value()) {
     const auto price = static_cast<double>(
                            account.takeProfitNanodollars.value()) /
@@ -568,9 +640,16 @@ void ManualTradingTab::updateAccountSummary() {
   }
   state_->accountSummary->setText(summary);
   const bool canTrade = account.hasNextBar && !state_->orderPending;
-  state_->buy->setEnabled(canTrade && account.positionShares == 0);
+  state_->buy->setEnabled(canTrade && account.positionShares == 0 &&
+                          !account.hasWorkingOrder);
   state_->close->setEnabled(canTrade && account.positionShares > 0);
-  state_->quantity->setEnabled(canTrade && account.positionShares == 0);
+  state_->cancelOrder->setEnabled(canTrade && account.hasWorkingOrder);
+  const bool canSize = canTrade && account.positionShares == 0 &&
+                       !account.hasWorkingOrder;
+  state_->quantity->setEnabled(canSize && state_->sizeMode->currentIndex() == 0);
+  state_->sizeMode->setEnabled(canSize);
+  state_->cashPercent->setEnabled(canSize &&
+                                  state_->sizeMode->currentIndex() == 1);
   const bool canProtect = canTrade && account.positionShares > 0;
   state_->stopLoss->setEnabled(canProtect);
   state_->takeProfit->setEnabled(canProtect);

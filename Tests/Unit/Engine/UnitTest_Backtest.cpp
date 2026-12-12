@@ -134,7 +134,7 @@ TEST(ManualTradingExecutionTest, MarketOrdersFillOnNextActualOpenAndTrackPnl) {
 TEST(ManualTradingExecutionTest, RejectsInvalidAndUnaffordableOrdersWithoutFill) {
   auto execution = bte::engine::ManualTradingExecution::start(
       {makeBar(1, 100.0, 100.0), makeBar(2, 101.0, 101.0)}, 0U,
-      50'000'000);
+      100'500'000);
   ASSERT_TRUE(execution.ok());
 
   EXPECT_FALSE(execution.value()->buy(0).ok());
@@ -144,7 +144,7 @@ TEST(ManualTradingExecutionTest, RejectsInvalidAndUnaffordableOrdersWithoutFill)
   EXPECT_TRUE(rejected.value().lastOrderRejectedInsufficientCash);
   EXPECT_EQ(rejected.value().currentBarIndex, 1U);
   EXPECT_TRUE(rejected.value().account.fills.empty());
-  EXPECT_EQ(rejected.value().account.cashMicrodollars, 50'000'000);
+  EXPECT_EQ(rejected.value().account.cashMicrodollars, 100'500'000);
   EXPECT_EQ(rejected.value().account.positionShares, 0);
   EXPECT_EQ(rejected.value().account.status, bte::results::RunStatus::completed);
 }
@@ -210,6 +210,48 @@ TEST(ManualTradingExecutionTest,
   EXPECT_EQ(closed.value().account.fills.back().priceNanodollars,
             111'988'800'000);
   EXPECT_FALSE(closed.value().protectionAmbiguityWarning);
+}
+
+TEST(ManualTradingExecutionTest,
+     PercentSizingReservesAffordableWholeSharesAndCancelReleasesIt) {
+  auto execution = bte::engine::ManualTradingExecution::start(
+      {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 101.0),
+       makeBar(3, 100.0, 100.0)},
+      0U, 500'000'000);
+  ASSERT_TRUE(execution.ok());
+  EXPECT_FALSE(execution.value()->buyByCashPercent(0).ok());
+  EXPECT_FALSE(execution.value()->buyByCashPercent(10'001).ok());
+  ASSERT_TRUE(execution.value()->buyByCashPercent(10'000).ok());
+  auto queued = execution.value()->snapshot();
+  EXPECT_TRUE(queued.hasWorkingOrder);
+  EXPECT_EQ(queued.queuedQuantityShares, 4);
+  EXPECT_EQ(queued.reservedCashMicrodollars, 400'040'000);
+
+  ASSERT_TRUE(execution.value()->cancelWorkingOrder().ok());
+  queued = execution.value()->snapshot();
+  EXPECT_FALSE(queued.hasWorkingOrder);
+  EXPECT_EQ(queued.reservedCashMicrodollars, 0);
+  const auto advanced = execution.value()->advance();
+  ASSERT_TRUE(advanced.ok());
+  EXPECT_TRUE(advanced.value().account.fills.empty());
+  EXPECT_EQ(advanced.value().account.cashMicrodollars, 500'000'000);
+}
+
+TEST(ManualTradingExecutionTest,
+     FullCashPercentOrderUsesReservedCostAndFillsAtNextActualOpen) {
+  auto execution = bte::engine::ManualTradingExecution::start(
+      {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 101.0)}, 0U,
+      500'000'000);
+  ASSERT_TRUE(execution.ok());
+  ASSERT_TRUE(execution.value()->buyByCashPercent(10'000).ok());
+  const auto filled = execution.value()->advance();
+  ASSERT_TRUE(filled.ok());
+  ASSERT_EQ(filled.value().account.fills.size(), 1U);
+  EXPECT_EQ(filled.value().account.fills.front().quantityShares, 4);
+  EXPECT_EQ(filled.value().account.fills.front().priceNanodollars,
+            100'010'000'000);
+  EXPECT_EQ(filled.value().account.cashMicrodollars, 99'960'000);
+  EXPECT_FALSE(filled.value().hasWorkingOrder);
 }
 
 void expectNoPreRangeRecords(const bte::engine::BacktestResult &result,

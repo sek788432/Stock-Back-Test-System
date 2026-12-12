@@ -370,10 +370,16 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
           nullptr);
   QVERIFY(manual->findChild<QSpinBox *>("manualTradingQuantitySpinBox") !=
           nullptr);
+  QVERIFY(manual->findChild<QComboBox *>("manualTradingSizeModeCombo") !=
+          nullptr);
+  QVERIFY(manual->findChild<QDoubleSpinBox *>(
+              "manualTradingCashPercentSpinBox") != nullptr);
   QVERIFY(manual->findChild<QPushButton *>("manualTradingBuyButton") !=
           nullptr);
   QVERIFY(manual->findChild<QPushButton *>("manualTradingCloseButton") !=
           nullptr);
+  QVERIFY(manual->findChild<QPushButton *>(
+              "manualTradingCancelOrderButton") != nullptr);
   QVERIFY(manual->findChild<QDoubleSpinBox *>("manualTradingStopLossSpinBox") !=
           nullptr);
   QVERIFY(manual->findChild<QDoubleSpinBox *>(

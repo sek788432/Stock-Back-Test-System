@@ -177,6 +177,9 @@ struct ManualTradingSnapshot final {
   std::optional<std::int64_t> activeStopLossNanodollars;
   std::optional<std::int64_t> activeTakeProfitNanodollars;
   bool protectionAmbiguityWarning = false;
+  std::int64_t queuedQuantityShares = 0;
+  std::int64_t reservedCashMicrodollars = 0;
+  bool hasWorkingOrder = false;
   bool lastOrderRejectedInsufficientCash = false;
   bool hasNextBar = false;
 };
@@ -199,6 +202,8 @@ public:
   start(std::vector<core::Bar> bars, std::size_t startBarIndex,
         std::int64_t initialCapitalMicrodollars);
   [[nodiscard]] core::Result<void> buy(std::int64_t quantityShares);
+  [[nodiscard]] core::Result<void> buyByCashPercent(std::int32_t percentBasisPoints);
+  [[nodiscard]] core::Result<void> cancelWorkingOrder();
   [[nodiscard]] core::Result<void> closePosition();
   [[nodiscard]] core::Result<void>
   setProtection(std::optional<std::int64_t> stopLossNanodollars,

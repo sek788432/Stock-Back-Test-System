@@ -61,6 +61,9 @@ ManualTradingAccount toAccount(const engine::ManualTradingSnapshot &snapshot) {
   return {.cashMicrodollars = snapshot.account.cashMicrodollars,
           .equityMicrodollars = snapshot.account.equityMicrodollars,
           .positionShares = snapshot.account.positionShares,
+          .queuedQuantityShares = snapshot.queuedQuantityShares,
+          .reservedCashMicrodollars = snapshot.reservedCashMicrodollars,
+          .hasWorkingOrder = snapshot.hasWorkingOrder,
           .realizedPnlMicrodollars = snapshot.realizedPnlMicrodollars,
           .unrealizedPnlMicrodollars = snapshot.unrealizedPnlMicrodollars,
           .stopLossNanodollars = snapshot.activeStopLossNanodollars,
@@ -99,6 +102,15 @@ core::Result<std::unique_ptr<ManualTradingSession>> ManualTradingSession::start(
 core::Result<void>
 ManualTradingSession::buy(const std::int64_t quantityShares) {
   return impl_->execution->buy(quantityShares);
+}
+
+core::Result<void> ManualTradingSession::buyByCashPercent(
+    const std::int32_t percentBasisPoints) {
+  return impl_->execution->buyByCashPercent(percentBasisPoints);
+}
+
+core::Result<void> ManualTradingSession::cancelWorkingOrder() {
+  return impl_->execution->cancelWorkingOrder();
 }
 
 core::Result<void> ManualTradingSession::closePosition() {

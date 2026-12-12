@@ -1514,6 +1514,7 @@ namespace {
 struct ManualPendingOrder final {
   BacktestOrderSide side = BacktestOrderSide::buy;
   std::int64_t quantityShares = 0;
+  std::int64_t reservationMicrodollars = 0;
 };
 
 } // namespace
@@ -1584,9 +1585,82 @@ core::Result<void> ManualTradingExecution::buy(
     return core::makeError(core::ErrorCode::dataUnavailable,
                            "Manual Trading has no later bar for this order");
   }
+  const auto referencePrice = checkedPriceNanodollars(
+      impl_->bars[impl_->currentBarIndex].close);
+  if (!referencePrice.ok()) {
+    return referencePrice.error();
+  }
+  const auto estimatedFillPrice = buyPriceWithDefaultSlippage(
+      referencePrice.value());
+  if (!estimatedFillPrice.ok()) {
+    return estimatedFillPrice.error();
+  }
+  const auto estimatedCost =
+      moneyForWholeShares(estimatedFillPrice.value(), quantityShares);
+  if (!estimatedCost.ok()) {
+    return estimatedCost.error();
+  }
+  if (estimatedCost.value() > impl_->account.cashMicrodollars) {
+    return core::makeError(core::ErrorCode::insufficientCash,
+                           "Manual Trading buy exceeds available cash estimate");
+  }
   impl_->pendingOrder =
       ManualPendingOrder{.side = BacktestOrderSide::buy,
-                         .quantityShares = quantityShares};
+                         .quantityShares = quantityShares,
+                         .reservationMicrodollars = estimatedCost.value()};
+  return {};
+}
+
+core::Result<void> ManualTradingExecution::buyByCashPercent(
+    const std::int32_t percentBasisPoints) {
+  if (percentBasisPoints < 1 || percentBasisPoints > 10'000) {
+    return invalidArgument(
+        "Manual Trading cash percentage must be between 0.01% and 100.00%");
+  }
+  const auto cash = impl_->account.cashMicrodollars;
+  const auto wholeBudget = checkedMultiply(cash / 10'000, percentBasisPoints);
+  if (!wholeBudget.ok()) {
+    return wholeBudget.error();
+  }
+  const auto remainderBudget =
+      (cash % 10'000) * percentBasisPoints / 10'000;
+  const auto budget = checkedAdd(wholeBudget.value(), remainderBudget);
+  if (!budget.ok()) {
+    return budget.error();
+  }
+  const auto referencePrice = checkedPriceNanodollars(
+      impl_->bars[impl_->currentBarIndex].close);
+  if (!referencePrice.ok()) {
+    return referencePrice.error();
+  }
+  const auto estimatedFillPrice = buyPriceWithDefaultSlippage(
+      referencePrice.value());
+  if (!estimatedFillPrice.ok()) {
+    return estimatedFillPrice.error();
+  }
+  std::int64_t low = 0;
+  std::int64_t high = maximumStarterQuantityShares;
+  while (low < high) {
+    const auto midpoint = low + (high - low + 1) / 2;
+    const auto cost = moneyForWholeShares(estimatedFillPrice.value(), midpoint);
+    if (cost.ok() && cost.value() <= budget.value()) {
+      low = midpoint;
+    } else {
+      high = midpoint - 1;
+    }
+  }
+  if (low == 0) {
+    return invalidArgument(
+        "Manual Trading cash percentage rounds to zero shares");
+  }
+  return buy(low);
+}
+
+core::Result<void> ManualTradingExecution::cancelWorkingOrder() {
+  if (!impl_->pendingOrder.has_value()) {
+    return invalidArgument("Manual Trading has no working order to cancel");
+  }
+  impl_->pendingOrder.reset();
   return {};
 }
 
@@ -1602,7 +1676,8 @@ core::Result<void> ManualTradingExecution::closePosition() {
   }
   impl_->pendingOrder = ManualPendingOrder{
       .side = BacktestOrderSide::sell,
-      .quantityShares = impl_->account.positionShares};
+      .quantityShares = impl_->account.positionShares,
+      .reservationMicrodollars = 0};
   return {};
 }
 
@@ -1835,6 +1910,14 @@ ManualTradingSnapshot ManualTradingExecution::snapshot() const {
           .activeStopLossNanodollars = impl_->stopLossNanodollars,
           .activeTakeProfitNanodollars = impl_->takeProfitNanodollars,
           .protectionAmbiguityWarning = impl_->protectionAmbiguityWarning,
+          .queuedQuantityShares = impl_->pendingOrder.has_value()
+                                      ? impl_->pendingOrder->quantityShares
+                                      : 0,
+          .reservedCashMicrodollars = impl_->pendingOrder.has_value()
+                                          ? impl_->pendingOrder
+                                                ->reservationMicrodollars
+                                          : 0,
+          .hasWorkingOrder = impl_->pendingOrder.has_value(),
           .lastOrderRejectedInsufficientCash =
               impl_->lastOrderRejectedInsufficientCash,
           .hasNextBar =

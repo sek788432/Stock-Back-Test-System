@@ -30,6 +30,9 @@ struct ManualTradingAccount final {
   std::int64_t cashMicrodollars = 0;
   std::int64_t equityMicrodollars = 0;
   std::int64_t positionShares = 0;
+  std::int64_t queuedQuantityShares = 0;
+  std::int64_t reservedCashMicrodollars = 0;
+  bool hasWorkingOrder = false;
   std::int64_t realizedPnlMicrodollars = 0;
   std::int64_t unrealizedPnlMicrodollars = 0;
   std::optional<std::int64_t> stopLossNanodollars;
@@ -56,6 +59,8 @@ public:
   start(std::vector<core::Bar> bars, std::size_t startBarIndex,
         std::int64_t initialCapitalMicrodollars);
   [[nodiscard]] core::Result<void> buy(std::int64_t quantityShares);
+  [[nodiscard]] core::Result<void> buyByCashPercent(std::int32_t percentBasisPoints);
+  [[nodiscard]] core::Result<void> cancelWorkingOrder();
   [[nodiscard]] core::Result<void> closePosition();
   [[nodiscard]] core::Result<void>
   setProtection(std::optional<std::int64_t> stopLossNanodollars,

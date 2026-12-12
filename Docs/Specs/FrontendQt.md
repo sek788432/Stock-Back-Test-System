@@ -384,9 +384,13 @@ date resolution stay in Bindings. The chart labels blind bars with relative
 days and its accessible chart summary uses a relative bar ordinal. The page
 also provides a whole-share long-only order ticket. Buy and full-position Close
 commands are admitted at the latest reached close and use the next actual bar
-open with the existing adverse-slippage policy. The account panel reports
-fixed-point cash, equity, position shares, and realized/unrealized P&L from the
-Bindings adapter over the Engine. The setup locks after the session starts.
+open with the existing adverse-slippage policy. Buy sizing accepts whole shares
+or a percentage of available cash; percentage size floors to the largest
+affordable whole-share amount using the reached close plus estimated slippage
+and reserves that estimate. A working market order can be canceled before the
+next bar. The account panel reports fixed-point cash, equity, position shares,
+and realized/unrealized P&L from the Bindings adapter over the Engine. The setup
+locks after the session starts.
 Account state currently exists only in memory. Numeric Stop Loss and Take Profit
 controls accept cents and apply protection from the next actual bar; edits pause
 playback, invalid changes preserve the prior accepted levels, and removal is
