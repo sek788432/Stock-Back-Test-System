@@ -1,4 +1,5 @@
 #include "Bte/Frontend/BacktestTab.h"
+#include <QtCore/qjsonvalue.h>
 
 #include "BacktestSnapshotSummaryWorker.h"
 #include "DesktopTabStyle.h"
@@ -28,7 +29,6 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLayout>
@@ -53,6 +53,7 @@
 #include <QtCore/Qt>
 #include <QtCore/qbytearray.h>
 #include <QtCore/qchar.h>
+#include <QtCore/qjsondocument.h>
 #include <QtCore/qtenvironmentvariables.h>
 #include <QtCore/qtimezone.h>
 #include <QtGlobal>
@@ -2109,7 +2110,7 @@ void BacktestTab::handleBacktestFinished(
     emptyState->setVisible(true);
     if (runState_->runFromStrategy) {
       runState_->runFromStrategy = false;
-      emit pythonRunUpdated(status->text(), message, false);
+      emit pythonRunUpdated(status->text(), false, message);
     }
     beginDraftRefresh();
     return;
@@ -2213,7 +2214,7 @@ void BacktestTab::handleBacktestFinished(
   }
   if (runState_->runFromStrategy) {
     runState_->runFromStrategy = false;
-    emit pythonRunUpdated(status->text(), diagnostics, false);
+    emit pythonRunUpdated(status->text(), false, diagnostics);
   }
 }
 
@@ -2536,19 +2537,19 @@ void BacktestTab::runPythonStrategy(QString sourceUtf8,
                                     QString canonicalParametersJson) {
   if (runState_->watcher.isRunning() ||
       runState_->verificationWatcher.isRunning()) {
-    emit pythonRunUpdated(tr("Another Backtest is already running"), {}, false);
+    emit pythonRunUpdated(tr("Another Backtest is already running"), false, {});
     return;
   }
   if (!runState_->dataSourceReady) {
     emit pythonRunUpdated(
-        tr("Cannot run — configure a data snapshot in Backtest first"), {},
-        false);
+        tr("Cannot run — configure a data snapshot in Backtest first"), false,
+        {});
     return;
   }
   auto *run = findChild<QPushButton *>("backtestRunButton");
   if (run == nullptr || !run->isEnabled()) {
     emit pythonRunUpdated(
-        tr("Cannot run — another Backtest operation is active"), {}, false);
+        tr("Cannot run — another Backtest operation is active"), false, {});
     return;
   }
   auto *symbol = findChild<QComboBox *>("backtestSymbolCombo");
@@ -2562,7 +2563,7 @@ void BacktestTab::runPythonStrategy(QString sourceUtf8,
   if (!runState_->strategyRunStarted) {
     runState_->runFromStrategy = false;
   }
-  emit pythonRunUpdated(status->text(), {}, runState_->strategyRunStarted);
+  emit pythonRunUpdated(status->text(), runState_->strategyRunStarted, {});
 }
 
 void BacktestTab::cancelPythonRun() {

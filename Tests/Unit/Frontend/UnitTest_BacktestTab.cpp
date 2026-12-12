@@ -2480,7 +2480,7 @@ void BacktestTabTest::strategyPageRunUsesBacktestSelectionAndReturnsOutput() {
   tab.runPythonStrategy("source", "{}");
   QVERIFY(bte::test::waitUntil(
       [&updates, &calls] { return calls.load() == 1 && updates.size() >= 2; }));
-  QVERIFY(updates.last().at(1).toString().contains("stdout:\nhello"));
+  QVERIFY(updates.last().at(2).toString().contains("stdout:\nhello"));
 }
 
 void BacktestTabTest::strategyPageRunCanBeCanceled() {
@@ -2504,7 +2504,7 @@ void BacktestTabTest::strategyPageRunCanBeCanceled() {
   tab.cancelPythonRun();
   QVERIFY(bte::test::waitUntil([&canceled, &updates] {
     return canceled.load() && updates.size() >= 2 &&
-           !updates.last().at(2).toBool();
+           !updates.last().at(1).toBool();
   }));
 }
 

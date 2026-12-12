@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include <QDateTime>
 
 #include "Bte/Frontend/BacktestTab.h"
 #include "Bte/Frontend/ReplayTab.h"

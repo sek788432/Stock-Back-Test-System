@@ -1,4 +1,5 @@
 #include "Bte/Frontend/StrategyTab.h"
+#include <initializer_list>
 
 #include "Bte/Core/CanonicalJson.h"
 #include "Bte/Core/Digest.h"
@@ -31,7 +32,6 @@
 #include <QTextBrowser>
 #include <QTimer>
 #include <QToolButton>
-#include <QVBoxLayout>
 #include <QVariant>
 #include <QWidget>
 #include <QtConcurrent/QtConcurrentRun>
@@ -40,7 +40,6 @@
 #include <QtCore/qcoreapplication.h>
 #include <QtCore/qfiledevice.h>
 #include <QtCore/qiodevice.h>
-#include <QtCore/qsize.h>
 #include <QtGlobal>
 #include <cstdint>
 #include <exception>
@@ -1224,8 +1223,8 @@ std::string StrategyTab::canonicalParametersJson() const {
   return canonical.ok() ? canonical.value() : std::string{};
 }
 
-void StrategyTab::showRunUpdate(const QString &status,
-                                const QString &diagnostics, const bool active) {
+void StrategyTab::showRunUpdate(const QString &status, const bool active,
+                                const QString &diagnostics) {
   state_->runActive = active;
   state_->run->setEnabled(!active);
   state_->validate->setEnabled(!active);

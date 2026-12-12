@@ -1,4 +1,5 @@
 #include "Bte/Frontend/ReplayTab.h"
+#include "Bte/Core/Time.h"
 
 #include "ResultRecoveryNoticeLabel.h"
 

@@ -3,6 +3,7 @@
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QRectF>
+#include <QString>
 #include <QWidget>
 
 #include <memory>
@@ -29,6 +30,7 @@ private:
   void updateLineNumberArea(const QRect &rect, int verticalDelta);
   void resizeEvent(QResizeEvent *event) override;
   void findNext();
+  void unindentSelection();
   QString searchText_;
   void keyPressEvent(QKeyEvent *event) override;
 

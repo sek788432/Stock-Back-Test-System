@@ -1446,7 +1446,7 @@ void StrategyTabTest::ignoresRunOutputAfterDraftChanges() {
   QTest::mouseClick(run, Qt::LeftButton);
   editor->setPlainText("second source");
   const auto currentStatus = status->text();
-  tab.showRunUpdate("Completed", "old output");
+  tab.showRunUpdate("Completed", false, "old output");
   QCOMPARE(status->text(), currentStatus);
   QVERIFY(!diagnostics->toPlainText().contains("old output"));
 }
@@ -1460,13 +1460,13 @@ void StrategyTabTest::cancelRequestsActiveStrategyRunCancellation() {
   auto *run = tab.findChild<QPushButton *>("pythonStrategyRunButton");
   auto *check = tab.findChild<QPushButton *>("pythonStrategyValidateButton");
   QSignalSpy canceled{&tab, &bte::frontend::StrategyTab::cancelRunRequested};
-  tab.showRunUpdate("Running", {}, true);
+  tab.showRunUpdate("Running", true, {});
   QVERIFY(cancel->isEnabled());
   QVERIFY(!run->isEnabled());
   QVERIFY(!check->isEnabled());
   QTest::mouseClick(cancel, Qt::LeftButton);
   QCOMPARE(canceled.size(), 1);
-  tab.showRunUpdate("Canceled", {}, false);
+  tab.showRunUpdate("Canceled", false, {});
   QVERIFY(run->isEnabled());
   QVERIFY(check->isEnabled());
 }
