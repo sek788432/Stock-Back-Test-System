@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "Bte/Frontend/BacktestTab.h"
+#include "Bte/Frontend/ManualTradingTab.h"
 #include "Bte/Frontend/ReplayTab.h"
 #include "Bte/Frontend/ResultsTab.h"
 #include "Bte/Frontend/StrategyTab.h"
@@ -46,6 +47,7 @@ private slots:
   void backtestControlsStayClusteredInTallApplicationWindow();
   void strategyPrimaryActionMeetsContrastTargetsInsideAppShell();
   void exposesOnlyApprovedApplicationPages();
+  void manualTradingPageExposesStartAndPlaybackControls();
   void shellShowsOnlyActionableMenuAndNoStaticStatus();
   void applicationQuitUsesCloseGuard();
   void libraryPagesExplainCurrentDeliveryStatus();
@@ -335,14 +337,41 @@ void MainWindowTest::exposesOnlyApprovedApplicationPages() {
 
   const auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
   QVERIFY(tabs != nullptr);
-  const auto expectedTabs = std::array{QString{"Script"}, QString{"Backtest"},
-                                       QString{"Results"}, QString{"Replay"}};
+  const auto expectedTabs = std::array{
+      QString{"Script"}, QString{"Backtest"}, QString{"Manual Trading"},
+      QString{"Results"}, QString{"Replay"}};
 
   QCOMPARE(tabs->count(), static_cast<int>(expectedTabs.size()));
   for (auto index = 0; index < tabs->count(); ++index) {
     QCOMPARE(tabs->tabText(index),
              expectedTabs.at(static_cast<std::size_t>(index)));
   }
+}
+
+void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
+  const bte::app::MainWindow window;
+  const auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
+  QVERIFY(tabs != nullptr);
+  auto *manual = window.findChild<bte::frontend::ManualTradingTab *>(
+      "manualTradingTab");
+  QVERIFY(manual != nullptr);
+  QVERIFY(tabs->indexOf(manual) >= 0);
+  QVERIFY(manual->findChild<QComboBox *>("manualTradingSymbolCombo") !=
+          nullptr);
+  QVERIFY(manual->findChild<QDateEdit *>("manualTradingStartDateEdit") !=
+          nullptr);
+  QVERIFY(manual->findChild<QPushButton *>("manualTradingSelectDateButton") !=
+          nullptr);
+  QVERIFY(manual->findChild<QPushButton *>("manualTradingRandomDayButton") !=
+          nullptr);
+  const auto *play =
+      manual->findChild<QPushButton *>("manualTradingPlayButton");
+  const auto *step =
+      manual->findChild<QPushButton *>("manualTradingStepButton");
+  QVERIFY(play != nullptr);
+  QVERIFY(step != nullptr);
+  QVERIFY(!play->isEnabled());
+  QVERIFY(!step->isEnabled());
 }
 
 void MainWindowTest::shellShowsOnlyActionableMenuAndNoStaticStatus() {
@@ -427,7 +456,7 @@ void MainWindowTest::libraryPagesExplainCurrentDeliveryStatus() {
   const auto *strategies =
       qobject_cast<bte::frontend::StrategyTab *>(tabs->widget(0));
   const auto *results =
-      qobject_cast<bte::frontend::ResultsTab *>(tabs->widget(2));
+      qobject_cast<bte::frontend::ResultsTab *>(tabs->widget(3));
 
   QVERIFY(strategies != nullptr);
   QVERIFY(strategies->findChild<QPlainTextEdit *>(

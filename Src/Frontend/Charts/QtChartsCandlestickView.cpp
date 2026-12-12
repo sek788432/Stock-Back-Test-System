@@ -740,6 +740,16 @@ void QtChartsCandlestickView::setEmptyStateMessage(const QString &message) {
   updateAccessibleSummary();
 }
 
+void QtChartsCandlestickView::setBlindDateMask(
+    const bool enabled, const std::size_t startingBarIndex) {
+  blindDateMask_ = enabled;
+  blindStartingBarIndex_ = bars_.empty()
+                               ? 0U
+                               : std::min(startingBarIndex, bars_.size() - 1U);
+  updateAccessibleSummary();
+  arrangeUtcTimeLabels();
+}
+
 void QtChartsCandlestickView::updateAccessibleSummary() {
   const auto reachedEnd = toSlotCoordinate(presentedBarCount_);
   const auto reachedCount = [reachedEnd](const std::vector<QPointF> &points) {
@@ -762,10 +772,21 @@ void QtChartsCandlestickView::updateAccessibleSummary() {
   } else {
     emptyStateLabel_->setVisible(false);
     const auto &bar = bars_.at(presentedBarCount_ - 1);
-    const auto timestamp =
-        QDateTime::fromMSecsSinceEpoch(
-            static_cast<qint64>(toEpochMilliseconds(bar.ts)), QTimeZone::UTC)
-            .toString("yyyy-MM-dd HH:mm 'UTC'");
+    const auto timestamp = [&] {
+      if (blindDateMask_) {
+        const auto origin = std::chrono::floor<std::chrono::days>(
+            bars_.at(blindStartingBarIndex_).ts);
+        const auto current = std::chrono::floor<std::chrono::days>(bar.ts);
+        const auto relativeDay = (current - origin).count();
+        return tr("Day %1, bar %2")
+            .arg(relativeDay)
+            .arg(static_cast<qulonglong>(presentedBarCount_));
+      }
+      return QDateTime::fromMSecsSinceEpoch(
+                 static_cast<qint64>(toEpochMilliseconds(bar.ts)),
+                 QTimeZone::UTC)
+          .toString("yyyy-MM-dd HH:mm 'UTC'");
+    }();
     const auto fillDescription = [this] {
       if (buyFillCount_ == 0U && sellFillCount_ == 0U) {
         return tr("Reached bars contain no buy or sell fills.");
@@ -899,12 +920,21 @@ void QtChartsCandlestickView::arrangeUtcTimeLabels() {
                              : (visible.end - visible.first - 1) *
                                    static_cast<std::size_t>(index) /
                                    static_cast<std::size_t>(labelCount - 1));
-    label->setText(
-        QDateTime::fromMSecsSinceEpoch(
-            static_cast<qint64>(toEpochMilliseconds(bars_.at(slot).ts)),
-            QTimeZone::UTC)
-            .toString(format) +
-        " UTC");
+    if (blindDateMask_) {
+      const auto origin = std::chrono::floor<std::chrono::days>(
+          bars_.at(blindStartingBarIndex_).ts);
+      const auto relativeDay =
+          (std::chrono::floor<std::chrono::days>(bars_.at(slot).ts) - origin)
+              .count();
+      label->setText(tr("Day %1").arg(relativeDay));
+    } else {
+      label->setText(
+          QDateTime::fromMSecsSinceEpoch(
+              static_cast<qint64>(toEpochMilliseconds(bars_.at(slot).ts)),
+              QTimeZone::UTC)
+              .toString(format) +
+          " UTC");
+    }
     const auto center =
         volumeChart_->mapToPosition({toSlotCoordinate(slot), 0.0}, volume_).x();
     const auto textWidth = label->boundingRect().width();

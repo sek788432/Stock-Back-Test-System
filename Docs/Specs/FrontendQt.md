@@ -3,7 +3,8 @@
 > **Status:** Partially implemented. The current application contains the
 > Script editor and first-milestone Python authoring workflow, the limited
 > starter and Selectable Conditions Backtest workflows, Python Validate/Run/
-> Cancel/Verify controls, Results management, and Replay. Python execution is
+> Cancel/Verify controls, Manual Trading start-day playback, Results management,
+> and Replay. Python execution is
 > implemented behind the managed-runtime contract. The optional macOS Apple
 > Silicon build bundles the pinned profile; the default developer build omits
 > it. Complete Results management, broader engine workflows, signed installer
@@ -368,6 +369,22 @@ result list reaches the details viewport before the focus sequence returns to
 the toolbar.
 
 ---
+
+### 2.5 Manual Trading tab — start-day playback slice
+
+The current shell contains **Manual Trading**. Its initial vertical slice
+asynchronously loads one symbol's immutable `ohlcv-1h` snapshot, resolves
+**Select Date** to the first actual data-day bar on or after the requested UTC
+date, or chooses **Random Day (Blind)** uniformly across distinct eligible UTC
+data days. An eligible start has at least one later actual bar. Empty,
+unsupported, or exhausted selections display a status and do not enable
+playback. **Step** reveals one more actual bar. **Play/Pause** uses 1×, 2× or 5×
+presentation speed and reveals only the reached prefix. Snapshot loading and
+date resolution stay in Bindings. The chart labels blind bars with relative
+days and its accessible chart summary uses a relative bar ordinal. This initial
+slice does not provide account orders, trade-history storage, indicator
+overlays, session recovery, or blind masking across Results and generic Replay.
+Those capabilities remain planned until implemented and verified.
 
 ## 3. View-model seam
 

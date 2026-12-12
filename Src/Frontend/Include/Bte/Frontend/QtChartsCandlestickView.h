@@ -53,6 +53,7 @@ public:
   void appendMarkers(std::span<const ChartMarker> markers) override;
   void clearMarkers() override;
   void setEmptyStateMessage(const QString &message);
+  void setBlindDateMask(bool enabled, std::size_t startingBarIndex = 0);
 
   [[nodiscard]] std::size_t candleCount() const noexcept;
   [[nodiscard]] std::size_t volumePointCount() const noexcept;
@@ -108,6 +109,8 @@ private:
   std::unique_ptr<QGraphicsRectItem> futureVolumeMask_;
   std::array<QGraphicsSimpleTextItem *, 5> utcTimeLabels_{};
   bool dailyTimeframe_ = false;
+  bool blindDateMask_ = false;
+  std::size_t blindStartingBarIndex_ = 0;
   ReplayBarViewport viewport_;
   double lastPlotWidth_ = 0.0;
   double lastPlotHeight_ = 0.0;

@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "Bte/Frontend/BacktestTab.h"
+#include "Bte/Frontend/ManualTradingTab.h"
 #include "Bte/Frontend/ReplayTab.h"
 #include "Bte/Frontend/ResultsTab.h"
 #include "Bte/Frontend/StrategyTab.h"
@@ -12,6 +13,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QObject>
+#include <QStandardPaths>
 #include <QPushButton>
 #include <QString>
 #include <QtCore/Qt>
@@ -177,6 +179,26 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   shareDate("backtestEndDateEdit", "pythonStrategyEndDateEdit");
 
   auto *results = std::make_unique<frontend::ResultsTab>(tabs_).release();
+  const auto appData =
+      QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+  auto *manualTrading = std::make_unique<frontend::ManualTradingTab>(
+                            qEnvironmentVariable("BTE_DATA_STORE",
+                                                 appData + "/Data")
+                                .toStdString(),
+                            qEnvironmentVariable("BTE_DATA_SNAPSHOT_ID")
+                                .toStdString(),
+                            tabs_)
+                            .release();
+  QStringList manualSymbols;
+  for (auto index = 0; index < backtestSymbol->count(); ++index) {
+    manualSymbols.push_back(backtestSymbol->itemText(index));
+  }
+  manualTrading->setSymbols(manualSymbols);
+  manualTrading->setSelectedSymbol(backtestSymbol->currentText());
+  QObject::connect(backtestSymbol, &QComboBox::currentTextChanged,
+                   manualTrading,
+                   &frontend::ManualTradingTab::setSelectedSymbol);
+  tabs_->addTab(manualTrading, tr("Manual Trading"));
   const auto resultsIndex = tabs_->addTab(results, tr("Results"));
   auto *replay = std::make_unique<frontend::ReplayTab>(tabs_).release();
   const auto replayIndex = tabs_->addTab(replay, tr("Replay"));

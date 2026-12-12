@@ -113,6 +113,7 @@ private slots:
   void emptyWindowRendersSafely();
   void chartLegendAndAxisTitleUseReadableTextColors();
   void accessibleDescriptionTracksReachedBarAndMixedFills();
+  void blindDateMaskUsesRelativeDayAndBarLabels();
   void emptyChartGuidesTheUserUntilTheFirstReachedBar();
   void tinyLayoutHidesPreviouslyVisibleVolumeBarsSafely();
   void setBarWindowReplacesCandles();
@@ -159,6 +160,21 @@ private slots:
   void resizingKeepsPriceAndVolumeTimestampsAligned();
   void dailyTimeframeUsesDateTicksAndKeepsVolumeAligned();
 };
+
+void QtChartsCandlestickViewTest::blindDateMaskUsesRelativeDayAndBarLabels() {
+  bte::frontend::QtChartsCandlestickView view;
+  const std::array bars{makeBar(2, 10.0, 11.0), makeBar(3, 11.0, 12.0)};
+  view.setBarWindow(bars);
+  view.setReachedBarCount(2U);
+  view.setBlindDateMask(true, 0U);
+
+  QVERIFY(view.accessibleDescription().contains("Day 1"));
+  QVERIFY(view.accessibleDescription().contains("bar 2"));
+  QVERIFY(!view.accessibleDescription().contains("2024-01-03"));
+
+  view.setBlindDateMask(false);
+  QVERIFY(view.accessibleDescription().contains("2024-01-03"));
+}
 
 void QtChartsCandlestickViewTest::oneBarHourlyTicksIncludeUtcHour() {
   bte::frontend::QtChartsCandlestickView view;
