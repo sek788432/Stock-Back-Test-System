@@ -22,6 +22,7 @@
 #include <QLockFile>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
@@ -32,10 +33,12 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTest>
+#include <QToolButton>
 #include <QTimer>
 #include <QWidget>
 
 #include <array>
+#include <algorithm>
 #include <filesystem>
 #include <memory>
 
@@ -369,6 +372,14 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
           nullptr);
   QVERIFY(manual->findChild<QPushButton *>("manualTradingRandomDayButton") !=
           nullptr);
+  const auto *indicators = manual->findChild<QToolButton *>(
+      "manualTradingIndicatorsButton");
+  QVERIFY(indicators != nullptr);
+  QVERIFY(indicators->menu() != nullptr);
+  const auto indicatorActions = indicators->menu()->actions();
+  QCOMPARE(indicatorActions.size(), 7);
+  QVERIFY(std::all_of(indicatorActions.begin(), indicatorActions.end(),
+                      [](const auto *action) { return action->isCheckable(); }));
   QVERIFY(manual->findChild<QDoubleSpinBox *>("manualTradingCapitalSpinBox") !=
           nullptr);
   QVERIFY(manual->findChild<QSpinBox *>("manualTradingQuantitySpinBox") !=

@@ -732,11 +732,11 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   chartCanvasLayout->addWidget(emptyStateLabel_, 0, 0);
   priceStackLayout->addWidget(chartCanvas, 1);
 
-  auto *layout = std::make_unique<QVBoxLayout>(this).release();
-  layout->setContentsMargins(0, 0, 0, 0);
-  layout->setSpacing(0);
-  layout->addWidget(priceStack, 4);
-  layout->addWidget(volumeChartView_, 1);
+  chartStackLayout_ = std::make_unique<QVBoxLayout>(this).release();
+  chartStackLayout_->setContentsMargins(0, 0, 0, 0);
+  chartStackLayout_->setSpacing(0);
+  chartStackLayout_->addWidget(priceStack, 4);
+  chartStackLayout_->addWidget(volumeChartView_, 1);
 
   markerLayer_ = std::make_unique<TradeMarkerLayer>(*chart_, *axisX_, *axisY_);
   volumeBarLayer_ = std::make_unique<VolumeBarLayer>(
@@ -821,6 +821,187 @@ void QtChartsCandlestickView::setProtectionPrices(
   refreshProtectionSeries();
 }
 
+void QtChartsCandlestickView::setIndicatorSeries(
+    std::string seriesId, std::string paneId, const QString &name,
+    const std::span<const QPointF> points,
+    const std::optional<std::pair<double, double>> fixedRange) {
+  removeIndicatorSeries(seriesId);
+  QChart *targetChart = chart_;
+  QAbstractAxis *targetAxisX = axisX_;
+  QValueAxis *targetAxisY = axisY_;
+  const auto paneKey = paneId;
+  if (paneId != "price") {
+    auto pane = indicatorPanes_.find(paneId);
+    if (pane == indicatorPanes_.end()) {
+      auto *paneChart = std::make_unique<QChart>().release();
+      paneChart->setTitle(QString::fromStdString(paneId));
+      paneChart->setTitleBrush(QColor{198, 220, 239});
+      paneChart->setBackgroundBrush(QColor{6, 18, 28});
+      paneChart->setPlotAreaBackgroundBrush(QColor{7, 21, 33});
+      paneChart->setPlotAreaBackgroundVisible(true);
+      paneChart->setMargins(QMargins{0, 0, 110, 0});
+      paneChart->legend()->hide();
+      auto *paneAxisX = std::make_unique<QValueAxis>(paneChart).release();
+      auto *paneAxisY = std::make_unique<QValueAxis>(paneChart).release();
+      paneAxisX->setLabelsVisible(false);
+      paneAxisX->setGridLineColor(QColor{31, 51, 70});
+      paneAxisY->setLabelsColor(QColor{198, 220, 239});
+      paneAxisY->setGridLineColor(QColor{31, 51, 70});
+      paneChart->addAxis(paneAxisX, Qt::AlignBottom);
+      paneChart->addAxis(paneAxisY, Qt::AlignLeft);
+      auto *paneView = std::make_unique<QChartView>(paneChart, this).release();
+      paneView->setMinimumHeight(110);
+      paneView->setRenderHint(QPainter::Antialiasing);
+      paneView->setStyleSheet("background-color: #06121d; border: 0;");
+      paneView->setFrameShape(QFrame::NoFrame);
+      chartStackLayout_->insertWidget(
+          chartStackLayout_->indexOf(volumeChartView_), paneView, 1);
+      IndicatorPaneState state{.chart = paneChart,
+                               .view = paneView,
+                               .axisX = paneAxisX,
+                               .axisY = paneAxisY,
+                               .fixedRange = fixedRange};
+      pane = indicatorPanes_.emplace(std::move(paneId), state).first;
+      connect(axisX_, &QDateTimeAxis::rangeChanged, paneAxisX,
+              [this, paneAxisX, paneKey](const QDateTime &minimum,
+                                         const QDateTime &maximum) {
+                paneAxisX->setRange(
+                    static_cast<double>(minimum.toMSecsSinceEpoch()),
+                    static_cast<double>(maximum.toMSecsSinceEpoch()));
+                updateIndicatorPaneRange(paneKey);
+              });
+      paneAxisX->setRange(
+          static_cast<double>(axisX_->min().toMSecsSinceEpoch()),
+          static_cast<double>(axisX_->max().toMSecsSinceEpoch()));
+    } else if (fixedRange.has_value()) {
+      pane->second.fixedRange = fixedRange;
+    }
+    targetChart = pane->second.chart;
+    targetAxisX = pane->second.axisX;
+    targetAxisY = pane->second.axisY;
+  }
+  auto *series = std::make_unique<QLineSeries>(targetChart).release();
+  series->setObjectName(QString::fromStdString(seriesId));
+  series->setName(name);
+  static const std::array<QColor, 8> colors{
+      QColor{96, 165, 250}, QColor{251, 191, 36}, QColor{192, 132, 252},
+      QColor{52, 211, 153}, QColor{248, 113, 113}, QColor{34, 211, 238},
+      QColor{251, 146, 60}, QColor{244, 114, 182}};
+  const auto colorIndex = indicatorSeries_.size() % colors.size();
+  series->setColor(colors.at(colorIndex));
+  series->setPen(QPen{series->color(), 1.6});
+  auto values = QList<QPointF>{};
+  values.reserve(static_cast<qsizetype>(points.size()));
+  for (const auto &point : points) {
+    values.append(point);
+  }
+  series->replace(values);
+  targetChart->addSeries(series);
+  series->attachAxis(targetAxisX);
+  series->attachAxis(targetAxisY);
+  indicatorSeries_.emplace(
+      std::move(seriesId),
+      IndicatorSeriesState{.series = series,
+                           .paneId = paneKey == "price" ? std::string{}
+                                                         : paneKey});
+  if (targetChart != chart_) {
+    setIndicatorPaneVisible(paneKey, true);
+    updateIndicatorPaneRange(paneKey);
+  }
+}
+
+void QtChartsCandlestickView::appendIndicatorPoint(
+    const std::string_view seriesId, const QPointF &point) {
+  const auto found = indicatorSeries_.find(std::string{seriesId});
+  if (found == indicatorSeries_.end()) {
+    return;
+  }
+  found->second.series->append(point);
+  if (!found->second.paneId.empty()) {
+    const auto pane = indicatorPanes_.find(found->second.paneId);
+    if (pane != indicatorPanes_.end() &&
+        !pane->second.fixedRange.has_value() &&
+        point.x() >= pane->second.axisX->min() &&
+        point.x() <= pane->second.axisX->max()) {
+      auto minimum = pane->second.axisY->min();
+      auto maximum = pane->second.axisY->max();
+      if (point.y() < minimum || point.y() > maximum) {
+        const auto padding = std::max(1.0, std::fabs(point.y()) * 0.02);
+        pane->second.axisY->setRange(std::min(minimum, point.y() - padding),
+                                     std::max(maximum, point.y() + padding));
+      }
+    }
+  }
+}
+
+void QtChartsCandlestickView::removeIndicatorSeries(
+    const std::string_view seriesId) {
+  const auto found = indicatorSeries_.find(std::string{seriesId});
+  if (found == indicatorSeries_.end()) {
+    return;
+  }
+  const auto paneId = found->second.paneId;
+  auto *parentChart = found->second.series->chart();
+  auto removedSeries = std::unique_ptr<QLineSeries>{found->second.series};
+  parentChart->removeSeries(removedSeries.get());
+  removedSeries.reset();
+  indicatorSeries_.erase(found);
+  if (!paneId.empty()) {
+    const bool hasSeries = std::any_of(
+        indicatorSeries_.begin(), indicatorSeries_.end(),
+        [&paneId](const auto &entry) { return entry.second.paneId == paneId; });
+    if (!hasSeries) {
+      const auto pane = indicatorPanes_.find(paneId);
+      if (pane != indicatorPanes_.end()) {
+        chartStackLayout_->removeWidget(pane->second.view);
+        auto removedView = std::unique_ptr<QChartView>{pane->second.view};
+        removedView.reset();
+        indicatorPanes_.erase(pane);
+      }
+    } else {
+      updateIndicatorPaneRange(paneId);
+    }
+  }
+}
+
+void QtChartsCandlestickView::setIndicatorPaneVisible(
+    const std::string_view paneId, const bool visible) {
+  const auto pane = indicatorPanes_.find(std::string{paneId});
+  if (pane != indicatorPanes_.end()) {
+    pane->second.view->setVisible(visible);
+  }
+}
+
+void QtChartsCandlestickView::updateIndicatorPaneRange(
+    const std::string_view paneId) {
+  const auto pane = indicatorPanes_.find(std::string{paneId});
+  if (pane == indicatorPanes_.end()) {
+    return;
+  }
+  if (pane->second.fixedRange.has_value()) {
+    pane->second.axisY->setRange(pane->second.fixedRange->first,
+                                 pane->second.fixedRange->second);
+    return;
+  }
+  const auto minimumX = pane->second.axisX->min();
+  const auto maximumX = pane->second.axisX->max();
+  auto minimumY = std::numeric_limits<double>::max();
+  auto maximumY = std::numeric_limits<double>::lowest();
+  for (auto *series : pane->second.chart->series()) {
+    for (const auto &point : static_cast<QLineSeries *>(series)->points()) {
+      if (point.x() >= minimumX && point.x() <= maximumX) {
+        minimumY = std::min(minimumY, point.y());
+        maximumY = std::max(maximumY, point.y());
+      }
+    }
+  }
+  if (!std::isfinite(minimumY) || !std::isfinite(maximumY)) {
+    return;
+  }
+  const auto padding = std::max(1.0, (maximumY - minimumY) * 0.08);
+  pane->second.axisY->setRange(minimumY - padding, maximumY + padding);
+}
+
 std::optional<bool> QtChartsCandlestickView::protectionLineAt(
     const QPointF &scenePosition) const {
   if (!chart_->plotArea().contains(scenePosition) ||
@@ -864,6 +1045,10 @@ void QtChartsCandlestickView::updateProtectionPreview(
     takeProfitPrice_ = snappedPrice;
   }
   refreshProtectionSeries();
+  for (const auto &[paneId, pane] : indicatorPanes_) {
+    static_cast<void>(pane);
+    updateIndicatorPaneRange(paneId);
+  }
 }
 
 void QtChartsCandlestickView::cancelProtectionPreview() {
@@ -959,6 +1144,15 @@ void QtChartsCandlestickView::updateAccessibleSummary() {
 
 void QtChartsCandlestickView::setBarWindow(
     const std::span<const core::Bar> visible) {
+  std::vector<std::string> indicatorIds;
+  indicatorIds.reserve(indicatorSeries_.size());
+  for (const auto &[seriesId, state] : indicatorSeries_) {
+    static_cast<void>(state);
+    indicatorIds.push_back(seriesId);
+  }
+  for (const auto &seriesId : indicatorIds) {
+    removeIndicatorSeries(seriesId);
+  }
   chartView_->resetWheelGesture();
   clearMarkers();
   candles_->clear();

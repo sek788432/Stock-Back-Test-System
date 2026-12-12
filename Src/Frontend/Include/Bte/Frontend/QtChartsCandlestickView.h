@@ -15,6 +15,8 @@
 #include <memory>
 #include <optional>
 #include <span> // IWYU pragma: keep
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -28,6 +30,7 @@ class QLineSeries;
 class QLabel;
 class QScatterSeries;
 class QValueAxis;
+class QVBoxLayout;
 
 namespace bte::frontend {
 
@@ -57,6 +60,13 @@ public:
   void setBlindDateMask(bool enabled, std::size_t startingBarIndex = 0);
   void setProtectionPrices(std::optional<double> stopLoss,
                            std::optional<double> takeProfit);
+  void setIndicatorSeries(std::string seriesId, std::string paneId,
+                          const QString &name,
+                          std::span<const QPointF> points,
+                          std::optional<std::pair<double, double>> fixedRange =
+                              std::nullopt);
+  void appendIndicatorPoint(std::string_view seriesId, const QPointF &point);
+  void removeIndicatorSeries(std::string_view seriesId);
 
   [[nodiscard]] std::size_t candleCount() const noexcept;
   [[nodiscard]] std::size_t volumePointCount() const noexcept;
@@ -96,6 +106,8 @@ private:
   void updateProtectionPreview(bool isStopLoss, const QPointF &scenePosition);
   void cancelProtectionPreview();
   void refreshProtectionSeries();
+  void updateIndicatorPaneRange(std::string_view paneId);
+  void setIndicatorPaneVisible(std::string_view paneId, bool visible);
   void alignVolumePlot();
   void arrangeUtcTimeLabels();
 
@@ -138,6 +150,20 @@ private:
   std::vector<QPointF> cachedBuyMarkerPoints_;
   std::vector<QPointF> cachedSellMarkerPoints_;
   std::unordered_map<std::int64_t, double> slotByTimestamp_;
+  struct IndicatorPaneState final {
+    QChart *chart = nullptr;
+    QChartView *view = nullptr;
+    QValueAxis *axisX = nullptr;
+    QValueAxis *axisY = nullptr;
+    std::optional<std::pair<double, double>> fixedRange;
+  };
+  struct IndicatorSeriesState final {
+    QLineSeries *series = nullptr;
+    std::string paneId;
+  };
+  std::unordered_map<std::string, IndicatorPaneState> indicatorPanes_;
+  std::unordered_map<std::string, IndicatorSeriesState> indicatorSeries_;
+  QVBoxLayout *chartStackLayout_ = nullptr;
   std::size_t presentedBarCount_ = 0;
   std::size_t renderedFirstBar_ = 0;
   std::size_t renderedEndBar_ = 0;

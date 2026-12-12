@@ -1,6 +1,7 @@
 #include "Bte/Frontend/ManualTradingTab.h"
 
 #include "Bte/Bindings/ManualTradingStart.h"
+#include "Bte/Bindings/ManualTradingIndicators.h"
 #include "Bte/Core/Time.h"
 #include "Bte/Frontend/QtChartsCandlestickView.h"
 
@@ -8,15 +9,18 @@
 #include <QDateEdit>
 #include <QDoubleSpinBox>
 #include <QAbstractItemView>
+#include <QAction>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTimer>
 #include <QTabWidget>
+#include <QToolButton>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QHeaderView>
@@ -32,6 +36,7 @@
 #include <optional>
 #include <QStringList>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -65,6 +70,102 @@ QTableWidget *makeHistoryTable(QWidget *parent, const QString &objectName,
   return table;
 }
 
+QString indicatorTitle(const bte::bindings::ManualIndicatorId id) {
+  using bte::bindings::ManualIndicatorId;
+  switch (id) {
+  case ManualIndicatorId::sma20:
+    return QObject::tr("SMA 20");
+  case ManualIndicatorId::sma50:
+    return QObject::tr("SMA 50");
+  case ManualIndicatorId::ema20:
+    return QObject::tr("EMA 20");
+  case ManualIndicatorId::bollinger20:
+    return QObject::tr("Bollinger Bands 20, 2");
+  case ManualIndicatorId::macd:
+    return QObject::tr("MACD 12, 26, 9");
+  case ManualIndicatorId::rsi14:
+    return QObject::tr("RSI 14");
+  case ManualIndicatorId::stochastic14:
+    return QObject::tr("Stochastic 14, 3");
+  }
+  return QObject::tr("Indicator");
+}
+
+std::string indicatorSeriesId(
+    const bte::bindings::ManualIndicatorId id,
+    const bte::bindings::ManualIndicatorOutput output) {
+  return std::to_string(static_cast<unsigned>(id)) + ":" +
+         std::to_string(static_cast<unsigned>(output));
+}
+
+QString indicatorOutputName(
+    const bte::bindings::ManualIndicatorId id,
+    const bte::bindings::ManualIndicatorOutput output) {
+  using bte::bindings::ManualIndicatorId;
+  using bte::bindings::ManualIndicatorOutput;
+  if (id == ManualIndicatorId::bollinger20) {
+    switch (output) {
+    case ManualIndicatorOutput::upper:
+      return QObject::tr("Upper");
+    case ManualIndicatorOutput::middle:
+      return QObject::tr("Middle");
+    case ManualIndicatorOutput::lower:
+      return QObject::tr("Lower");
+    default:
+      break;
+    }
+  }
+  if (id == ManualIndicatorId::macd) {
+    switch (output) {
+    case ManualIndicatorOutput::value:
+      return QObject::tr("MACD");
+    case ManualIndicatorOutput::signal:
+      return QObject::tr("Signal");
+    case ManualIndicatorOutput::histogram:
+      return QObject::tr("Histogram");
+    default:
+      break;
+    }
+  }
+  if (id == ManualIndicatorId::stochastic14) {
+    return output == ManualIndicatorOutput::percentK ? QObject::tr("%K")
+                                                      : QObject::tr("%D");
+  }
+  return indicatorTitle(id);
+}
+
+std::string indicatorPaneId(const bte::bindings::ManualIndicatorId id) {
+  using bte::bindings::ManualIndicatorId;
+  switch (id) {
+  case ManualIndicatorId::macd:
+    return "MACD";
+  case ManualIndicatorId::rsi14:
+    return "RSI";
+  case ManualIndicatorId::stochastic14:
+    return "Stochastic";
+  default:
+    return "price";
+  }
+}
+
+std::vector<bte::bindings::ManualIndicatorOutput>
+indicatorOutputs(const bte::bindings::ManualIndicatorId id) {
+  using bte::bindings::ManualIndicatorId;
+  using bte::bindings::ManualIndicatorOutput;
+  switch (id) {
+  case ManualIndicatorId::bollinger20:
+    return {ManualIndicatorOutput::upper, ManualIndicatorOutput::middle,
+            ManualIndicatorOutput::lower};
+  case ManualIndicatorId::macd:
+    return {ManualIndicatorOutput::value, ManualIndicatorOutput::signal,
+            ManualIndicatorOutput::histogram};
+  case ManualIndicatorId::stochastic14:
+    return {ManualIndicatorOutput::percentK, ManualIndicatorOutput::percentD};
+  default:
+    return {ManualIndicatorOutput::value};
+  }
+}
+
 } // namespace
 
 struct ManualTradingTab::State final {
@@ -79,6 +180,8 @@ struct ManualTradingTab::State final {
   QPushButton *step = nullptr;
   QPushButton *startDate = nullptr;
   QPushButton *randomDay = nullptr;
+  QToolButton *indicatorsButton = nullptr;
+  QMenu *indicatorsMenu = nullptr;
   QLabel *status = nullptr;
   QDoubleSpinBox *capital = nullptr;
   QDoubleSpinBox *cashPercent = nullptr;
@@ -103,6 +206,8 @@ struct ManualTradingTab::State final {
       nullptr;
   std::optional<bte::bindings::ManualTradingData> data;
   std::unique_ptr<bte::bindings::ManualTradingSession> execution;
+  std::unique_ptr<bte::bindings::ManualTradingIndicators> indicators;
+  std::unordered_map<bte::bindings::ManualIndicatorId, QAction *> indicatorActions;
   std::size_t windowStart = 0;
   std::size_t reached = 0;
   std::size_t startBarIndex = 0;
@@ -151,6 +256,14 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   setup->addWidget(state_->date);
   setup->addWidget(state_->startDate);
   setup->addWidget(state_->randomDay);
+  state_->indicatorsButton =
+      std::make_unique<QToolButton>(this).release();
+  state_->indicatorsButton->setObjectName("manualTradingIndicatorsButton");
+  state_->indicatorsButton->setText(tr("Indicators"));
+  state_->indicatorsButton->setPopupMode(QToolButton::InstantPopup);
+  state_->indicatorsMenu = std::make_unique<QMenu>(state_->indicatorsButton).release();
+  state_->indicatorsButton->setMenu(state_->indicatorsMenu);
+  setup->addWidget(state_->indicatorsButton);
   layout->addLayout(setup);
 
   auto *controls = std::make_unique<QHBoxLayout>().release();
@@ -399,6 +512,89 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
             }
             updateAccountSummary();
           });
+  constexpr std::array indicatorIds{
+      bte::bindings::ManualIndicatorId::sma20,
+      bte::bindings::ManualIndicatorId::sma50,
+      bte::bindings::ManualIndicatorId::ema20,
+      bte::bindings::ManualIndicatorId::bollinger20,
+      bte::bindings::ManualIndicatorId::macd,
+      bte::bindings::ManualIndicatorId::rsi14,
+      bte::bindings::ManualIndicatorId::stochastic14};
+  for (const auto id : indicatorIds) {
+    auto *action = state_->indicatorsMenu->addAction(indicatorTitle(id));
+    action->setCheckable(true);
+    action->setEnabled(false);
+    state_->indicatorActions.emplace(id, action);
+    connect(action, &QAction::toggled, this, [this, id, action](const bool enabled) {
+      if (!state_->indicators || !state_->data.has_value()) {
+        action->setChecked(false);
+        return;
+      }
+      state_->timer->stop();
+      state_->playing = false;
+      state_->play->setText(tr("Play"));
+      if (!enabled) {
+        state_->indicators->disable(id);
+        constexpr std::array outputs{
+            bte::bindings::ManualIndicatorOutput::value,
+            bte::bindings::ManualIndicatorOutput::signal,
+            bte::bindings::ManualIndicatorOutput::histogram,
+            bte::bindings::ManualIndicatorOutput::upper,
+            bte::bindings::ManualIndicatorOutput::middle,
+            bte::bindings::ManualIndicatorOutput::lower,
+            bte::bindings::ManualIndicatorOutput::percentK,
+            bte::bindings::ManualIndicatorOutput::percentD};
+        for (const auto output : outputs) {
+          state_->chart->removeIndicatorSeries(indicatorSeriesId(id, output));
+        }
+        return;
+      }
+      auto enabledPoints = state_->indicators->enable(id);
+      if (!enabledPoints.ok()) {
+        action->setChecked(false);
+        state_->status->setText(tr("Unable to enable indicator: %1")
+                                    .arg(QString::fromStdString(
+                                        enabledPoints.error().message)));
+        return;
+      }
+      std::unordered_map<bte::bindings::ManualIndicatorOutput,
+                         std::vector<QPointF>> seriesPoints;
+      for (const auto output : indicatorOutputs(id)) {
+        seriesPoints.try_emplace(output);
+      }
+      for (const auto &point : enabledPoints.value()) {
+        const auto bar = std::lower_bound(
+            state_->data->bars.begin(), state_->data->bars.end(), point.timestamp,
+            [](const bte::core::Bar &candidate,
+               const bte::core::Timestamp timestamp) {
+              return candidate.ts < timestamp;
+            });
+        if (bar == state_->data->bars.end() || bar->ts != point.timestamp) {
+          continue;
+        }
+        const auto absoluteIndex = static_cast<std::size_t>(
+            std::distance(state_->data->bars.begin(), bar));
+        if (absoluteIndex < state_->windowStart) {
+          continue;
+        }
+        constexpr double hourMilliseconds = 3'600'000.0;
+        const auto displayIndex = absoluteIndex - state_->windowStart;
+        seriesPoints[point.output].emplace_back(
+            static_cast<double>(displayIndex) * hourMilliseconds,
+            point.value);
+      }
+      for (auto &[output, points] : seriesPoints) {
+        std::optional<std::pair<double, double>> fixedRange;
+        if (id == bte::bindings::ManualIndicatorId::rsi14 ||
+            id == bte::bindings::ManualIndicatorId::stochastic14) {
+          fixedRange = std::pair{0.0, 100.0};
+        }
+        state_->chart->setIndicatorSeries(
+            indicatorSeriesId(id, output), indicatorPaneId(id),
+            indicatorOutputName(id, output), points, fixedRange);
+      }
+    });
+  }
   state_->play->setEnabled(false);
   state_->step->setEnabled(false);
   state_->capital->setEnabled(true);
@@ -414,6 +610,7 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   state_->removeProtection->setEnabled(false);
   state_->startDate->setEnabled(!state_->snapshotId.empty());
   state_->randomDay->setEnabled(!state_->snapshotId.empty());
+  state_->indicatorsButton->setEnabled(!state_->snapshotId.empty());
 }
 
 ManualTradingTab::~ManualTradingTab() = default;
@@ -505,6 +702,17 @@ void ManualTradingTab::onLoaded() {
     return;
   }
   state_->execution = std::move(execution).value();
+  auto indicators = bte::bindings::ManualTradingIndicators::start(
+      state_->data->bars, start.value().barIndex);
+  if (!indicators.ok()) {
+    state_->status->setText(tr("Unable to initialize indicators: %1")
+                                .arg(QString::fromStdString(
+                                    indicators.error().message)));
+    state_->execution.reset();
+    state_->data.reset();
+    return;
+  }
+  state_->indicators = std::move(indicators).value();
   state_->capital->setEnabled(false);
   state_->symbol->setEnabled(false);
   state_->date->setEnabled(false);
@@ -524,6 +732,12 @@ void ManualTradingTab::onLoaded() {
   state_->chart->setBlindDateMask(
       state_->blind, start.value().barIndex - state_->windowStart);
   state_->chart->followLatest();
+  for (auto &[id, action] : state_->indicatorActions) {
+    if (action->isChecked()) {
+      action->setChecked(false);
+    }
+    action->setEnabled(true);
+  }
   state_->play->setEnabled(true);
   state_->step->setEnabled(true);
   state_->quantity->setEnabled(true);
@@ -554,6 +768,39 @@ void ManualTradingTab::advanceOneBar() {
   state_->play->setEnabled(advanced.value().hasNextBar);
   state_->step->setEnabled(advanced.value().hasNextBar);
   const auto &after = advanced.value();
+  const auto indicatorPoints = state_->indicators->advance(
+      state_->data->bars.at(after.currentBarIndex));
+  if (indicatorPoints.ok()) {
+    constexpr double hourMilliseconds = 3'600'000.0;
+    for (const auto &point : indicatorPoints.value()) {
+      const auto bar = std::lower_bound(
+          state_->data->bars.begin(), state_->data->bars.end(), point.timestamp,
+          [](const bte::core::Bar &candidate,
+             const bte::core::Timestamp timestamp) {
+            return candidate.ts < timestamp;
+          });
+      if (bar == state_->data->bars.end() || bar->ts != point.timestamp) {
+        continue;
+      }
+      const auto absoluteIndex = static_cast<std::size_t>(
+          std::distance(state_->data->bars.begin(), bar));
+      if (absoluteIndex < state_->windowStart) {
+        continue;
+      }
+      const auto displayIndex = absoluteIndex - state_->windowStart;
+      state_->chart->appendIndicatorPoint(
+          indicatorSeriesId(point.id, point.output),
+          QPointF{static_cast<double>(displayIndex) * hourMilliseconds,
+                  point.value});
+    }
+  } else {
+    state_->timer->stop();
+    state_->playing = false;
+    state_->play->setText(tr("Play"));
+    state_->status->setText(tr("Indicator update failed: %1")
+                                .arg(QString::fromStdString(
+                                    indicatorPoints.error().message)));
+  }
   for (const auto &fill : after.fills) {
     const auto bar = std::lower_bound(
         state_->data->bars.begin(), state_->data->bars.end(), fill.timestamp,

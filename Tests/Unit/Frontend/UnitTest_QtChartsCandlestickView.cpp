@@ -115,6 +115,7 @@ private slots:
   void accessibleDescriptionTracksReachedBarAndMixedFills();
   void blindDateMaskUsesRelativeDayAndBarLabels();
   void protectivePriceSeriesAreOptionalAndUseRequestedLevels();
+  void indicatorSeriesOverlayAndOscillatorPanesCanBeUpdatedAndRemoved();
   void draggingProtectionSnapsAndEmitsOnlyAfterRelease();
   void emptyChartGuidesTheUserUntilTheFirstReachedBar();
   void tinyLayoutHidesPreviouslyVisibleVolumeBarsSafely();
@@ -211,6 +212,40 @@ void QtChartsCandlestickViewTest::
   QVERIFY(target->points().empty());
   QVERIFY(!stop->isVisible());
   QVERIFY(!target->isVisible());
+}
+
+void QtChartsCandlestickViewTest::
+    indicatorSeriesOverlayAndOscillatorPanesCanBeUpdatedAndRemoved() {
+  bte::frontend::QtChartsCandlestickView view;
+  const std::array bars{makeBar(2, 100.0, 102.0), makeBar(3, 102.0, 104.0)};
+  view.resize(1100, 700);
+  view.setBarWindow(bars);
+  view.setReachedBarCount(1U);
+  const std::array overlay{QPointF{0.0, 101.0}};
+  const std::array oscillator{QPointF{0.0, 45.0}};
+  view.setIndicatorSeries("sma20", "price", "SMA 20", overlay);
+  view.setIndicatorSeries("rsi14", "RSI", "RSI 14", oscillator,
+                          std::pair{0.0, 100.0});
+  auto *price = chartViewport(view);
+  QVERIFY(price->chart()->findChild<QLineSeries *>("sma20") != nullptr);
+  auto paneViews = view.findChildren<QChartView *>();
+  auto pane = std::find_if(paneViews.begin(), paneViews.end(), [](const auto *candidate) {
+    return candidate->chart()->title() == "RSI";
+  });
+  QVERIFY(pane != paneViews.end());
+  auto *rsi = (*pane)->chart()->findChild<QLineSeries *>("rsi14");
+  QVERIFY(rsi != nullptr);
+  QCOMPARE(rsi->count(), 1);
+  view.appendIndicatorPoint("rsi14", QPointF{3'600'000.0, 55.0});
+  QCOMPARE(rsi->count(), 2);
+
+  view.removeIndicatorSeries("rsi14");
+  paneViews = view.findChildren<QChartView *>();
+  QVERIFY(std::none_of(paneViews.begin(), paneViews.end(), [](const auto *candidate) {
+    return candidate->chart()->title() == "RSI";
+  }));
+  view.setBarWindow(bars);
+  QVERIFY(price->chart()->findChild<QLineSeries *>("sma20") == nullptr);
 }
 
 void QtChartsCandlestickViewTest::
