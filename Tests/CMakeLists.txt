@@ -622,6 +622,24 @@ if(BTE_BUILD_QT_APP)
       bte_python_runtime_profile)
   endif()
 
+  add_executable(
+    bte_manual_trading_start_tests
+    Unit/Bindings/UnitTest_ManualTradingStart.cpp)
+
+  target_link_libraries(
+    bte_manual_trading_start_tests
+    PRIVATE
+      bte::bindings
+      GTest::gtest_main)
+
+  target_include_directories(
+    bte_manual_trading_start_tests
+    BEFORE
+    PRIVATE
+      "${googletest_SOURCE_DIR}/googletest/include")
+
+  gtest_discover_tests(bte_manual_trading_start_tests DISCOVERY_TIMEOUT 30)
+
   add_test(
     NAME bte_backtest_vm_tests
     COMMAND bte_backtest_vm_tests)
