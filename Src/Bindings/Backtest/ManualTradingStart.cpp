@@ -70,6 +70,8 @@ ManualTradingAccount toAccount(const engine::ManualTradingSnapshot &snapshot) {
           .stopLossNanodollars = snapshot.activeStopLossNanodollars,
           .takeProfitNanodollars = snapshot.activeTakeProfitNanodollars,
           .protectionAmbiguityWarning = snapshot.protectionAmbiguityWarning,
+          .isEnded = !snapshot.terminalReason.empty(),
+          .terminalReason = snapshot.terminalReason,
           .currentBarIndex = snapshot.currentBarIndex,
           .lastOrderRejectedInsufficientCash =
               snapshot.lastOrderRejectedInsufficientCash,
@@ -141,6 +143,14 @@ core::Result<ManualTradingAccount> ManualTradingSession::advance() {
     return advanced.error();
   }
   return toAccount(advanced.value());
+}
+
+core::Result<ManualTradingAccount> ManualTradingSession::end() {
+  auto ended = impl_->execution->end();
+  if (!ended.ok()) {
+    return ended.error();
+  }
+  return toAccount(ended.value());
 }
 
 ManualTradingAccount ManualTradingSession::snapshot() const {

@@ -45,6 +45,7 @@ private:
   void beginLoad(bool randomDay);
   void onLoaded();
   void advanceOneBar();
+  void endSession();
   void submitBuy();
   void submitClose();
   void submitProtection();

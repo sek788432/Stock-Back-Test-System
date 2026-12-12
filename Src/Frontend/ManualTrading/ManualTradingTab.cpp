@@ -185,6 +185,7 @@ struct ManualTradingTab::State final {
   QComboBox *speed = nullptr;
   QPushButton *play = nullptr;
   QPushButton *step = nullptr;
+  QPushButton *endSession = nullptr;
   QPushButton *startDate = nullptr;
   QPushButton *randomDay = nullptr;
   QToolButton *indicatorsButton = nullptr;
@@ -288,6 +289,10 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   state_->status->setWordWrap(true);
   controls->addWidget(state_->play);
   controls->addWidget(state_->step);
+  state_->endSession =
+      std::make_unique<QPushButton>(tr("End Session"), this).release();
+  state_->endSession->setObjectName("manualTradingEndSessionButton");
+  controls->addWidget(state_->endSession);
   controls->addWidget(state_->speed);
   controls->addWidget(state_->status, 1);
   layout->addLayout(controls);
@@ -407,6 +412,8 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
           &ManualTradingTab::loadRandomDay);
   connect(state_->step, &QPushButton::clicked, this,
           &ManualTradingTab::advanceOneBar);
+  connect(state_->endSession, &QPushButton::clicked, this,
+          &ManualTradingTab::endSession);
   connect(state_->buy, &QPushButton::clicked, this,
           &ManualTradingTab::submitBuy);
   connect(state_->close, &QPushButton::clicked, this,
@@ -605,6 +612,7 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path dataStore,
   }
   state_->play->setEnabled(false);
   state_->step->setEnabled(false);
+  state_->endSession->setEnabled(false);
   state_->capital->setEnabled(true);
   state_->quantity->setEnabled(false);
   state_->sizeMode->setEnabled(false);
@@ -755,6 +763,7 @@ void ManualTradingTab::onLoaded() {
   }
   state_->play->setEnabled(true);
   state_->step->setEnabled(true);
+  state_->endSession->setEnabled(true);
   state_->quantity->setEnabled(true);
   state_->sizeMode->setEnabled(true);
   state_->buy->setEnabled(true);
@@ -894,6 +903,34 @@ void ManualTradingTab::advanceOneBar() {
     state_->status->setText(
         tr("Stop and target both touched; the stop executed."));
   }
+}
+
+void ManualTradingTab::endSession() {
+  if (!state_->execution) {
+    return;
+  }
+  state_->timer->stop();
+  state_->playing = false;
+  state_->play->setText(tr("Play"));
+  const auto ended = state_->execution->end();
+  if (!ended.ok()) {
+    state_->status->setText(tr("Unable to end session: %1")
+                                .arg(QString::fromStdString(
+                                    ended.error().message)));
+    return;
+  }
+  if (state_->pendingOrderRow.has_value()) {
+    state_->ordersTable->item(state_->pendingOrderRow.value(), 4)
+        ->setText(tr("Canceled"));
+    state_->ordersTable->item(state_->pendingOrderRow.value(), 5)
+        ->setText(tr("Session ended before execution"));
+    state_->pendingOrderRow.reset();
+  }
+  state_->orderPending = false;
+  state_->play->setEnabled(false);
+  state_->step->setEnabled(false);
+  updateAccountSummary();
+  updateStatus();
 }
 
 void ManualTradingTab::submitBuy() {
@@ -1073,6 +1110,12 @@ void ManualTradingTab::updateAccountSummary() {
     summary += tr("\nBoth protection levels touched; stop priority applied.");
   }
   state_->accountSummary->setText(summary);
+  if (account.isEnded) {
+    state_->endSession->setEnabled(false);
+  }
+  if (!account.isEnded) {
+    state_->endSession->setEnabled(account.hasNextBar);
+  }
   const bool canTrade = account.hasNextBar && !state_->orderPending;
   state_->buy->setEnabled(canTrade && account.positionShares == 0 &&
                           !account.hasWorkingOrder);
@@ -1096,6 +1139,18 @@ void ManualTradingTab::updateAccountSummary() {
 void ManualTradingTab::updateStatus() {
   if (!state_->data.has_value()) {
     return;
+  }
+  if (state_->execution) {
+    const auto account = state_->execution->snapshot();
+    if (account.isEnded) {
+      state_->status->setText(
+          account.terminalReason == "UserEnded"
+              ? (state_->blind ? tr("Blind session ended · Date remains hidden")
+                               : tr("Session ended by user"))
+              : (state_->blind ? tr("Blind session reached its data end · Date remains hidden")
+                               : tr("Session reached the end of available data")));
+      return;
+    }
   }
   if (state_->blind) {
     state_->status->setText(

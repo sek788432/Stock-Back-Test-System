@@ -1531,6 +1531,7 @@ struct ManualTradingExecution::Impl final {
   std::size_t protectionActivationBar = 0;
   bool protectionAmbiguityWarning = false;
   bool lastOrderRejectedInsufficientCash = false;
+  std::string terminalReason;
 };
 
 ManualTradingExecution::ManualTradingExecution(std::unique_ptr<Impl> impl)
@@ -1897,6 +1898,7 @@ core::Result<ManualTradingSnapshot> ManualTradingExecution::advance() {
   impl_->lastOrderRejectedInsufficientCash = rejectedInsufficientCash;
   if (nextIndex + 1U == impl_->bars.size()) {
     impl_->account.status = results::RunStatus::completed;
+    impl_->terminalReason = "DataExhausted";
   }
   auto state = snapshot();
   state.newFills.assign(
@@ -1904,6 +1906,18 @@ core::Result<ManualTradingSnapshot> ManualTradingExecution::advance() {
           static_cast<std::ptrdiff_t>(previousFillCount),
       impl_->account.fills.end());
   return state;
+}
+
+core::Result<ManualTradingSnapshot> ManualTradingExecution::end() {
+  if (impl_->account.status != results::RunStatus::running) {
+    return invalidArgument("Manual Trading session is already terminal");
+  }
+  impl_->pendingOrder.reset();
+  impl_->stopLossNanodollars.reset();
+  impl_->takeProfitNanodollars.reset();
+  impl_->account.status = results::RunStatus::completed;
+  impl_->terminalReason = "UserEnded";
+  return snapshot();
 }
 
 ManualTradingSnapshot ManualTradingExecution::snapshot() const {
@@ -1939,7 +1953,8 @@ ManualTradingSnapshot ManualTradingExecution::snapshot() const {
               impl_->lastOrderRejectedInsufficientCash,
           .hasNextBar =
               impl_->account.status == results::RunStatus::running &&
-              impl_->currentBarIndex + 1U < impl_->bars.size()};
+              impl_->currentBarIndex + 1U < impl_->bars.size(),
+          .terminalReason = impl_->terminalReason};
 }
 
 } // namespace bte::engine

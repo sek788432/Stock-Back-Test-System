@@ -46,6 +46,8 @@ struct ManualTradingAccount final {
   std::optional<std::int64_t> stopLossNanodollars;
   std::optional<std::int64_t> takeProfitNanodollars;
   bool protectionAmbiguityWarning = false;
+  bool isEnded = false;
+  std::string terminalReason;
   std::size_t currentBarIndex = 0;
   bool lastOrderRejectedInsufficientCash = false;
   bool hasNextBar = false;
@@ -75,6 +77,7 @@ public:
   setProtection(std::optional<std::int64_t> stopLossNanodollars,
                 std::optional<std::int64_t> takeProfitNanodollars);
   [[nodiscard]] core::Result<ManualTradingAccount> advance();
+  [[nodiscard]] core::Result<ManualTradingAccount> end();
   [[nodiscard]] ManualTradingAccount snapshot() const;
 
 private:

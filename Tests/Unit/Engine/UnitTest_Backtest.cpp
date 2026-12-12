@@ -129,6 +129,40 @@ TEST(ManualTradingExecutionTest, MarketOrdersFillOnNextActualOpenAndTrackPnl) {
   EXPECT_EQ(exit.value().realizedPnlMicrodollars, 17'957'800);
   EXPECT_EQ(exit.value().unrealizedPnlMicrodollars, 0);
   EXPECT_EQ(exit.value().account.status, bte::results::RunStatus::completed);
+  EXPECT_EQ(exit.value().terminalReason, "DataExhausted");
+}
+
+TEST(ManualTradingExecutionTest,
+     EndingCancelsQueuedOrdersAndProtectionWithoutSyntheticExit) {
+  auto execution = bte::engine::ManualTradingExecution::start(
+      {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 105.0),
+       makeBar(3, 105.0, 106.0)},
+      0U, 1'000'000'000);
+  ASSERT_TRUE(execution.ok());
+  ASSERT_TRUE(execution.value()->buy(2).ok());
+  const auto entered = execution.value()->advance();
+  ASSERT_TRUE(entered.ok());
+  ASSERT_TRUE(execution.value()->setProtection(95'000'000'000,
+                                               110'000'000'000)
+                  .ok());
+  ASSERT_TRUE(execution.value()->closePosition().ok());
+  const auto before = execution.value()->snapshot();
+
+  const auto ended = execution.value()->end();
+  ASSERT_TRUE(ended.ok());
+  EXPECT_EQ(ended.value().account.status, bte::results::RunStatus::completed);
+  EXPECT_EQ(ended.value().terminalReason, "UserEnded");
+  EXPECT_EQ(ended.value().account.positionShares, 2);
+  EXPECT_EQ(ended.value().account.cashMicrodollars,
+            before.account.cashMicrodollars);
+  EXPECT_EQ(ended.value().account.equityMicrodollars,
+            before.account.equityMicrodollars);
+  EXPECT_FALSE(ended.value().hasWorkingOrder);
+  EXPECT_EQ(ended.value().reservedCashMicrodollars, 0);
+  EXPECT_FALSE(ended.value().activeStopLossNanodollars.has_value());
+  EXPECT_FALSE(ended.value().activeTakeProfitNanodollars.has_value());
+  EXPECT_FALSE(ended.value().hasNextBar);
+  EXPECT_FALSE(execution.value()->end().ok());
 }
 
 TEST(ManualTradingExecutionTest, RejectsInvalidAndUnaffordableOrdersWithoutFill) {

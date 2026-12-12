@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string>
 #include <vector>
 
 namespace bte::engine {
@@ -195,6 +196,7 @@ struct ManualTradingSnapshot final {
   bool hasWorkingOrder = false;
   bool lastOrderRejectedInsufficientCash = false;
   bool hasNextBar = false;
+  std::string terminalReason;
 };
 
 /// Advances a whole-share long-only practice account through actual bars.
@@ -222,6 +224,7 @@ public:
   setProtection(std::optional<std::int64_t> stopLossNanodollars,
                 std::optional<std::int64_t> takeProfitNanodollars);
   [[nodiscard]] core::Result<ManualTradingSnapshot> advance();
+  [[nodiscard]] core::Result<ManualTradingSnapshot> end();
   [[nodiscard]] ManualTradingSnapshot snapshot() const;
 
 private:
