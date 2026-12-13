@@ -2,8 +2,8 @@
 
 #include "Bte/Core/Bar.h"
 #include "Bte/Core/Result.h"
-#include "Bte/Data/ReleaseSnapshot.h"
-#include "Bte/Results/ResultStore.h"
+#include "Bte/Data/ReleaseSnapshot.h" // IWYU pragma: export
+#include "Bte/Results/ResultStore.h"  // IWYU pragma: export
 
 #include "Bte/Core/Cancellation.h"
 #include <chrono>

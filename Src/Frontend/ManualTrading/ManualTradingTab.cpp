@@ -6,11 +6,9 @@
 #include "Bte/Core/Cancellation.h"
 #include "Bte/Core/Result.h"
 #include "Bte/Core/Time.h"
-#include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Frontend/ExecutionSlot.h"
 #include "Bte/Frontend/IChartView.h"
 #include "Bte/Frontend/QtChartsCandlestickView.h"
-#include "Bte/Results/ResultStore.h"
 #include "SymbolPicker.h"
 
 #include <QAbstractItemView>
@@ -1053,28 +1051,28 @@ void ManualTradingTab::displaySessionReview(
 
 namespace {
 QString reviewOrderType(bte::results::ManualTradingOrderType type) {
-  using enum bte::results::ManualTradingOrderType;
+  using OrderType = bte::results::ManualTradingOrderType;
   switch (type) {
-  case market:
+  case OrderType::market:
     return ManualTradingTab::tr("Market");
-  case stop:
+  case OrderType::stop:
     return ManualTradingTab::tr("Stop");
-  case limit:
+  case OrderType::limit:
     return ManualTradingTab::tr("Limit");
   }
   return {};
 }
 
 QString reviewOrderStatus(bte::results::ManualTradingOrderStatus status) {
-  using enum bte::results::ManualTradingOrderStatus;
+  using OrderStatus = bte::results::ManualTradingOrderStatus;
   switch (status) {
-  case working:
+  case OrderStatus::working:
     return ManualTradingTab::tr("Working");
-  case filled:
+  case OrderStatus::filled:
     return ManualTradingTab::tr("Filled");
-  case canceled:
+  case OrderStatus::canceled:
     return ManualTradingTab::tr("Canceled");
-  case rejected:
+  case OrderStatus::rejected:
     return ManualTradingTab::tr("Rejected");
   }
   return {};

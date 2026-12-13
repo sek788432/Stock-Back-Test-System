@@ -619,11 +619,11 @@ core::Result<void> ManualTradingSession::setProtection(
 namespace {
 constexpr results::ManualTradingOrderType
 orderTypeForRole(const results::ManualTradingOrderRole role) {
-  using enum results::ManualTradingOrderRole;
+  using Role = results::ManualTradingOrderRole;
   switch (role) {
-  case stopLoss:
+  case Role::stopLoss:
     return results::ManualTradingOrderType::stop;
-  case takeProfit:
+  case Role::takeProfit:
     return results::ManualTradingOrderType::limit;
   default:
     return results::ManualTradingOrderType::market;
