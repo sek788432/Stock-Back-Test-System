@@ -37,7 +37,8 @@ TEST(ManualTradingResultCodecTest,
   EXPECT_EQ(decoded.value(), descriptor);
 }
 
-TEST(ManualTradingResultCodecTest, AllTypedRecordVariantsRoundTrip) {
+TEST(ManualTradingResultCodecTest,
+     TypedRecordVariantsRoundTripAndRejectMalformedFields) {
   using namespace bte::results;
   const std::array<ManualTradingRecordPayload, 6> payloads{
       ManualTradingActionRecord{.actionOrdinal = 0,
@@ -84,6 +85,9 @@ TEST(ManualTradingResultCodecTest, AllTypedRecordVariantsRoundTrip) {
                                       ManualTradingTerminalReason::userEnded,
                                   .finalBarIndex = 13}};
 
+  constexpr std::array invalidFields{
+      "percentBasisPoints", "status", "priceNanodollars",
+      "cashMicrodollars",   "code",   "reason"};
   for (std::size_t index = 0; index < payloads.size(); ++index) {
     const ManualTradingRecord record{.sequence = index,
                                      .timestamp = sampleTimestamp(),
@@ -95,6 +99,17 @@ TEST(ManualTradingResultCodecTest, AllTypedRecordVariantsRoundTrip) {
     ASSERT_TRUE(decoded.ok())
         << decoded.error().message << " JSON: " << encoded.value();
     EXPECT_EQ(decoded.value(), record);
+
+    const auto parsed = bte::core::parseCanonicalJson(encoded.value());
+    ASSERT_TRUE(parsed.ok());
+    auto invalid = parsed.value();
+    invalid[invalidFields.at(index)] = nlohmann::json::array();
+    const auto malformed = bte::core::serializeCanonicalJson(invalid);
+    ASSERT_TRUE(malformed.ok());
+    const auto rejected = detail::parseManualTradingRecord(
+        record.sequence, record.timestamp, malformed.value());
+    ASSERT_FALSE(rejected.ok()) << invalidFields.at(index);
+    EXPECT_EQ(rejected.error().code, bte::core::ErrorCode::invalidArgument);
   }
 }
 
