@@ -16,6 +16,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateEdit>
+#include <QDialog>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QGroupBox>
@@ -28,6 +29,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSettings>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStandardPaths>
@@ -535,15 +537,60 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QCOMPARE(sessions.value().front().summary.runRangeStartUtcMillis, 0);
   QCOMPARE(sessions.value().front().summary.runRangeEndUtcMillis, 0);
   QVERIFY(!sessions.value().front().isDraft);
-  manual.openSavedSession(
-      QString::fromStdString(sessions.value().front().summary.resultId));
+  const auto resultId =
+      QString::fromStdString(sessions.value().front().summary.resultId);
+  const auto revealKey = QString{"ManualTrading/RevealDate/"} + resultId;
+  QSettings{}.remove(revealKey);
+  QString savedType;
+  QString availability;
+  QTimer::singleShot(0, &manual, [&] {
+    auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+    if (dialog == nullptr) {
+      return;
+    }
+    auto *table =
+        dialog->findChild<QTableWidget *>("manualTradingSessionsTable");
+    if (table != nullptr && table->rowCount() == 1) {
+      savedType = table->item(0, 2)->text();
+      availability = table->item(0, 3)->text();
+      table->cellDoubleClicked(0, 0);
+    }
+    if (dialog->isVisible()) {
+      dialog->reject();
+    }
+  });
+  button("manualTradingSessionsButton")->click();
+  QCOMPARE(savedType, QString{"Saved"});
+  QCOMPARE(availability, QString{"Available"});
   QCOMPARE(status->text(),
            QString{"Blind session review · Read only · Dates are hidden"});
-  QVERIFY(button("manualTradingRevealDateButton")->isEnabled());
+  auto *reveal = button("manualTradingRevealDateButton");
+  QVERIFY(reveal->isEnabled());
   QVERIFY(!buy->isEnabled());
   for (int row = 0; row < orders->rowCount(); ++row) {
     QVERIFY(orders->item(row, 0)->text().startsWith("Day 0"));
   }
+  const auto answerReveal = [&manual,
+                             reveal](QMessageBox::StandardButton choice) {
+    QTimer::singleShot(0, &manual, [choice] {
+      auto *dialog =
+          qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (dialog != nullptr) {
+        dialog->button(choice)->click();
+      }
+    });
+    reveal->click();
+  };
+  answerReveal(QMessageBox::Cancel);
+  QVERIFY(!QSettings{}.value(revealKey).toBool());
+  QVERIFY(orders->item(0, 0)->text().startsWith("Day 0"));
+  answerReveal(QMessageBox::Yes);
+  QVERIFY(QSettings{}.value(revealKey).toBool());
+  QCOMPARE(status->text(),
+           QString{"Blind session review · Read only · Date revealed"});
+  manual.openSavedSession(resultId);
+  QVERIFY(orders->item(0, 0)->text().startsWith("2024-01-01"));
+  QSettings{}.remove(revealKey);
 
   button("manualTradingNewSessionButton")->click();
   auto *selectedDate = button("manualTradingSelectDateButton");
