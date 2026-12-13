@@ -1,12 +1,13 @@
 #include "PythonSourceEditor.h"
+#include <QList>
+#include <QtGui/qkeysequence.h>
+#include <QtGui/qtextcursor.h>
+#include <QtWidgets/qlineedit.h>
 
 #include <QBrush>
 #include <QColor>
 #include <QFont>
 #include <QInputDialog>
-#include <QKeyEvent>
-#include <QKeySequence>
-#include <QLineEdit>
 #include <QObject>
 #include <QPainter>
 #include <QRegularExpression>
@@ -159,19 +160,43 @@ void PythonSourceEditor::findNext() {
   }
 }
 
+void PythonSourceEditor::unindentSelection() {
+  auto cursor = textCursor();
+  const auto first = document()->findBlock(cursor.selectionStart());
+  const auto last = document()->findBlock(
+      cursor.hasSelection() ? cursor.selectionEnd() - 1 : cursor.position());
+  const auto lastBlockNumber = last.blockNumber();
+  cursor.beginEditBlock();
+  for (auto block = first;
+       block.isValid() && block.blockNumber() <= lastBlockNumber;
+       block = block.next()) {
+    const auto line = block.text();
+    auto count = 0;
+    while (count < 4 && count < line.size() &&
+           line.at(count) == QLatin1Char{' '}) {
+      ++count;
+    }
+    cursor.setPosition(block.position());
+    cursor.setPosition(block.position() + count, QTextCursor::KeepAnchor);
+    cursor.removeSelectedText();
+  }
+  cursor.endEditBlock();
+}
+
 void PythonSourceEditor::keyPressEvent(QKeyEvent *event) {
   if (event->key() == Qt::Key_F3 && event->modifiers() == Qt::NoModifier) {
     findNext();
     return;
   }
-  if (event->modifiers() == Qt::MetaModifier && event->key() == Qt::Key_C) {
-    copy();
-    return;
-  }
-  if (event->modifiers() == Qt::MetaModifier && event->key() == Qt::Key_V &&
-      !isReadOnly()) {
-    paste();
-    return;
+  if (event->modifiers() == Qt::MetaModifier) {
+    if (event->key() == Qt::Key_C) {
+      copy();
+      return;
+    }
+    if (event->key() == Qt::Key_V && !isReadOnly()) {
+      paste();
+      return;
+    }
   }
   if (isReadOnly()) {
     QPlainTextEdit::keyPressEvent(event);
@@ -203,29 +228,6 @@ void PythonSourceEditor::keyPressEvent(QKeyEvent *event) {
     return;
   }
   QPlainTextEdit::keyPressEvent(event);
-}
-
-void PythonSourceEditor::unindentSelection() {
-  auto cursor = textCursor();
-  const auto first = document()->findBlock(cursor.selectionStart());
-  const auto last = document()->findBlock(
-      cursor.hasSelection() ? cursor.selectionEnd() - 1 : cursor.position());
-  const auto lastBlockNumber = last.blockNumber();
-  cursor.beginEditBlock();
-  for (auto block = first;
-       block.isValid() && block.blockNumber() <= lastBlockNumber;
-       block = block.next()) {
-    const auto line = block.text();
-    auto count = 0;
-    while (count < 4 && count < line.size() &&
-           line.at(count) == QLatin1Char{' '}) {
-      ++count;
-    }
-    cursor.setPosition(block.position());
-    cursor.setPosition(block.position() + count, QTextCursor::KeepAnchor);
-    cursor.removeSelectedText();
-  }
-  cursor.endEditBlock();
 }
 
 int PythonSourceEditor::lineNumberAreaWidth() const {

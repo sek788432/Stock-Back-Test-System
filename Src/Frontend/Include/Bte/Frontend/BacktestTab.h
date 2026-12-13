@@ -63,8 +63,8 @@ public:
   BacktestTab &operator=(BacktestTab &&) = delete;
 
 signals:
-  void pythonRunUpdated(const QString &status, const QString &diagnostics,
-                        bool active);
+  void pythonRunUpdated(const QString &status, bool active,
+                        const QString &diagnostics);
   void openResultInReplay(const QString &resultId);
   void verificationProgressUpdated(QString statusText);
 

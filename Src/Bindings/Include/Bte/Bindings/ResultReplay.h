@@ -3,6 +3,7 @@
 #include "Bte/Core/Bar.h"
 #include "Bte/Core/Cancellation.h"
 #include "Bte/Core/Result.h"
+#include "Bte/Core/Time.h"
 #include "Bte/Results/ResultStore.h"
 
 #include <chrono> // IWYU pragma: keep

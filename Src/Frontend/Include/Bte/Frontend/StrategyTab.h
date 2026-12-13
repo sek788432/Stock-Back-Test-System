@@ -45,12 +45,8 @@ public:
   [[nodiscard]] bool exportSourceFile(const std::filesystem::path &path);
   [[nodiscard]] std::string sourceUtf8() const;
   [[nodiscard]] std::string canonicalParametersJson() const;
-  struct RunUpdate final {
-    QString status;
-    QString diagnostics;
-    bool active = false;
-  };
-  void showRunUpdate(const RunUpdate &update);
+  void showRunUpdate(const QString &status, bool active,
+                     const QString &diagnostics);
 
 signals:
   void runRequested(const QString &sourceUtf8,

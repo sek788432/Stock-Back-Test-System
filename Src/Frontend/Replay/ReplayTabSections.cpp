@@ -1,4 +1,5 @@
 #include "ReplayTabSections.h"
+#include <initializer_list>
 
 #include "Bte/Frontend/ReplayTab.h"
 

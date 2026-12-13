@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include <QDate> // IWYU pragma: keep
 
 #include "Bte/Frontend/BacktestTab.h"
 #include "Bte/Frontend/ExecutionSlot.h"
@@ -218,13 +219,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
                    &frontend::BacktestTab::runPythonStrategy);
   QObject::connect(strategies, &frontend::StrategyTab::cancelRunRequested,
                    backtest, &frontend::BacktestTab::cancelPythonRun);
-  QObject::connect(
-      backtest, &frontend::BacktestTab::pythonRunUpdated, strategies,
-      [strategies](const QString &status, const QString &diagnostics,
-                   const bool active) {
-        strategies->showRunUpdate(
-            {.status = status, .diagnostics = diagnostics, .active = active});
-      });
+  QObject::connect(backtest, &frontend::BacktestTab::pythonRunUpdated,
+                   strategies, &frontend::StrategyTab::showRunUpdate);
   QObject::connect(results, &frontend::ResultsTab::openResultInReplay, this,
                    [this, replay, replayIndex](const QString &resultId) {
                      replay->openResult(resultId);

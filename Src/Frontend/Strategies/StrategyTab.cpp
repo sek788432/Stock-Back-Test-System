@@ -1,4 +1,5 @@
 #include "Bte/Frontend/StrategyTab.h"
+#include <initializer_list>
 
 #include "Bte/Core/CanonicalJson.h"
 #include "Bte/Core/Digest.h"
@@ -31,7 +32,6 @@
 #include <QTextBrowser>
 #include <QTimer>
 #include <QToolButton>
-#include <QVBoxLayout>
 #include <QVariant>
 #include <QWidget>
 #include <QtConcurrent/QtConcurrentRun>
@@ -40,7 +40,6 @@
 #include <QtCore/qcoreapplication.h>
 #include <QtCore/qfiledevice.h>
 #include <QtCore/qiodevice.h>
-#include <QtCore/qsize.h>
 #include <QtGlobal>
 #include <cstdint>
 #include <exception>
@@ -647,11 +646,11 @@ void StrategyTab::buildUi() {
     date->setCalendarPopup(true);
     date->setDisplayFormat("yyyy-MM-dd");
   }
-  const auto addMarketField = [content, marketLayout](const QString &title,
+  const auto addMarketField = [content, marketLayout](const QString &labelText,
                                                       QWidget *control) {
-    auto *label = std::make_unique<QLabel>(title, content).release();
+    auto *label = std::make_unique<QLabel>(labelText, content).release();
     label->setBuddy(control);
-    control->setAccessibleName(title);
+    control->setAccessibleName(labelText);
     marketLayout->addWidget(label);
     marketLayout->addWidget(control);
   };
@@ -1224,8 +1223,8 @@ std::string StrategyTab::canonicalParametersJson() const {
   return canonical.ok() ? canonical.value() : std::string{};
 }
 
-void StrategyTab::showRunUpdate(const RunUpdate &update) {
-  const auto &[status, diagnostics, active] = update;
+void StrategyTab::showRunUpdate(const QString &status, const bool active,
+                                const QString &diagnostics) {
   state_->runActive = active;
   state_->run->setEnabled(!active);
   state_->validate->setEnabled(!active);

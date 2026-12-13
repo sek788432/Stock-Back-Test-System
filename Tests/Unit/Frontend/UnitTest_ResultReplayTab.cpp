@@ -424,10 +424,14 @@ void ResultReplayTabTest::resultWithoutFramesCannotFallBackToPreview() {
   QVERIFY(!timer->isActive());
 
   // An explicit preview load is the way back; valid results remain usable.
-  load->click();
   bte::bindings::testing::clearResultReplayRequestHooks();
-  QVERIFY(bte::test::waitUntil(
-      [&] { return status->text().startsWith("Bar-only preview —"); }));
+  QVERIFY(load->isEnabled());
+  load->click();
+  QVERIFY2(bte::test::waitUntil([&] { return load->isEnabled(); },
+                                std::chrono::seconds{15}),
+           qPrintable(status->text()));
+  QVERIFY2(status->text().startsWith("Bar-only preview —"),
+           qPrintable(status->text()));
   step->click();
   QCOMPARE(chart->candleCount(), 1U);
   tab.openResult(validId);
@@ -1163,6 +1167,7 @@ void ResultReplayTabTest::resultControlsAndPersistedFillDetailsAreAccessible() {
   QCOMPARE(seek->value(), 2);
   QVERIFY(!step->isEnabled());
   tab.closeResultIfId(resultId);
+  rangeStart->dateChanged(rangeStart->date());
   QCOMPARE(status->text(), QString{"Select a saved result"});
   QCOMPARE(tab.findChild<QLabel *>("replayCashLabel")->text(),
            QString{"Cash: --"});
@@ -1382,6 +1387,10 @@ void ResultReplayTabTest::
   QVERIFY(bte::test::waitUntil(
       [&] { return status->text() == QString{"Result is valid but empty"}; }));
   QCOMPARE(seek->maximum(), 0);
+  auto *rangeStart = tab.findChild<QDateEdit *>("replayRangeStart");
+  QVERIFY(rangeStart != nullptr);
+  rangeStart->dateChanged(rangeStart->date());
+  QCOMPARE(status->text(), QString{"Result is valid but empty"});
   QTest::mouseClick(play, Qt::LeftButton);
   QCOMPARE(play->text(), QString{"Play"});
 
@@ -1401,6 +1410,9 @@ void ResultReplayTabTest::
   QCOMPARE(seek->value(), 1);
   QTest::mouseClick(back, Qt::LeftButton);
   QCOMPARE(seek->value(), 0);
+  QVERIFY(!back->isEnabled());
+  back->clicked();
+  QCOMPARE(seek->value(), 0);
   seek->setValue(2);
   QCOMPARE(seek->value(), 2);
   QTest::mouseClick(play, Qt::LeftButton);
@@ -1410,6 +1422,9 @@ void ResultReplayTabTest::
   QVERIFY(bte::test::waitUntil([&] {
     return status->text().startsWith("Result ") && seek->maximum() == 1;
   }));
+  QTest::mouseClick(play, Qt::LeftButton);
+  QCOMPARE(seek->value(), 1);
+  QCOMPARE(play->text(), QString{"Play"});
   QCOMPARE(partial->text(), QString{"Partial UTC day"});
   QVERIFY(partial->isHidden());
   const auto secondIndex =
