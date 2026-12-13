@@ -66,7 +66,6 @@ struct ManualTradingAccount final {
 struct ManualTradingSavedSession final {
   results::ResultSummary summary;
   bool isDraft = false;
-  bool blind = false;
 };
 
 struct ManualTradingSessionReview final {

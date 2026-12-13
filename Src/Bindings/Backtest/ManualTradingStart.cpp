@@ -1036,9 +1036,8 @@ listManualTradingSessions(const std::filesystem::path &resultStorePath,
         protectedSummary.displayName.clear();
         protectedSummary.runRangeStartUtcMillis = 0;
         protectedSummary.runRangeEndUtcMillis = 0;
-        sessions.push_back({.summary = std::move(protectedSummary),
-                            .isDraft = isDraft,
-                            .blind = false});
+        sessions.push_back(
+            {.summary = std::move(protectedSummary), .isDraft = isDraft});
       }
     }
   };

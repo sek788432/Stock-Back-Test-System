@@ -1,5 +1,7 @@
 #include "MainWindow.h"
 
+#include "Bte/Bindings/ManualTradingStart.h"
+#include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Frontend/BacktestTab.h"
 #include "Bte/Frontend/ManualTradingTab.h"
 #include "Bte/Frontend/ReplayTab.h"
@@ -32,6 +34,7 @@
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <QToolButton>
@@ -40,6 +43,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 
 namespace {
@@ -55,6 +59,7 @@ private slots:
   void strategyPrimaryActionMeetsContrastTargetsInsideAppShell();
   void exposesOnlyApprovedApplicationPages();
   void manualTradingPageExposesStartAndPlaybackControls();
+  void manualTradingShowsProtectiveFillAndReopensBlindHistory();
   void manualTradingWorkspaceKeepsChartDominantAtCompactDesktopSize();
   void shellShowsOnlyActionableMenuAndNoStaticStatus();
   void applicationQuitUsesCloseGuard();
@@ -439,6 +444,102 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
   QVERIFY(step != nullptr);
   QVERIFY(!play->isEnabled());
   QVERIFY(!step->isEnabled());
+}
+
+void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
+  QTemporaryDir storage;
+  QVERIFY(storage.isValid());
+  const auto root = std::filesystem::path{storage.path().toStdString()};
+  const auto sourceDirectory = root / "Source";
+  const auto dataStore = root / "Data";
+  const auto resultStore = root / "Results";
+  QVERIFY(std::filesystem::create_directories(sourceDirectory));
+  {
+    std::ofstream source{sourceDirectory / "SYN.csv"};
+    source << "symbol,ts,open,high,low,close,volume,schemaName\n"
+              "SYN,2024-01-01 00:00:00+00:00,100,101,99,100,1000,ohlcv-1h\n"
+              "SYN,2024-01-01 01:00:00+00:00,100,101,99,100,1000,ohlcv-1h\n"
+              "SYN,2024-01-01 02:00:00+00:00,100,101,94,99,1000,ohlcv-1h\n"
+              "SYN,2024-01-01 03:00:00+00:00,99,100,98,99,1000,ohlcv-1h\n";
+    QVERIFY(source.good());
+  }
+  const auto snapshot = bte::data::buildReleaseSnapshot({
+      .sourceDirectory = sourceDirectory,
+      .storeDirectory = dataStore,
+      .symbols = {"SYN"},
+      .rowsPerSegment = 2,
+      .calendarHash = std::string(64, 'a'),
+      .splitManifestHash = std::string(64, 'b'),
+  });
+  QVERIFY(snapshot.ok());
+  QComboBox symbols;
+  bte::frontend::ManualTradingTab manual{resultStore, dataStore,
+                                         snapshot.value().snapshotId};
+  manual.setSymbolModel(symbols.model());
+  const auto button = [&manual](const char *name) {
+    return manual.findChild<QPushButton *>(name);
+  };
+  auto *start = button("manualTradingRandomDayButton");
+  auto *step = button("manualTradingStepButton");
+  auto *buy = button("manualTradingBuyButton");
+  auto *close = button("manualTradingCloseButton");
+  auto *protect = button("manualTradingSetProtectionButton");
+  auto *end = button("manualTradingEndSessionButton");
+  auto *save = button("manualTradingSaveSessionButton");
+  auto *stop =
+      manual.findChild<QDoubleSpinBox *>("manualTradingStopLossSpinBox");
+  auto *target =
+      manual.findChild<QDoubleSpinBox *>("manualTradingTakeProfitSpinBox");
+  auto *orders = manual.findChild<QTableWidget *>("manualTradingOrdersTable");
+  auto *status = manual.findChild<QLabel *>("manualTradingStatusLabel");
+  auto *summary = manual.findChild<QLabel *>("manualTradingAccountSummary");
+  QVERIFY(start && step && buy && close && protect && end && save && stop &&
+          target && orders && status && summary);
+  QVERIFY(!start->isEnabled());
+  symbols.addItem("SYN");
+  manual.setSelectedSymbol("SYN");
+  QVERIFY(start->isEnabled());
+  start->click();
+  QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
+  QVERIFY(status->text().startsWith("Blind practice"));
+  QVERIFY(!status->text().contains("2024"));
+  buy->click();
+  step->click();
+  QVERIFY(close->isEnabled());
+  QCOMPARE(orders->item(0, 4)->text(), QString{"Filled"});
+  stop->setValue(95.0);
+  target->setValue(104.0);
+  protect->click();
+  QVERIFY(status->text().startsWith("Protection accepted"));
+  close->click();
+  step->click();
+  QCOMPARE(orders->rowCount(), 2);
+  QCOMPARE(orders->item(1, 4)->text(), QString{"Canceled"});
+  QCOMPARE(orders->item(1, 5)->text(),
+           QString{"Protective exit took priority"});
+  QVERIFY(orders->item(1, 0)->text().startsWith("Day 0"));
+  QVERIFY(summary->text().contains("Position: 0 shares"));
+
+  end->click();
+  QVERIFY(save->isEnabled());
+  save->click();
+  QCOMPARE(status->text(), QString{"Session saved to Results."});
+  const auto sessions =
+      bte::bindings::listManualTradingSessions(resultStore, dataStore);
+  QVERIFY(sessions.ok());
+  QCOMPARE(sessions.value().size(), 1U);
+  QCOMPARE(sessions.value().front().summary.runRangeStartUtcMillis, 0);
+  QCOMPARE(sessions.value().front().summary.runRangeEndUtcMillis, 0);
+  QVERIFY(!sessions.value().front().isDraft);
+  manual.openSavedSession(
+      QString::fromStdString(sessions.value().front().summary.resultId));
+  QCOMPARE(status->text(),
+           QString{"Blind session review · Read only · Dates are hidden"});
+  QVERIFY(button("manualTradingRevealDateButton")->isEnabled());
+  QVERIFY(!buy->isEnabled());
+  for (int row = 0; row < orders->rowCount(); ++row) {
+    QVERIFY(orders->item(row, 0)->text().startsWith("Day 0"));
+  }
 }
 
 void MainWindowTest::
