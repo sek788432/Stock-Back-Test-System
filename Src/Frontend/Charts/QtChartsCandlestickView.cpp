@@ -668,6 +668,12 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   connect(axisX_, &QDateTimeAxis::rangeChanged, volumeAxisX_,
           [this](const QDateTime &minimum, const QDateTime &maximum) {
             volumeAxisX_->setRange(minimum, maximum);
+            const auto first = static_cast<double>(minimum.toMSecsSinceEpoch());
+            const auto last = static_cast<double>(maximum.toMSecsSinceEpoch());
+            for (const auto &[paneKey, pane] : indicatorPanes_) {
+              pane.axisX->setRange(first, last);
+              updateIndicatorPaneRange(paneKey);
+            }
             arrangeUtcTimeLabels();
           });
 
@@ -910,14 +916,6 @@ void QtChartsCandlestickView::setIndicatorSeries(
       if (hasSavedSize) {
         chartStackSplitter_->setSizes(sizes);
       }
-      connect(axisX_, &QDateTimeAxis::rangeChanged, paneAxisX,
-              [this, paneAxisX, paneKey](const QDateTime &minimum,
-                                         const QDateTime &maximum) {
-                paneAxisX->setRange(
-                    static_cast<double>(minimum.toMSecsSinceEpoch()),
-                    static_cast<double>(maximum.toMSecsSinceEpoch()));
-                updateIndicatorPaneRange(paneKey);
-              });
       paneAxisX->setRange(
           static_cast<double>(axisX_->min().toMSecsSinceEpoch()),
           static_cast<double>(axisX_->max().toMSecsSinceEpoch()));

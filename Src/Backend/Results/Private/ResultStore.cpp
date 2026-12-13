@@ -4075,20 +4075,25 @@ ResultWriter::~ResultWriter() { impl_->database.reset(); }
 const std::string &ResultWriter::resultId() const noexcept { return impl_->id; }
 
 namespace {
+struct ManualRequestIdentity final {
+  std::string_view requestId;
+  std::string_view payloadHash;
+};
+
 core::Result<bool> hasManualRequest(Database &database,
-                                    const std::string &requestId,
-                                    const std::string &payloadHash) {
+                                    const ManualRequestIdentity identity) {
   Statement existingRequest;
   const auto existingPrepared = existingRequest.prepare(
       database,
       "SELECT payload_hash FROM manual_request_outcomes WHERE request_id=?1");
-  if (!existingPrepared.ok() || !existingRequest.text(1, requestId).ok()) {
+  if (!existingPrepared.ok() ||
+      !existingRequest.text(1, identity.requestId).ok()) {
     return database.error("Unable to inspect Manual Trading request outcome");
   }
   const auto existingStep = existingRequest.step();
   if (existingStep == SQLITE_ROW) {
     const auto samePayload =
-        textColumn(existingRequest.handle(), 0) == payloadHash;
+        textColumn(existingRequest.handle(), 0) == identity.payloadHash;
     if (existingRequest.step() != SQLITE_DONE) {
       return core::makeError(core::ErrorCode::schemaMismatch,
                              "Manual Trading request outcome is invalid");
@@ -4106,10 +4111,14 @@ core::Result<bool> hasManualRequest(Database &database,
   return false;
 }
 
-core::Result<void>
-validateManualAppend(const RunDescriptor &descriptor,
-                     const std::vector<ManualTradingRecord> &existing,
-                     const std::vector<ManualTradingRecord> &records) {
+struct ManualAppendRecords final {
+  std::span<const ManualTradingRecord> existing;
+  std::span<const ManualTradingRecord> incoming;
+};
+
+core::Result<void> validateManualAppend(const RunDescriptor &descriptor,
+                                        const ManualAppendRecords batch) {
+  const auto &[existing, records] = batch;
   auto sequence = existing.size();
   const ManualTradingRecord *previous =
       existing.empty() ? nullptr : &existing.back();
@@ -4175,7 +4184,8 @@ core::Result<void> ResultWriter::appendManualRecords(
     requestPayload.append(serialized.value());
   }
   const auto payloadHash = core::sha256(requestPayload);
-  const auto prior = hasManualRequest(*impl_->database, requestId, payloadHash);
+  const auto prior = hasManualRequest(
+      *impl_->database, {.requestId = requestId, .payloadHash = payloadHash});
   if (!prior.ok()) {
     return prior.error();
   }
@@ -4183,7 +4193,8 @@ core::Result<void> ResultWriter::appendManualRecords(
     return {};
   }
   const auto validated =
-      validateManualAppend(impl_->descriptor, impl_->manualRecords, records);
+      validateManualAppend(impl_->descriptor, {.existing = impl_->manualRecords,
+                                               .incoming = records});
   if (!validated.ok()) {
     return validated.error();
   }
