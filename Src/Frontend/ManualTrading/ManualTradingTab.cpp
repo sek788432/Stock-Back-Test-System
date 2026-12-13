@@ -286,6 +286,7 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
   state_->symbol->setAccessibleName(tr("Symbol"));
   state_->date = std::make_unique<QDateEdit>(this).release();
   state_->date->setObjectName("manualTradingStartDateEdit");
+  state_->date->setAccessibleName(tr("Replay start date"));
   state_->date->setCalendarPopup(true);
   state_->date->setDisplayFormat("yyyy-MM-dd");
   state_->date->setDate(QDate{2024, 1, 1});
@@ -736,15 +737,21 @@ void ManualTradingTab::setSymbolModel(QAbstractItemModel *model) {
   state_->symbol->setModel(model);
   internal::configureSymbolPicker(*state_->symbol);
   const auto updateAvailability = [this] {
+    if (state_->watcher->isRunning() || state_->execution ||
+        state_->readOnlyReview) {
+      return;
+    }
+    const auto wasAvailable = state_->startDate->isEnabled();
     const auto canSelect =
-        !state_->snapshotId.empty() && state_->symbol->count() > 0 &&
-        !state_->watcher->isRunning() && !state_->readOnlyReview;
+        !state_->snapshotId.empty() && state_->symbol->count() > 0;
+    state_->symbol->setEnabled(canSelect);
     state_->startDate->setEnabled(canSelect);
     state_->randomDay->setEnabled(canSelect);
-    if (state_->symbol->count() == 0 && !state_->snapshotId.empty() &&
-        !state_->readOnlyReview) {
+    if (!canSelect && !state_->snapshotId.empty()) {
       state_->status->setText(tr(
           "Waiting for verified snapshot symbols before starting a session."));
+    } else if (canSelect && !wasAvailable) {
+      state_->status->setText(tr("Choose a symbol and start date."));
     }
   };
   connect(model, &QAbstractItemModel::modelReset, this, updateAvailability);

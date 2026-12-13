@@ -496,13 +496,17 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(start && step && buy && close && protect && end && save && stop &&
           target && orders && status && summary);
   QVERIFY(!start->isEnabled());
+  QVERIFY(status->text().startsWith("Waiting for verified snapshot symbols"));
   symbols.addItem("SYN");
   manual.setSelectedSymbol("SYN");
   QVERIFY(start->isEnabled());
+  QCOMPARE(status->text(), QString{"Choose a symbol and start date."});
   start->click();
   QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
   QVERIFY(status->text().startsWith("Blind practice"));
   QVERIFY(!status->text().contains("2024"));
+  symbols.addItem("OTHER");
+  QVERIFY(!start->isEnabled());
   buy->click();
   step->click();
   QVERIFY(close->isEnabled());
