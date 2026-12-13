@@ -147,7 +147,7 @@ struct ManualTradingActionRecord final {
   std::optional<std::string> orderId;
   std::optional<OrderSide> side;
   std::optional<std::int64_t> quantityShares;
-  std::optional<std::int32_t> percentBasisPoints;
+  std::optional<std::int32_t> percentBasisPoints{};
   std::optional<std::int64_t> stopLossNanodollars;
   std::optional<std::int64_t> takeProfitNanodollars;
 
@@ -172,7 +172,7 @@ enum class ManualTradingOrderStatus : std::uint8_t {
 struct ManualTradingOrderRecord final {
   std::string orderId;
   std::uint64_t revision = 0;
-  std::optional<std::string> ocoGroupId;
+  std::optional<std::string> ocoGroupId{};
   std::optional<std::string> replacesOrderId;
   ManualTradingOrderRole role = ManualTradingOrderRole::entry;
   OrderSide side = OrderSide::none;
@@ -269,7 +269,7 @@ struct RunDescriptor {
   std::string strategyHash;
   data::DataSelectionIdentity dataSelection;
   ResultProvenance provenance{};
-  std::optional<ManualTradingDescriptor> manualTrading;
+  std::optional<ManualTradingDescriptor> manualTrading{};
 
   bool operator==(const RunDescriptor &) const = default;
 };
@@ -345,7 +345,7 @@ struct OpenedResult {
   FinalSummary summary;
   ResultCapabilities capabilities;
   std::optional<MigrationSourceIdentity> migratedFrom;
-  std::optional<ManualTradingDescriptor> manualTrading;
+  std::optional<ManualTradingDescriptor> manualTrading{};
   std::vector<ManualTradingRecord> manualRecords;
 };
 

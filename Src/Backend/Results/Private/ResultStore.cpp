@@ -4081,7 +4081,7 @@ struct ManualRequestIdentity final {
 };
 
 core::Result<bool> hasManualRequest(Database &database,
-                                    const ManualRequestIdentity identity) {
+                                    const ManualRequestIdentity &identity) {
   Statement existingRequest;
   const auto existingPrepared = existingRequest.prepare(
       database,
@@ -4117,7 +4117,7 @@ struct ManualAppendRecords final {
 };
 
 core::Result<void> validateManualAppend(const RunDescriptor &descriptor,
-                                        const ManualAppendRecords batch) {
+                                        const ManualAppendRecords &batch) {
   const auto &[existing, records] = batch;
   auto sequence = existing.size();
   const ManualTradingRecord *previous =
