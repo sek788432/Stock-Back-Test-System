@@ -48,6 +48,7 @@ target_link_libraries(
   bte_results_tests
   PRIVATE
     bte::results
+    bte::data
     GTest::gtest_main
     SQLite::SQLite3)
 
@@ -144,7 +145,6 @@ target_link_libraries(
   PRIVATE
     bte::engine
     bte::python_strategy
-    bte::results
     GTest::gtest_main)
 
 if(BTE_BUILD_QT_APP)
@@ -157,6 +157,8 @@ if(BTE_BUILD_QT_APP)
     PRIVATE
       BTE_TEST_PYTHON_RESULT_REPLAY)
 endif()
+
+target_link_libraries(bte_python_strategy_tests PRIVATE bte::results)
 
 target_include_directories(
   bte_python_strategy_tests
@@ -539,6 +541,7 @@ if(BTE_BUILD_QT_APP)
     PRIVATE
       GTest::gtest_main
       bte::bindings
+      bte::results
       bte::data)
 
   target_include_directories(
@@ -564,8 +567,8 @@ if(BTE_BUILD_QT_APP)
     PRIVATE
       GTest::gtest_main
       bte::result_replay_bindings
-      bte::data
       bte::results
+      bte::data
       Qt6::Core)
 
   get_target_property(
