@@ -40,6 +40,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -79,9 +80,9 @@ QTableWidget *makeHistoryTable(QWidget *parent, const QString &objectName,
   return table;
 }
 
-QString indicatorTitle(const bte::bindings::ManualIndicatorId id) {
+QString indicatorTitle(const bte::bindings::ManualIndicatorId indicatorId) {
   using bte::bindings::ManualIndicatorId;
-  switch (id) {
+  switch (indicatorId) {
   case ManualIndicatorId::sma20:
     return QObject::tr("SMA 20");
   case ManualIndicatorId::sma50:
@@ -101,21 +102,23 @@ QString indicatorTitle(const bte::bindings::ManualIndicatorId id) {
 }
 
 std::string
-indicatorSeriesId(const bte::bindings::ManualIndicatorId id,
+indicatorSeriesId(const bte::bindings::ManualIndicatorId indicatorId,
                   const bte::bindings::ManualIndicatorOutput output) {
-  return std::to_string(static_cast<unsigned>(id)) + ":" +
+  return std::to_string(static_cast<unsigned>(indicatorId)) + ":" +
          std::to_string(static_cast<unsigned>(output));
 }
 
-QString indicatorPreferenceKey(const bte::bindings::ManualIndicatorId id) {
-  return QString{"ManualTrading/Indicators/%1"}.arg(static_cast<unsigned>(id));
+QString
+indicatorPreferenceKey(const bte::bindings::ManualIndicatorId indicatorId) {
+  return QString{"ManualTrading/Indicators/%1"}.arg(
+      static_cast<unsigned>(indicatorId));
 }
 
-QString indicatorOutputName(const bte::bindings::ManualIndicatorId id,
+QString indicatorOutputName(const bte::bindings::ManualIndicatorId indicatorId,
                             const bte::bindings::ManualIndicatorOutput output) {
   using bte::bindings::ManualIndicatorId;
   using bte::bindings::ManualIndicatorOutput;
-  if (id == ManualIndicatorId::bollinger20) {
+  if (indicatorId == ManualIndicatorId::bollinger20) {
     switch (output) {
     case ManualIndicatorOutput::upper:
       return QObject::tr("Upper");
@@ -127,7 +130,7 @@ QString indicatorOutputName(const bte::bindings::ManualIndicatorId id,
       break;
     }
   }
-  if (id == ManualIndicatorId::macd) {
+  if (indicatorId == ManualIndicatorId::macd) {
     switch (output) {
     case ManualIndicatorOutput::value:
       return QObject::tr("MACD");
@@ -139,16 +142,17 @@ QString indicatorOutputName(const bte::bindings::ManualIndicatorId id,
       break;
     }
   }
-  if (id == ManualIndicatorId::stochastic14) {
+  if (indicatorId == ManualIndicatorId::stochastic14) {
     return output == ManualIndicatorOutput::percentK ? QObject::tr("%K")
                                                      : QObject::tr("%D");
   }
-  return indicatorTitle(id);
+  return indicatorTitle(indicatorId);
 }
 
-std::string indicatorPaneId(const bte::bindings::ManualIndicatorId id) {
+std::string
+indicatorPaneId(const bte::bindings::ManualIndicatorId indicatorId) {
   using bte::bindings::ManualIndicatorId;
-  switch (id) {
+  switch (indicatorId) {
   case ManualIndicatorId::macd:
     return "MACD";
   case ManualIndicatorId::rsi14:
@@ -161,10 +165,10 @@ std::string indicatorPaneId(const bte::bindings::ManualIndicatorId id) {
 }
 
 std::vector<bte::bindings::ManualIndicatorOutput>
-indicatorOutputs(const bte::bindings::ManualIndicatorId id) {
+indicatorOutputs(const bte::bindings::ManualIndicatorId indicatorId) {
   using bte::bindings::ManualIndicatorId;
   using bte::bindings::ManualIndicatorOutput;
-  switch (id) {
+  switch (indicatorId) {
   case ManualIndicatorId::bollinger20:
     return {ManualIndicatorOutput::upper, ManualIndicatorOutput::middle,
             ManualIndicatorOutput::lower};
@@ -226,7 +230,7 @@ struct ManualTradingTab::State final {
   QTimer *timer = nullptr;
   QFutureWatcher<bte::core::Result<bte::bindings::ManualTradingData>> *watcher =
       nullptr;
-  std::optional<bte::bindings::ManualTradingData> data;
+  std::unique_ptr<bte::bindings::ManualTradingData> data;
   std::unique_ptr<bte::bindings::ManualTradingSession> execution;
   std::unique_ptr<bte::bindings::ManualTradingIndicators> indicators;
   std::unordered_map<bte::bindings::ManualIndicatorId, QAction *>
@@ -458,6 +462,38 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
           this)
           .release();
 
+  connectWorkspaceControls();
+  configureIndicatorMenu();
+  state_->play->setEnabled(false);
+  state_->step->setEnabled(false);
+  state_->endSession->setEnabled(false);
+  state_->saveSession->setEnabled(false);
+  state_->discardSession->setEnabled(false);
+  state_->capital->setEnabled(true);
+  state_->quantity->setEnabled(false);
+  state_->sizeMode->setEnabled(false);
+  state_->cashPercent->setEnabled(false);
+  state_->buy->setEnabled(false);
+  state_->close->setEnabled(false);
+  state_->cancelOrder->setEnabled(false);
+  state_->stopLoss->setEnabled(false);
+  state_->takeProfit->setEnabled(false);
+  state_->setProtection->setEnabled(false);
+  state_->removeProtection->setEnabled(false);
+  state_->startDate->setEnabled(!state_->snapshotId.empty());
+  state_->randomDay->setEnabled(!state_->snapshotId.empty());
+  state_->sessions->setEnabled(!state_->resultStore.empty());
+  state_->indicatorsButton->setEnabled(!state_->snapshotId.empty());
+}
+
+namespace {
+constexpr int playbackInterval(const int index) {
+  constexpr std::array intervals{1000, 500, 200};
+  return intervals.at(static_cast<std::size_t>(index));
+}
+} // namespace
+
+void ManualTradingTab::connectWorkspaceControls() {
   connect(state_->startDate, &QPushButton::clicked, this,
           &ManualTradingTab::loadSelectedDate);
   connect(state_->randomDay, &QPushButton::clicked, this,
@@ -484,30 +520,8 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
           &ManualTradingTab::submitProtection);
   connect(state_->removeProtection, &QPushButton::clicked, this,
           &ManualTradingTab::removeProtection);
-  connect(state_->cancelOrder, &QPushButton::clicked, this, [this] {
-    pausePlayback();
-    if (!state_->execution || !state_->orderPending) {
-      return;
-    }
-    const auto canceled = state_->execution->cancelWorkingOrder();
-    if (!canceled.ok()) {
-      state_->status->setText(
-          tr("Order cancellation failed: %1")
-              .arg(QString::fromStdString(canceled.error().message)));
-      updateAccountSummary();
-      return;
-    }
-    state_->orderPending = false;
-    if (state_->pendingOrderRow.has_value()) {
-      state_->ordersTable->item(state_->pendingOrderRow.value(), 4)
-          ->setText(tr("Canceled"));
-      state_->ordersTable->item(state_->pendingOrderRow.value(), 5)
-          ->setText(tr("User canceled before evaluation"));
-      state_->pendingOrderRow.reset();
-    }
-    updateAccountSummary();
-    state_->status->setText(tr("Working order canceled."));
-  });
+  connect(state_->cancelOrder, &QPushButton::clicked, this,
+          &ManualTradingTab::cancelWorkingOrder);
   connect(state_->sizeMode, qOverload<int>(&QComboBox::currentIndexChanged),
           this, [this](const int index) {
             const bool usePercent = index == 1;
@@ -530,10 +544,7 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
     state_->playing = !state_->playing;
     state_->play->setText(state_->playing ? tr("Pause") : tr("Play"));
     if (state_->playing) {
-      const auto interval =
-          state_->speed->currentIndex() == 0
-              ? 1000
-              : (state_->speed->currentIndex() == 1 ? 500 : 200);
+      const auto interval = playbackInterval(state_->speed->currentIndex());
       state_->timer->start(interval);
     } else {
       state_->timer->stop();
@@ -546,56 +557,66 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
   connect(state_->speed, qOverload<int>(&QComboBox::currentIndexChanged), this,
           [this](const int index) {
             if (state_->playing) {
-              state_->timer->start(index == 0 ? 1000
-                                              : (index == 1 ? 500 : 200));
+              state_->timer->start(playbackInterval(index));
             }
           });
   connect(state_->chart, &QtChartsCandlestickView::protectionDragStarted, this,
-          [this] {
-            state_->timer->stop();
-            state_->playing = false;
-            state_->play->setText(tr("Play"));
-          });
+          &ManualTradingTab::pausePlayback);
   connect(state_->chart, &QtChartsCandlestickView::protectionPriceDropped, this,
-          [this](const bool isStopLoss, const double price) {
-            if (!state_->execution || state_->orderPending) {
-              updateAccountSummary();
-              return;
-            }
-            const auto current = state_->execution->snapshot();
-            auto stop = current.stopLossNanodollars;
-            auto target = current.takeProfitNanodollars;
-            const auto snappedPrice =
-                std::llround(price * 100.0) * std::int64_t{10'000'000};
-            if (isStopLoss) {
-              stop = snappedPrice;
-            } else {
-              target = snappedPrice;
-            }
-            const auto accepted =
-                state_->execution->setProtection(stop, target);
-            if (!accepted.ok()) {
-              state_->chart->setProtectionPrices(
-                  current.stopLossNanodollars.has_value()
-                      ? std::optional<double>{static_cast<double>(
-                                                  current.stopLossNanodollars
-                                                      .value()) /
-                                              1'000'000'000.0}
-                      : std::nullopt,
-                  current.takeProfitNanodollars.has_value()
-                      ? std::optional<double>{static_cast<double>(
-                                                  current.takeProfitNanodollars
-                                                      .value()) /
-                                              1'000'000'000.0}
-                      : std::nullopt);
-              state_->status->setText(
-                  tr("Protection edit rejected: %1")
-                      .arg(QString::fromStdString(accepted.error().message)));
-              updateAccountSummary();
-              return;
-            }
-            updateAccountSummary();
-          });
+          &ManualTradingTab::applyProtectionDrop);
+}
+
+void ManualTradingTab::cancelWorkingOrder() {
+  pausePlayback();
+  if (!state_->execution || !state_->orderPending) {
+    return;
+  }
+  const auto canceled = state_->execution->cancelWorkingOrder();
+  if (!canceled.ok()) {
+    state_->status->setText(
+        tr("Order cancellation failed: %1")
+            .arg(QString::fromStdString(canceled.error().message)));
+    updateAccountSummary();
+    return;
+  }
+  state_->orderPending = false;
+  if (const auto row = state_->pendingOrderRow; row.has_value()) {
+    state_->ordersTable->item(*row, 4)->setText(tr("Canceled"));
+    state_->ordersTable->item(*row, 5)->setText(
+        tr("User canceled before evaluation"));
+    state_->pendingOrderRow.reset();
+  }
+  updateAccountSummary();
+  state_->status->setText(tr("Working order canceled."));
+}
+
+void ManualTradingTab::applyProtectionDrop(bool isStopLoss, double price) {
+  if (!state_->execution || state_->orderPending) {
+    updateAccountSummary();
+    return;
+  }
+  const auto current = state_->execution->snapshot();
+  auto stop = current.stopLossNanodollars;
+  auto target = current.takeProfitNanodollars;
+  const auto snappedPrice =
+      std::llround(price * 100.0) * std::int64_t{10'000'000};
+  if (isStopLoss) {
+    stop = snappedPrice;
+  } else {
+    target = snappedPrice;
+  }
+  const auto accepted = state_->execution->setProtection(stop, target);
+  if (!accepted.ok()) {
+    state_->status->setText(
+        tr("Protection edit rejected: %1")
+            .arg(QString::fromStdString(accepted.error().message)));
+    updateAccountSummary();
+    return;
+  }
+  updateAccountSummary();
+}
+
+void ManualTradingTab::configureIndicatorMenu() {
   constexpr std::array indicatorIds{
       bte::bindings::ManualIndicatorId::sma20,
       bte::bindings::ManualIndicatorId::sma50,
@@ -604,40 +625,28 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
       bte::bindings::ManualIndicatorId::macd,
       bte::bindings::ManualIndicatorId::rsi14,
       bte::bindings::ManualIndicatorId::stochastic14};
-  for (const auto id : indicatorIds) {
-    auto *action = state_->indicatorsMenu->addAction(indicatorTitle(id));
+  for (const auto indicatorId : indicatorIds) {
+    auto *action =
+        state_->indicatorsMenu->addAction(indicatorTitle(indicatorId));
     action->setCheckable(true);
     action->setEnabled(false);
-    state_->indicatorActions.emplace(id, action);
+    state_->indicatorActions.emplace(indicatorId, action);
     connect(
         action, &QAction::toggled, this,
-        [this, id, action](const bool enabled) {
-          if (!state_->indicators || !state_->data.has_value()) {
+        [this, indicatorId, action](const bool enabled) {
+          if (!state_->indicators || !state_->data) {
             action->setChecked(false);
             return;
           }
           state_->timer->stop();
           state_->playing = false;
           state_->play->setText(tr("Play"));
-          QSettings{}.setValue(indicatorPreferenceKey(id), enabled);
+          QSettings{}.setValue(indicatorPreferenceKey(indicatorId), enabled);
           if (!enabled) {
-            state_->indicators->disable(id);
-            constexpr std::array outputs{
-                bte::bindings::ManualIndicatorOutput::value,
-                bte::bindings::ManualIndicatorOutput::signal,
-                bte::bindings::ManualIndicatorOutput::histogram,
-                bte::bindings::ManualIndicatorOutput::upper,
-                bte::bindings::ManualIndicatorOutput::middle,
-                bte::bindings::ManualIndicatorOutput::lower,
-                bte::bindings::ManualIndicatorOutput::percentK,
-                bte::bindings::ManualIndicatorOutput::percentD};
-            for (const auto output : outputs) {
-              state_->chart->removeIndicatorSeries(
-                  indicatorSeriesId(id, output));
-            }
+            disableIndicator(indicatorId);
             return;
           }
-          auto enabledPoints = state_->indicators->enable(id);
+          auto enabledPoints = state_->indicators->enable(indicatorId);
           if (!enabledPoints.ok()) {
             action->setChecked(false);
             state_->status->setText(tr("Unable to enable indicator: %1")
@@ -645,66 +654,66 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
                                             enabledPoints.error().message)));
             return;
           }
-          std::unordered_map<bte::bindings::ManualIndicatorOutput,
-                             std::vector<QPointF>>
-              seriesPoints;
-          for (const auto output : indicatorOutputs(id)) {
-            seriesPoints.try_emplace(output);
-          }
-          for (const auto &point : enabledPoints.value()) {
-            const auto bar =
-                std::lower_bound(state_->data->bars.begin(),
-                                 state_->data->bars.end(), point.timestamp,
-                                 [](const bte::core::Bar &candidate,
-                                    const bte::core::Timestamp timestamp) {
-                                   return candidate.ts < timestamp;
-                                 });
-            if (bar == state_->data->bars.end() || bar->ts != point.timestamp) {
-              continue;
-            }
-            const auto absoluteIndex = static_cast<std::size_t>(
-                std::distance(state_->data->bars.begin(), bar));
-            if (absoluteIndex < state_->windowStart) {
-              continue;
-            }
-            constexpr double hourMilliseconds = 3'600'000.0;
-            const auto displayIndex = absoluteIndex - state_->windowStart;
-            seriesPoints[point.output].emplace_back(
-                static_cast<double>(displayIndex) * hourMilliseconds,
-                point.value);
-          }
-          for (auto &[output, points] : seriesPoints) {
-            std::optional<std::pair<double, double>> fixedRange;
-            if (id == bte::bindings::ManualIndicatorId::rsi14 ||
-                id == bte::bindings::ManualIndicatorId::stochastic14) {
-              fixedRange = std::pair{0.0, 100.0};
-            }
-            state_->chart->setIndicatorSeries(
-                indicatorSeriesId(id, output), indicatorPaneId(id),
-                indicatorOutputName(id, output), points, fixedRange);
-          }
+          displayIndicator(indicatorId, enabledPoints.value());
         });
   }
-  state_->play->setEnabled(false);
-  state_->step->setEnabled(false);
-  state_->endSession->setEnabled(false);
-  state_->saveSession->setEnabled(false);
-  state_->discardSession->setEnabled(false);
-  state_->capital->setEnabled(true);
-  state_->quantity->setEnabled(false);
-  state_->sizeMode->setEnabled(false);
-  state_->cashPercent->setEnabled(false);
-  state_->buy->setEnabled(false);
-  state_->close->setEnabled(false);
-  state_->cancelOrder->setEnabled(false);
-  state_->stopLoss->setEnabled(false);
-  state_->takeProfit->setEnabled(false);
-  state_->setProtection->setEnabled(false);
-  state_->removeProtection->setEnabled(false);
-  state_->startDate->setEnabled(!state_->snapshotId.empty());
-  state_->randomDay->setEnabled(!state_->snapshotId.empty());
-  state_->sessions->setEnabled(!state_->resultStore.empty());
-  state_->indicatorsButton->setEnabled(!state_->snapshotId.empty());
+}
+
+void ManualTradingTab::disableIndicator(
+    bte::bindings::ManualIndicatorId indicatorId) {
+  state_->indicators->disable(indicatorId);
+  constexpr std::array outputs{bte::bindings::ManualIndicatorOutput::value,
+                               bte::bindings::ManualIndicatorOutput::signal,
+                               bte::bindings::ManualIndicatorOutput::histogram,
+                               bte::bindings::ManualIndicatorOutput::upper,
+                               bte::bindings::ManualIndicatorOutput::middle,
+                               bte::bindings::ManualIndicatorOutput::lower,
+                               bte::bindings::ManualIndicatorOutput::percentK,
+                               bte::bindings::ManualIndicatorOutput::percentD};
+  for (const auto output : outputs) {
+    state_->chart->removeIndicatorSeries(
+        indicatorSeriesId(indicatorId, output));
+  }
+}
+
+void ManualTradingTab::displayIndicator(
+    bte::bindings::ManualIndicatorId indicatorId,
+    const std::vector<bte::bindings::ManualIndicatorPoint> &indicatorPoints) {
+  std::unordered_map<bte::bindings::ManualIndicatorOutput, std::vector<QPointF>>
+      seriesPoints;
+  for (const auto output : indicatorOutputs(indicatorId)) {
+    seriesPoints.try_emplace(output);
+  }
+  for (const auto &point : indicatorPoints) {
+    const auto bar = std::lower_bound(state_->data->bars.begin(),
+                                      state_->data->bars.end(), point.timestamp,
+                                      [](const bte::core::Bar &candidate,
+                                         const bte::core::Timestamp timestamp) {
+                                        return candidate.ts < timestamp;
+                                      });
+    if (bar == state_->data->bars.end() || bar->ts != point.timestamp) {
+      continue;
+    }
+    const auto absoluteIndex = static_cast<std::size_t>(
+        std::distance(state_->data->bars.begin(), bar));
+    if (absoluteIndex < state_->windowStart) {
+      continue;
+    }
+    constexpr double hourMilliseconds = 3'600'000.0;
+    const auto displayIndex = absoluteIndex - state_->windowStart;
+    seriesPoints[point.output].emplace_back(
+        static_cast<double>(displayIndex) * hourMilliseconds, point.value);
+  }
+  for (auto &[output, points] : seriesPoints) {
+    std::optional<std::pair<double, double>> fixedRange;
+    if (indicatorId == bte::bindings::ManualIndicatorId::rsi14 ||
+        indicatorId == bte::bindings::ManualIndicatorId::stochastic14) {
+      fixedRange = std::pair{0.0, 100.0};
+    }
+    state_->chart->setIndicatorSeries(
+        indicatorSeriesId(indicatorId, output), indicatorPaneId(indicatorId),
+        indicatorOutputName(indicatorId, output), points, fixedRange);
+  }
 }
 
 ManualTradingTab::~ManualTradingTab() {
@@ -741,6 +750,10 @@ void ManualTradingTab::setSymbolModel(QAbstractItemModel *model) {
 }
 
 void ManualTradingTab::setSelectedSymbol(const QString &symbol) {
+  if (state_->watcher->isRunning() || state_->execution ||
+      state_->readOnlyReview) {
+    return;
+  }
   const auto index = state_->symbol->findText(symbol);
   if (index >= 0) {
     state_->symbol->setCurrentIndex(index);
@@ -891,8 +904,9 @@ void ManualTradingTab::showSessions() {
   connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
   connect(table, &QTableWidget::cellDoubleClicked, &dialog,
           [this, &dialog, table](const int row, const int) {
-            const auto id = table->item(row, 0)->data(Qt::UserRole).toString();
-            openSavedSession(id);
+            const auto resultId =
+                table->item(row, 0)->data(Qt::UserRole).toString();
+            openSavedSession(resultId);
             if (table->item(row, 3)->text() == tr("Available") &&
                 state_->readOnlyReview) {
               dialog.accept();
@@ -913,17 +927,26 @@ void ManualTradingTab::openSavedSession(const QString &resultId) {
             .arg(QString::fromStdString(review.error().message)));
     return;
   }
-  const auto &opened = review.value().opened;
-  const auto &manual = opened.result.manualTrading.value();
+  displaySessionReview(resultId, review.value());
+}
+
+void ManualTradingTab::displaySessionReview(
+    const QString &resultId,
+    const bte::bindings::ManualTradingSessionReview &review) {
+  const auto &opened = review.opened;
+  const auto &manualDescriptor = opened.result.manualTrading;
+  if (!manualDescriptor.has_value()) {
+    state_->status->setText(tr("Session has no Manual Trading metadata."));
+    return;
+  }
+  const auto &manual = *manualDescriptor;
   const auto &sourceBars = opened.selection.bars;
   if (sourceBars.empty()) {
     state_->status->setText(tr("Session contains no historical bars."));
     return;
   }
   std::size_t lastReached = manual.resolvedStartBarIndex;
-  for (std::size_t recordIndex = 0;
-       recordIndex < opened.result.manualRecords.size(); ++recordIndex) {
-    const auto &record = opened.result.manualRecords[recordIndex];
+  for (const auto &record : opened.result.manualRecords) {
     if (const auto *portfolio =
             std::get_if<bte::results::ManualTradingPortfolioRecord>(
                 &record.payload)) {
@@ -948,10 +971,11 @@ void ManualTradingTab::openSavedSession(const QString &resultId) {
          .volume = static_cast<double>(bar.volumeMicroshares) / 1'000'000.0});
   }
   state_->readOnlyReview = true;
-  state_->reviewIsDraft = review.value().isDraft;
-  state_->data = bte::bindings::ManualTradingData{
-      .bars = std::move(reachedBars),
-      .identity = opened.result.descriptor.dataSelection};
+  state_->reviewIsDraft = review.isDraft;
+  state_->data = std::make_unique<bte::bindings::ManualTradingData>(
+      bte::bindings::ManualTradingData{
+          .bars = std::move(reachedBars),
+          .identity = opened.result.descriptor.dataSelection});
   state_->execution.reset();
   state_->indicators.reset();
   state_->reviewResultId = resultId;
@@ -1003,6 +1027,51 @@ void ManualTradingTab::openSavedSession(const QString &resultId) {
   state_->takeProfit->setEnabled(false);
   state_->setProtection->setEnabled(false);
   state_->removeProtection->setEnabled(false);
+  displayReviewHistory(review);
+  if (state_->blind) {
+    state_->status->setText(
+        tr("Blind session review · Read only · Dates are hidden"));
+  } else if (state_->reviewWasBlind) {
+    state_->status->setText(
+        tr("Blind session review · Read only · Date revealed"));
+  } else {
+    state_->status->setText(tr("Session review · Read only"));
+  }
+}
+
+namespace {
+QString reviewOrderType(bte::results::ManualTradingOrderType type) {
+  using enum bte::results::ManualTradingOrderType;
+  switch (type) {
+  case market:
+    return ManualTradingTab::tr("Market");
+  case stop:
+    return ManualTradingTab::tr("Stop");
+  case limit:
+    return ManualTradingTab::tr("Limit");
+  }
+  return {};
+}
+
+QString reviewOrderStatus(bte::results::ManualTradingOrderStatus status) {
+  using enum bte::results::ManualTradingOrderStatus;
+  switch (status) {
+  case working:
+    return ManualTradingTab::tr("Working");
+  case filled:
+    return ManualTradingTab::tr("Filled");
+  case canceled:
+    return ManualTradingTab::tr("Canceled");
+  case rejected:
+    return ManualTradingTab::tr("Rejected");
+  }
+  return {};
+}
+} // namespace
+
+void ManualTradingTab::displayReviewHistory(
+    const bte::bindings::ManualTradingSessionReview &review) {
+  const auto &opened = review.opened;
   state_->ordersTable->setRowCount(0);
   state_->fillsTable->setRowCount(0);
   state_->closedTradesTable->setRowCount(0);
@@ -1027,21 +1096,6 @@ void ManualTradingTab::openSavedSession(const QString &resultId) {
     const auto time = historyTimeLabel(barIndex);
     if (const auto *order = std::get_if<bte::results::ManualTradingOrderRecord>(
             &record.payload)) {
-      const auto orderType =
-          order->type == bte::results::ManualTradingOrderType::market
-              ? tr("Market")
-              : (order->type == bte::results::ManualTradingOrderType::stop
-                     ? tr("Stop")
-                     : tr("Limit"));
-      const auto orderStatus =
-          order->status == bte::results::ManualTradingOrderStatus::working
-              ? tr("Working")
-              : (order->status == bte::results::ManualTradingOrderStatus::filled
-                     ? tr("Filled")
-                     : (order->status ==
-                                bte::results::ManualTradingOrderStatus::canceled
-                            ? tr("Canceled")
-                            : tr("Rejected")));
       appendHistoryRow(
           *state_->ordersTable,
           {time,
@@ -1049,7 +1103,7 @@ void ManualTradingTab::openSavedSession(const QString &resultId) {
            order->quantityShares.has_value()
                ? QString::number(order->quantityShares.value())
                : QString{},
-           orderType, orderStatus,
+           reviewOrderType(order->type), reviewOrderStatus(order->status),
            order->reason.has_value()
                ? QString::fromStdString(order->reason.value())
                : QString{}});
@@ -1115,12 +1169,6 @@ void ManualTradingTab::openSavedSession(const QString &resultId) {
               .arg(dollars(portfolio->unrealizedPnlMicrodollars)));
     }
   }
-  state_->status->setText(
-      state_->blind
-          ? tr("Blind session review · Read only · Dates are hidden")
-          : (state_->reviewWasBlind
-                 ? tr("Blind session review · Read only · Date revealed")
-                 : tr("Session review · Read only")));
 }
 
 void ManualTradingTab::revealSessionDate() {
@@ -1161,23 +1209,35 @@ void ManualTradingTab::beginLoad(const bool randomDay) {
   state_->timer->stop();
   state_->playing = false;
   state_->play->setText(tr("Play"));
+  state_->symbol->setEnabled(false);
+  state_->date->setEnabled(false);
+  state_->capital->setEnabled(false);
   state_->startDate->setEnabled(false);
   state_->randomDay->setEnabled(false);
   state_->sessions->setEnabled(false);
   state_->newSession->setEnabled(false);
   state_->status->setText(tr("Loading immutable hourly bars…"));
   state_->blind = randomDay;
-  const auto store = state_->dataStore;
-  const auto snapshot = state_->snapshotId;
-  const auto symbol = state_->symbol->currentText().toStdString();
-  state_->watcher->setFuture(QtConcurrent::run([store, snapshot, symbol] {
-    return bte::bindings::loadManualTradingData(store, snapshot, symbol);
+  const bte::bindings::ManualTradingDataRequest request{
+      .dataStore = state_->dataStore,
+      .snapshotId = state_->snapshotId,
+      .symbol = state_->symbol->currentText().toStdString()};
+  state_->watcher->setFuture(QtConcurrent::run([request] {
+    try {
+      return bte::bindings::loadManualTradingData(request);
+    } catch (const std::exception &error) {
+      return bte::core::Result<bte::bindings::ManualTradingData>{
+          bte::core::makeError(bte::core::ErrorCode::internal, error.what())};
+    }
   }));
 }
 
 void ManualTradingTab::onLoaded() {
   const auto canSelect =
       !state_->snapshotId.empty() && state_->symbol->count() > 0;
+  state_->symbol->setEnabled(canSelect);
+  state_->date->setEnabled(true);
+  state_->capital->setEnabled(true);
   state_->startDate->setEnabled(canSelect);
   state_->randomDay->setEnabled(canSelect);
   state_->sessions->setEnabled(!state_->resultStore.empty());
@@ -1194,7 +1254,8 @@ void ManualTradingTab::onLoaded() {
     state_->step->setEnabled(false);
     return;
   }
-  state_->data = std::move(loaded).value();
+  state_->data = std::make_unique<bte::bindings::ManualTradingData>(
+      std::move(loaded).value());
   bte::core::Result<bte::bindings::ManualTradingStart> start =
       bte::core::makeError(bte::core::ErrorCode::internal,
                            "Start selection was not performed");
@@ -1289,16 +1350,18 @@ void ManualTradingTab::onLoaded() {
   state_->chart->setBlindDateMask(state_->blind,
                                   start.value().barIndex - state_->windowStart);
   state_->chart->followLatest();
-  for (auto &[id, action] : state_->indicatorActions) {
-    static_cast<void>(id);
+  for (const auto &entry : state_->indicatorActions) {
+    auto *action = entry.second;
     if (action->isChecked()) {
       const QSignalBlocker blocker{action};
       action->setChecked(false);
     }
     action->setEnabled(true);
   }
-  for (const auto &[id, action] : state_->indicatorActions) {
-    if (QSettings{}.value(indicatorPreferenceKey(id), false).toBool()) {
+  for (const auto &[indicatorId, action] : state_->indicatorActions) {
+    if (QSettings{}
+            .value(indicatorPreferenceKey(indicatorId), false)
+            .toBool()) {
       action->setChecked(true);
     }
   }
@@ -1316,12 +1379,10 @@ void ManualTradingTab::onLoaded() {
 }
 
 void ManualTradingTab::advanceOneBar() {
-  if (!state_->data.has_value() || !state_->execution) {
+  if (!state_->data || !state_->execution) {
     return;
   }
   const auto before = state_->execution->snapshot();
-  const auto beforePositionShares = before.positionShares;
-  const auto beforeRealizedPnlMicrodollars = before.realizedPnlMicrodollars;
   const auto advanced = state_->execution->advance();
   if (!advanced.ok()) {
     state_->timer->stop();
@@ -1351,8 +1412,23 @@ void ManualTradingTab::advanceOneBar() {
   state_->saveSession->setEnabled(hasFinishedDraft);
   state_->discardSession->setEnabled(hasFinishedDraft);
   const auto &after = advanced.value();
+  advanceIndicators(after.currentBarIndex);
+  appendExecutionHistory(before, after);
+  appendEquityPoint(after);
+  updateAccountSummary();
+  updateStatus();
+  if (advanced.value().lastOrderRejectedInsufficientCash) {
+    state_->status->setText(
+        tr("Order rejected: available cash is insufficient."));
+  } else if (advanced.value().protectionAmbiguityWarning) {
+    state_->status->setText(
+        tr("Stop and target both touched; the stop executed."));
+  }
+}
+
+void ManualTradingTab::advanceIndicators(std::size_t currentBarIndex) {
   const auto indicatorPoints =
-      state_->indicators->advance(state_->data->bars.at(after.currentBarIndex));
+      state_->indicators->advance(state_->data->bars.at(currentBarIndex));
   if (indicatorPoints.ok()) {
     constexpr double hourMilliseconds = 3'600'000.0;
     for (const auto &point : indicatorPoints.value()) {
@@ -1384,6 +1460,11 @@ void ManualTradingTab::advanceOneBar() {
         tr("Indicator update failed: %1")
             .arg(QString::fromStdString(indicatorPoints.error().message)));
   }
+}
+
+void ManualTradingTab::appendExecutionHistory(
+    const bte::bindings::ManualTradingAccount &before,
+    const bte::bindings::ManualTradingAccount &after) {
   for (const auto &fill : after.fills) {
     const auto bar = std::lower_bound(state_->data->bars.begin(),
                                       state_->data->bars.end(), fill.timestamp,
@@ -1410,57 +1491,34 @@ void ManualTradingTab::advanceOneBar() {
                       dollars(fill.priceNanodollars / 1000),
                       dollars(fill.amountMicrodollars)});
   }
-  if (state_->pendingOrderRow.has_value()) {
-    auto *status =
-        state_->ordersTable->item(state_->pendingOrderRow.value(), 4);
-    if (advanced.value().lastOrderRejectedInsufficientCash) {
+  if (const auto row = state_->pendingOrderRow; row.has_value()) {
+    auto *status = state_->ordersTable->item(*row, 4);
+    if (after.lastOrderRejectedInsufficientCash) {
       status->setText(tr("Rejected"));
-      state_->ordersTable->item(state_->pendingOrderRow.value(), 5)
-          ->setText(tr("Insufficient cash at execution open"));
+      state_->ordersTable->item(*row, 5)->setText(
+          tr("Insufficient cash at execution open"));
     } else if (!after.fills.empty()) {
       status->setText(tr("Filled"));
-      state_->ordersTable->item(state_->pendingOrderRow.value(), 5)
-          ->setText(tr("See Fills"));
+      state_->ordersTable->item(*row, 5)->setText(tr("See Fills"));
     }
     state_->pendingOrderRow.reset();
   }
-  const bool protectiveExit = beforePositionShares > 0 &&
-                              (before.stopLossNanodollars.has_value() ||
-                               before.takeProfitNanodollars.has_value()) &&
-                              !after.fills.empty() && !after.fills.back().isBuy;
-  if (state_->pendingOrderRow.has_value() && !after.fills.empty() &&
-      protectiveExit) {
-    state_->ordersTable->item(state_->pendingOrderRow.value(), 4)
-        ->setText(tr("Canceled"));
-    state_->ordersTable->item(state_->pendingOrderRow.value(), 5)
-        ->setText(tr("Protective exit took priority"));
-  }
-  if (after.positionShares == 0 && beforePositionShares > 0) {
-    appendHistoryRow(
-        *state_->closedTradesTable,
-        {tr("%1 → %2")
-             .arg(historyTimeLabel(
-                 state_->entryBarIndex.value_or(before.currentBarIndex)))
-             .arg(historyTimeLabel(after.currentBarIndex)),
-         QString::number(beforePositionShares),
-         QString{"$%1"}.arg(static_cast<double>(after.realizedPnlMicrodollars -
-                                                beforeRealizedPnlMicrodollars) /
-                                1'000'000.0,
-                            0, 'f', 2),
-         tr("Closed")});
+  if (after.positionShares == 0 && before.positionShares > 0) {
+    appendHistoryRow(*state_->closedTradesTable,
+                     {tr("%1 → %2")
+                          .arg(historyTimeLabel(state_->entryBarIndex.value_or(
+                              before.currentBarIndex)))
+                          .arg(historyTimeLabel(after.currentBarIndex)),
+                      QString::number(before.positionShares),
+                      QString{"$%1"}.arg(
+                          static_cast<double>(after.realizedPnlMicrodollars -
+                                              before.realizedPnlMicrodollars) /
+                              1'000'000.0,
+                          0, 'f', 2),
+                      tr("Closed")});
     state_->entryBarIndex.reset();
-  } else if (beforePositionShares == 0 && after.positionShares > 0) {
+  } else if (before.positionShares == 0 && after.positionShares > 0) {
     state_->entryBarIndex = after.currentBarIndex;
-  }
-  appendEquityPoint(after);
-  updateAccountSummary();
-  updateStatus();
-  if (advanced.value().lastOrderRejectedInsufficientCash) {
-    state_->status->setText(
-        tr("Order rejected: available cash is insufficient."));
-  } else if (advanced.value().protectionAmbiguityWarning) {
-    state_->status->setText(
-        tr("Stop and target both touched; the stop executed."));
   }
 }
 
@@ -1487,11 +1545,10 @@ void ManualTradingTab::endSession() {
   if (state_->executionSlot != nullptr) {
     state_->executionSlot->release(this);
   }
-  if (state_->pendingOrderRow.has_value()) {
-    state_->ordersTable->item(state_->pendingOrderRow.value(), 4)
-        ->setText(tr("Canceled"));
-    state_->ordersTable->item(state_->pendingOrderRow.value(), 5)
-        ->setText(tr("Session ended before execution"));
+  if (const auto row = state_->pendingOrderRow; row.has_value()) {
+    state_->ordersTable->item(*row, 4)->setText(tr("Canceled"));
+    state_->ordersTable->item(*row, 5)->setText(
+        tr("Session ended before execution"));
     state_->pendingOrderRow.reset();
   }
   state_->orderPending = false;
@@ -1884,20 +1941,22 @@ void ManualTradingTab::updateAccountSummary() {
 }
 
 void ManualTradingTab::updateStatus() {
-  if (!state_->data.has_value()) {
+  if (!state_->data) {
     return;
   }
   if (state_->execution) {
     const auto account = state_->execution->snapshot();
     if (account.isEnded) {
-      state_->status->setText(
-          account.terminalReason == "UserEnded"
-              ? (state_->blind ? tr("Blind session ended · Date remains hidden")
-                               : tr("Session ended by user"))
-              : (state_->blind
-                     ? tr("Blind session reached its data end · Date remains "
-                          "hidden")
-                     : tr("Session reached the end of available data")));
+      if (account.terminalReason == "UserEnded") {
+        state_->status->setText(
+            state_->blind ? tr("Blind session ended · Date remains hidden")
+                          : tr("Session ended by user"));
+      } else {
+        state_->status->setText(
+            state_->blind
+                ? tr("Blind session reached its data end · Date remains hidden")
+                : tr("Session reached the end of available data"));
+      }
       return;
     }
   }
@@ -1915,7 +1974,7 @@ void ManualTradingTab::updateStatus() {
 }
 
 QString ManualTradingTab::historyTimeLabel(const std::size_t barIndex) const {
-  if (!state_->data.has_value() || barIndex >= state_->data->bars.size()) {
+  if (!state_->data || barIndex >= state_->data->bars.size()) {
     return tr("Unknown");
   }
   if (!state_->blind) {
@@ -1937,7 +1996,7 @@ QString ManualTradingTab::historyTimeLabel(const std::size_t barIndex) const {
 
 void ManualTradingTab::appendEquityPoint(
     const bte::bindings::ManualTradingAccount &account) {
-  if (state_->data.has_value()) {
+  if (state_->data) {
     const auto initialCapital = static_cast<std::int64_t>(
         std::llround(state_->capital->value() * 1'000'000.0));
     const auto formatDollars = [](const std::int64_t value) {

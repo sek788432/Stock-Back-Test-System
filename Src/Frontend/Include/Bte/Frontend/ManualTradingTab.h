@@ -3,9 +3,11 @@
 #include <QString>
 #include <QWidget>
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 class QComboBox;
 class QAbstractItemModel;
@@ -20,7 +22,10 @@ class QTimer;
 
 namespace bte::bindings {
 struct ManualTradingAccount;
-}
+struct ManualIndicatorPoint;
+enum class ManualIndicatorId : std::uint8_t;
+struct ManualTradingSessionReview;
+} // namespace bte::bindings
 
 namespace bte::frontend {
 
@@ -37,17 +42,36 @@ public:
                    std::filesystem::path dataStore, std::string snapshotId,
                    QWidget *parent = nullptr);
   ~ManualTradingTab() override;
+  ManualTradingTab(const ManualTradingTab &) = delete;
+  ManualTradingTab &operator=(const ManualTradingTab &) = delete;
+  ManualTradingTab(ManualTradingTab &&) = delete;
+  ManualTradingTab &operator=(ManualTradingTab &&) = delete;
 
   void setSymbolModel(QAbstractItemModel *model);
   void setSelectedSymbol(const QString &symbol);
   void setExecutionSlot(std::shared_ptr<ExecutionSlot> slot);
   [[nodiscard]] bool prepareForShutdown();
 
-public slots:
   void openSavedSession(const QString &resultId);
 
 private:
   struct State;
+  void cancelWorkingOrder();
+  void
+  displaySessionReview(const QString &resultId,
+                       const bte::bindings::ManualTradingSessionReview &review);
+  void
+  displayReviewHistory(const bte::bindings::ManualTradingSessionReview &review);
+  void applyProtectionDrop(bool isStopLoss, double price);
+  void configureIndicatorMenu();
+  void disableIndicator(bte::bindings::ManualIndicatorId indicatorId);
+  void displayIndicator(
+      bte::bindings::ManualIndicatorId indicatorId,
+      const std::vector<bte::bindings::ManualIndicatorPoint> &indicatorPoints);
+  void connectWorkspaceControls();
+  void advanceIndicators(std::size_t currentBarIndex);
+  void appendExecutionHistory(const bte::bindings::ManualTradingAccount &before,
+                              const bte::bindings::ManualTradingAccount &after);
   void loadSelectedDate();
   void loadRandomDay();
   void beginLoad(bool randomDay);

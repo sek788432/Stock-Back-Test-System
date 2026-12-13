@@ -1224,8 +1224,8 @@ std::string StrategyTab::canonicalParametersJson() const {
   return canonical.ok() ? canonical.value() : std::string{};
 }
 
-void StrategyTab::showRunUpdate(const QString &status,
-                                const QString &diagnostics, const bool active) {
+void StrategyTab::showRunUpdate(const RunUpdate &update) {
+  const auto &[status, diagnostics, active] = update;
   state_->runActive = active;
   state_->run->setEnabled(!active);
   state_->validate->setEnabled(!active);

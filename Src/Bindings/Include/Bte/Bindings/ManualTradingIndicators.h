@@ -57,10 +57,10 @@ public:
   start(std::span<const core::Bar> history, std::size_t startBarIndex,
         std::size_t maximumSeedBars = 2'048U);
   [[nodiscard]] core::Result<std::vector<ManualIndicatorPoint>>
-  enable(ManualIndicatorId id);
+  enable(ManualIndicatorId indicatorId);
   [[nodiscard]] core::Result<std::vector<ManualIndicatorPoint>>
   advance(const core::Bar &bar);
-  void disable(ManualIndicatorId id);
+  void disable(ManualIndicatorId indicatorId);
 
 private:
   std::unique_ptr<Impl> impl_;

@@ -164,15 +164,14 @@ void PythonSourceEditor::keyPressEvent(QKeyEvent *event) {
     findNext();
     return;
   }
-  if (event->modifiers() == Qt::MetaModifier) {
-    if (event->key() == Qt::Key_C) {
-      copy();
-      return;
-    }
-    if (event->key() == Qt::Key_V && !isReadOnly()) {
-      paste();
-      return;
-    }
+  if (event->modifiers() == Qt::MetaModifier && event->key() == Qt::Key_C) {
+    copy();
+    return;
+  }
+  if (event->modifiers() == Qt::MetaModifier && event->key() == Qt::Key_V &&
+      !isReadOnly()) {
+    paste();
+    return;
   }
   if (isReadOnly()) {
     QPlainTextEdit::keyPressEvent(event);
@@ -181,26 +180,7 @@ void PythonSourceEditor::keyPressEvent(QKeyEvent *event) {
   if (event->key() == Qt::Key_Backtab &&
       (event->modifiers() == Qt::NoModifier ||
        event->modifiers() == Qt::ShiftModifier)) {
-    auto cursor = textCursor();
-    const auto first = document()->findBlock(cursor.selectionStart());
-    const auto last = document()->findBlock(
-        cursor.hasSelection() ? cursor.selectionEnd() - 1 : cursor.position());
-    const auto lastBlockNumber = last.blockNumber();
-    cursor.beginEditBlock();
-    for (auto block = first;
-         block.isValid() && block.blockNumber() <= lastBlockNumber;
-         block = block.next()) {
-      const auto line = block.text();
-      auto count = 0;
-      while (count < 4 && count < line.size() &&
-             line.at(count) == QLatin1Char{' '}) {
-        ++count;
-      }
-      cursor.setPosition(block.position());
-      cursor.setPosition(block.position() + count, QTextCursor::KeepAnchor);
-      cursor.removeSelectedText();
-    }
-    cursor.endEditBlock();
+    unindentSelection();
     return;
   }
   if (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier) {
@@ -223,6 +203,29 @@ void PythonSourceEditor::keyPressEvent(QKeyEvent *event) {
     return;
   }
   QPlainTextEdit::keyPressEvent(event);
+}
+
+void PythonSourceEditor::unindentSelection() {
+  auto cursor = textCursor();
+  const auto first = document()->findBlock(cursor.selectionStart());
+  const auto last = document()->findBlock(
+      cursor.hasSelection() ? cursor.selectionEnd() - 1 : cursor.position());
+  const auto lastBlockNumber = last.blockNumber();
+  cursor.beginEditBlock();
+  for (auto block = first;
+       block.isValid() && block.blockNumber() <= lastBlockNumber;
+       block = block.next()) {
+    const auto line = block.text();
+    auto count = 0;
+    while (count < 4 && count < line.size() &&
+           line.at(count) == QLatin1Char{' '}) {
+      ++count;
+    }
+    cursor.setPosition(block.position());
+    cursor.setPosition(block.position() + count, QTextCursor::KeepAnchor);
+    cursor.removeSelectedText();
+  }
+  cursor.endEditBlock();
 }
 
 int PythonSourceEditor::lineNumberAreaWidth() const {

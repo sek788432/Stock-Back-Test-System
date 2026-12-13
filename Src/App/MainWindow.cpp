@@ -218,8 +218,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
                    &frontend::BacktestTab::runPythonStrategy);
   QObject::connect(strategies, &frontend::StrategyTab::cancelRunRequested,
                    backtest, &frontend::BacktestTab::cancelPythonRun);
-  QObject::connect(backtest, &frontend::BacktestTab::pythonRunUpdated,
-                   strategies, &frontend::StrategyTab::showRunUpdate);
+  QObject::connect(
+      backtest, &frontend::BacktestTab::pythonRunUpdated, strategies,
+      [strategies](const QString &status, const QString &diagnostics,
+                   const bool active) {
+        strategies->showRunUpdate(
+            {.status = status, .diagnostics = diagnostics, .active = active});
+      });
   QObject::connect(results, &frontend::ResultsTab::openResultInReplay, this,
                    [this, replay, replayIndex](const QString &resultId) {
                      replay->openResult(resultId);

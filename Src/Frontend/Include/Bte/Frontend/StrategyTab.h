@@ -8,6 +8,7 @@
 #include <QString>
 #include <QWidget>
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -44,8 +45,12 @@ public:
   [[nodiscard]] bool exportSourceFile(const std::filesystem::path &path);
   [[nodiscard]] std::string sourceUtf8() const;
   [[nodiscard]] std::string canonicalParametersJson() const;
-  void showRunUpdate(const QString &status, const QString &diagnostics,
-                     bool active = false);
+  struct RunUpdate final {
+    QString status;
+    QString diagnostics;
+    bool active = false;
+  };
+  void showRunUpdate(const RunUpdate &update);
 
 signals:
   void runRequested(const QString &sourceUtf8,
@@ -55,7 +60,7 @@ signals:
                      const QString &canonicalParametersJson);
 
 private:
-  enum class DraftDestination { backtest, run };
+  enum class DraftDestination : std::uint8_t { backtest, run };
   void buildUi();
   void connectUi();
   void setDiagnosticsText(const QString &text);

@@ -113,9 +113,14 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
+struct ManualTradingDataRequest final {
+  std::filesystem::path dataStore;
+  std::string snapshotId;
+  std::string symbol;
+};
+
 [[nodiscard]] core::Result<ManualTradingData>
-loadManualTradingData(const std::filesystem::path &dataStore,
-                      const std::string &snapshotId, const std::string &symbol,
+loadManualTradingData(const ManualTradingDataRequest &request,
                       const core::CancellationToken &cancellation = {});
 
 [[nodiscard]] core::Result<std::vector<ManualTradingSavedSession>>

@@ -118,7 +118,7 @@ protected:
     if (event->button() == Qt::LeftButton) {
       const auto protection = owner_.protectionLineAt(scenePos);
       if (protection.has_value()) {
-        draggingProtectionIsStopLoss_ = protection.value();
+        draggingProtectionIsStopLoss_ = protection;
         emit owner_.protectionDragStarted();
         event->accept();
         return;
@@ -885,14 +885,14 @@ void QtChartsCandlestickView::setIndicatorSeries(
       const auto paneIndex = chartStackSplitter_->indexOf(volumeChartView_);
       chartStackSplitter_->insertWidget(paneIndex, paneView);
       chartStackSplitter_->setStretchFactor(paneIndex, 1);
-      IndicatorPaneState state{.chart = paneChart,
-                               .view = paneView,
-                               .axisX = paneAxisX,
-                               .axisY = paneAxisY,
-                               .fixedRange = fixedRange};
+      const IndicatorPaneState state{.chart = paneChart,
+                                     .view = paneView,
+                                     .axisX = paneAxisX,
+                                     .axisY = paneAxisY,
+                                     .fixedRange = fixedRange};
       pane = indicatorPanes_.emplace(std::move(paneId), state).first;
       auto sizes = chartStackSplitter_->sizes();
-      QSettings settings;
+      const QSettings settings;
       bool hasSavedSize = false;
       for (auto index = 0; index < sizes.size(); ++index) {
         const auto *widget = chartStackSplitter_->widget(index);
@@ -1018,14 +1018,13 @@ void QtChartsCandlestickView::setIndicatorPaneVisible(
 }
 
 void QtChartsCandlestickView::updateIndicatorPaneRange(
-    const std::string_view paneId) {
-  const auto pane = indicatorPanes_.find(std::string{paneId});
+    const std::string &paneId) {
+  const auto pane = indicatorPanes_.find(paneId);
   if (pane == indicatorPanes_.end()) {
     return;
   }
-  if (pane->second.fixedRange.has_value()) {
-    pane->second.axisY->setRange(pane->second.fixedRange->first,
-                                 pane->second.fixedRange->second);
+  if (const auto range = pane->second.fixedRange; range.has_value()) {
+    pane->second.axisY->setRange(range->first, range->second);
     return;
   }
   const auto minimumX = pane->second.axisX->min();
@@ -1033,7 +1032,11 @@ void QtChartsCandlestickView::updateIndicatorPaneRange(
   auto minimumY = std::numeric_limits<double>::max();
   auto maximumY = std::numeric_limits<double>::lowest();
   for (auto *series : pane->second.chart->series()) {
-    for (const auto &point : static_cast<QLineSeries *>(series)->points()) {
+    const auto *line = qobject_cast<QLineSeries *>(series);
+    if (line == nullptr) {
+      continue;
+    }
+    for (const auto &point : line->points()) {
       if (point.x() >= minimumX && point.x() <= maximumX) {
         minimumY = std::min(minimumY, point.y());
         maximumY = std::max(maximumY, point.y());

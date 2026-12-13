@@ -107,7 +107,7 @@ private:
   void updateProtectionPreview(bool isStopLoss, const QPointF &scenePosition);
   void cancelProtectionPreview();
   void refreshProtectionSeries();
-  void updateIndicatorPaneRange(std::string_view paneId);
+  void updateIndicatorPaneRange(const std::string &paneId);
   void setIndicatorPaneVisible(std::string_view paneId, bool visible);
   void alignVolumePlot();
   void arrangeUtcTimeLabels();

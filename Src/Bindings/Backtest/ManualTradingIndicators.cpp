@@ -20,8 +20,8 @@ struct OutputDefinition final {
 };
 
 core::Result<std::vector<OutputDefinition>>
-outputsFor(const ManualIndicatorId id) {
-  switch (id) {
+outputsFor(const ManualIndicatorId indicatorId) {
+  switch (indicatorId) {
   case ManualIndicatorId::sma20:
     return std::vector<OutputDefinition>{
         {ManualIndicatorOutput::value,
@@ -137,12 +137,12 @@ ManualTradingIndicators::start(const std::span<const core::Bar> history,
 }
 
 core::Result<std::vector<ManualIndicatorPoint>>
-ManualTradingIndicators::enable(const ManualIndicatorId id) {
-  if (impl_->groups.contains(id)) {
+ManualTradingIndicators::enable(const ManualIndicatorId indicatorId) {
+  if (impl_->groups.contains(indicatorId)) {
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Manual Trading indicator is already enabled");
   }
-  auto definitions = outputsFor(id);
+  auto definitions = outputsFor(indicatorId);
   if (!definitions.ok()) {
     return definitions.error();
   }
@@ -164,15 +164,15 @@ ManualTradingIndicators::enable(const ManualIndicatorId id) {
       if (!value.ok()) {
         return value.error();
       }
-      if (value.value().has_value()) {
-        points.push_back({.id = id,
+      if (const auto point = value.value(); point.has_value()) {
+        points.push_back({.id = indicatorId,
                           .output = stream.output,
                           .timestamp = bar.ts,
-                          .value = value.value()->value});
+                          .value = point->value});
       }
     }
   }
-  impl_->groups.emplace(id, std::move(group));
+  impl_->groups.emplace(indicatorId, std::move(group));
   return points;
 }
 
@@ -185,25 +185,25 @@ ManualTradingIndicators::advance(const core::Bar &bar) {
   impl_->reachedHistory.push_back(bar);
   impl_->latestTimestamp = bar.ts;
   std::vector<ManualIndicatorPoint> points;
-  for (auto &[id, group] : impl_->groups) {
+  for (auto &[indicatorId, group] : impl_->groups) {
     for (auto &stream : group.streams) {
       auto value = stream.indicator.update(bar);
       if (!value.ok()) {
         return value.error();
       }
-      if (value.value().has_value()) {
-        points.push_back({.id = id,
+      if (const auto point = value.value(); point.has_value()) {
+        points.push_back({.id = indicatorId,
                           .output = stream.output,
                           .timestamp = bar.ts,
-                          .value = value.value()->value});
+                          .value = point->value});
       }
     }
   }
   return points;
 }
 
-void ManualTradingIndicators::disable(const ManualIndicatorId id) {
-  impl_->groups.erase(id);
+void ManualTradingIndicators::disable(const ManualIndicatorId indicatorId) {
+  impl_->groups.erase(indicatorId);
 }
 
 } // namespace bte::bindings

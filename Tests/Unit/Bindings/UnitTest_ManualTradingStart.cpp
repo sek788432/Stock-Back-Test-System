@@ -92,7 +92,7 @@ TEST(ManualTradingStartTest, RequestedDateAndRandomDayRejectMissingFutureBar) {
 
 TEST(ManualTradingStartTest,
      SnapshotLoaderRejectsEmptySymbolBeforeOpeningData) {
-  const auto loaded = bte::bindings::loadManualTradingData({}, {}, {});
+  const auto loaded = bte::bindings::loadManualTradingData({});
 
   ASSERT_FALSE(loaded.ok());
   EXPECT_EQ(loaded.error().code, bte::core::ErrorCode::invalidArgument);

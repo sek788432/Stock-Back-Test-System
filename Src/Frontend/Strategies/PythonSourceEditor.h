@@ -20,6 +20,7 @@ public:
   PythonSourceEditor &operator=(PythonSourceEditor &&) = delete;
 
 private:
+  void unindentSelection();
   class LineNumberArea;
   class SyntaxHighlighter;
 
