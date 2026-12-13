@@ -540,6 +540,46 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   for (int row = 0; row < orders->rowCount(); ++row) {
     QVERIFY(orders->item(row, 0)->text().startsWith("Day 0"));
   }
+
+  button("manualTradingNewSessionButton")->click();
+  auto *selectedDate = button("manualTradingSelectDateButton");
+  auto *date = manual.findChild<QDateEdit *>("manualTradingStartDateEdit");
+  auto *mode = manual.findChild<QComboBox *>("manualTradingSizeModeCombo");
+  auto *percent =
+      manual.findChild<QDoubleSpinBox *>("manualTradingCashPercentSpinBox");
+  auto *cancel = button("manualTradingCancelOrderButton");
+  auto *discard = button("manualTradingDiscardSessionButton");
+  QVERIFY(selectedDate && date && mode && percent && cancel && discard);
+  QCOMPARE(orders->rowCount(), 0);
+  date->setDate(QDate{2024, 1, 2});
+  selectedDate->click();
+  QVERIFY(bte::test::waitUntil(
+      [status] { return status->text().startsWith("No eligible start"); }));
+  QVERIFY(!step->isEnabled());
+
+  date->setDate(QDate{2024, 1, 1});
+  selectedDate->click();
+  QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
+  QVERIFY(status->text().contains("2024-01-01T00:00:00Z"));
+  mode->setCurrentIndex(1);
+  percent->setValue(20.0);
+  buy->click();
+  QCOMPARE(orders->item(0, 4)->text(), QString{"Working"});
+  QVERIFY(cancel->isEnabled());
+  cancel->click();
+  QCOMPARE(orders->item(0, 4)->text(), QString{"Canceled"});
+  step->click();
+  QVERIFY(summary->text().contains("Position: 0 shares"));
+  end->click();
+  QVERIFY(discard->isEnabled());
+  discard->click();
+  QCOMPARE(status->text(), QString{"Session discarded."});
+  const auto remaining =
+      bte::bindings::listManualTradingSessions(resultStore, dataStore);
+  QVERIFY(remaining.ok());
+  QCOMPARE(remaining.value().size(), 1U);
+  QCOMPARE(remaining.value().front().summary.resultId,
+           sessions.value().front().summary.resultId);
 }
 
 void MainWindowTest::
