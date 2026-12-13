@@ -27,6 +27,10 @@ enum class ManualIndicatorId : std::uint8_t;
 struct ManualTradingSessionReview;
 } // namespace bte::bindings
 
+namespace bte::results {
+struct ManualTradingRecord;
+} // namespace bte::results
+
 namespace bte::frontend {
 
 class QtChartsCandlestickView;
@@ -62,6 +66,10 @@ private:
                        const bte::bindings::ManualTradingSessionReview &review);
   void
   displayReviewHistory(const bte::bindings::ManualTradingSessionReview &review);
+  void appendReviewedClose(
+      const std::vector<bte::results::ManualTradingRecord> &records,
+      std::size_t recordIndex, const QString &entryTime,
+      std::int64_t realizedBefore);
   void applyProtectionDrop(bool isStopLoss, double price);
   void configureIndicatorMenu();
   void disableIndicator(bte::bindings::ManualIndicatorId indicatorId);

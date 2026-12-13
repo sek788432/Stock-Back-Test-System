@@ -51,6 +51,7 @@ struct ManualTradingAccount final {
   std::int64_t returnPartsPerBillion = 0;
   std::optional<std::int64_t> stopLossNanodollars;
   std::optional<std::int64_t> takeProfitNanodollars;
+  bool protectionFilled = false;
   bool protectionAmbiguityWarning = false;
   bool isEnded = false;
   std::string terminalReason;

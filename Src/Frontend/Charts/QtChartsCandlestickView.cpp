@@ -1152,7 +1152,8 @@ void QtChartsCandlestickView::updateAccessibleSummary() {
         const auto relativeDay = (current - origin).count();
         return tr("Day %1, bar %2")
             .arg(relativeDay)
-            .arg(static_cast<qulonglong>(presentedBarCount_));
+            .arg(static_cast<qulonglong>(presentedBarCount_ -
+                                         blindStartingBarIndex_));
       }
       return QDateTime::fromMSecsSinceEpoch(
                  static_cast<qint64>(toEpochMilliseconds(bar.ts)),

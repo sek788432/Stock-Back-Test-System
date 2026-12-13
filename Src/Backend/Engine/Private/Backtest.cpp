@@ -1918,6 +1918,7 @@ core::Result<ManualTradingSnapshot> ManualTradingExecution::advance() {
     impl_->terminalReason = "DataExhausted";
   }
   auto state = snapshot();
+  state.protectionFilled = protection.value();
   state.newFills.assign(impl_->account.fills.begin() +
                             static_cast<std::ptrdiff_t>(previousFillCount),
                         impl_->account.fills.end());
@@ -1952,6 +1953,7 @@ ManualTradingSnapshot ManualTradingExecution::snapshot() const {
                   .positionShares = impl_->account.positionShares,
                   .barsProcessed = impl_->account.barsProcessed,
                   .status = impl_->account.status},
+      .newFills = {},
       .currentBarIndex = impl_->currentBarIndex,
       .realizedPnlMicrodollars = impl_->realizedPnlMicrodollars,
       .unrealizedPnlMicrodollars = unrealized,

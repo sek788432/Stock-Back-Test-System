@@ -83,6 +83,7 @@ ManualTradingAccount toAccount(const engine::ManualTradingSnapshot &snapshot) {
       .returnPartsPerBillion = returnPpb,
       .stopLossNanodollars = snapshot.activeStopLossNanodollars,
       .takeProfitNanodollars = snapshot.activeTakeProfitNanodollars,
+      .protectionFilled = snapshot.protectionFilled,
       .protectionAmbiguityWarning = snapshot.protectionAmbiguityWarning,
       .isEnded = !snapshot.terminalReason.empty(),
       .terminalReason = snapshot.terminalReason,
@@ -352,12 +353,15 @@ ManualTradingSession::buy(const std::int64_t quantityShares) {
       timestamp, results::ManualTradingOrderRecord{
                      .orderId = orderId,
                      .revision = 1,
+                     .ocoGroupId = std::nullopt,
+                     .replacesOrderId = std::nullopt,
                      .role = results::ManualTradingOrderRole::entry,
                      .side = results::OrderSide::buy,
                      .type = results::ManualTradingOrderType::market,
                      .quantityShares = snapshot.queuedQuantityShares,
                      .activationBarIndex = index + 1U,
                      .status = results::ManualTradingOrderStatus::working,
+                     .reason = std::nullopt,
                  }));
   return impl_->append(std::move(records));
 }
@@ -391,12 +395,15 @@ ManualTradingSession::buyByCashPercent(const std::int32_t percentBasisPoints) {
       timestamp, results::ManualTradingOrderRecord{
                      .orderId = orderId,
                      .revision = 1,
+                     .ocoGroupId = std::nullopt,
+                     .replacesOrderId = std::nullopt,
                      .role = impl_->workingOrderRole,
                      .side = impl_->workingOrderSide,
                      .type = results::ManualTradingOrderType::market,
                      .quantityShares = snapshot.queuedQuantityShares,
                      .activationBarIndex = index + 1U,
                      .status = results::ManualTradingOrderStatus::working,
+                     .reason = std::nullopt,
                  }));
   return impl_->append(std::move(records));
 }
@@ -429,9 +436,12 @@ core::Result<void> ManualTradingSession::cancelWorkingOrder() {
       timestamp, results::ManualTradingOrderRecord{
                      .orderId = orderId,
                      .revision = 2,
+                     .ocoGroupId = std::nullopt,
+                     .replacesOrderId = std::nullopt,
                      .role = orderRole,
                      .side = orderSide,
                      .type = results::ManualTradingOrderType::market,
+                     .quantityShares = std::nullopt,
                      .activationBarIndex = index + 1U,
                      .status = results::ManualTradingOrderStatus::canceled,
                      .reason = "UserCanceled",
@@ -466,12 +476,15 @@ core::Result<void> ManualTradingSession::closePosition() {
       timestamp, results::ManualTradingOrderRecord{
                      .orderId = orderId,
                      .revision = 1,
+                     .ocoGroupId = std::nullopt,
+                     .replacesOrderId = std::nullopt,
                      .role = results::ManualTradingOrderRole::discretionaryExit,
                      .side = results::OrderSide::sell,
                      .type = results::ManualTradingOrderType::market,
                      .quantityShares = snapshot.queuedQuantityShares,
                      .activationBarIndex = index + 1U,
                      .status = results::ManualTradingOrderStatus::working,
+                     .reason = std::nullopt,
                  }));
   return impl_->append(std::move(records));
 }
@@ -517,11 +530,14 @@ core::Result<void> ManualTradingSession::setProtection(
           results::ManualTradingOrderRecord{
               .orderId = *orderId,
               .revision = 2,
+              .ocoGroupId = std::nullopt,
+              .replacesOrderId = std::nullopt,
               .role = role,
               .side = results::OrderSide::sell,
               .type = role == results::ManualTradingOrderRole::stopLoss
                           ? results::ManualTradingOrderType::stop
                           : results::ManualTradingOrderType::limit,
+              .quantityShares = std::nullopt,
               .activationBarIndex = index + 1U,
               .status = results::ManualTradingOrderStatus::canceled,
               .reason = "ProtectionReplacedOrRemoved",
@@ -547,6 +563,7 @@ core::Result<void> ManualTradingSession::setProtection(
                          .quantityShares = snapshot.account.positionShares,
                          .activationBarIndex = index + 1U,
                          .status = results::ManualTradingOrderStatus::working,
+                         .reason = std::nullopt,
                      }));
     }
     if (takeProfitNanodollars.has_value()) {
@@ -564,6 +581,7 @@ core::Result<void> ManualTradingSession::setProtection(
                          .quantityShares = snapshot.account.positionShares,
                          .activationBarIndex = index + 1U,
                          .status = results::ManualTradingOrderStatus::working,
+                         .reason = std::nullopt,
                      }));
     }
   }
@@ -600,9 +618,12 @@ void ManualTradingSession::Impl::recordProtectionCancellations(
         bar.ts, results::ManualTradingOrderRecord{
                     .orderId = *pending,
                     .revision = 2,
+                    .ocoGroupId = std::nullopt,
+                    .replacesOrderId = std::nullopt,
                     .role = workingOrderRole,
                     .side = workingOrderSide,
                     .type = results::ManualTradingOrderType::market,
+                    .quantityShares = std::nullopt,
                     .activationBarIndex = index,
                     .status = results::ManualTradingOrderStatus::canceled,
                     .reason = "ProtectiveExitTookPriority",
@@ -618,6 +639,8 @@ void ManualTradingSession::Impl::recordProtectionCancellations(
           bar.ts, results::ManualTradingOrderRecord{
                       .orderId = *sibling,
                       .revision = 2,
+                      .ocoGroupId = std::nullopt,
+                      .replacesOrderId = std::nullopt,
                       .role = filledOrder.role ==
                                       results::ManualTradingOrderRole::stopLoss
                                   ? results::ManualTradingOrderRole::takeProfit
@@ -627,6 +650,7 @@ void ManualTradingSession::Impl::recordProtectionCancellations(
                                       results::ManualTradingOrderRole::stopLoss
                                   ? results::ManualTradingOrderType::limit
                                   : results::ManualTradingOrderType::stop,
+                      .quantityShares = std::nullopt,
                       .activationBarIndex = index,
                       .status = results::ManualTradingOrderStatus::canceled,
                       .reason = "OcoSiblingFilled",
@@ -689,12 +713,15 @@ core::Result<void> ManualTradingSession::Impl::recordExecutionFill(
       record(bar.ts, results::ManualTradingOrderRecord{
                          .orderId = *orderId,
                          .revision = 2,
+                         .ocoGroupId = std::nullopt,
+                         .replacesOrderId = std::nullopt,
                          .role = orderRole,
                          .side = orderSide,
                          .type = orderTypeForRole(orderRole),
                          .quantityShares = fill.quantityShares,
                          .activationBarIndex = index,
                          .status = results::ManualTradingOrderStatus::filled,
+                         .reason = std::nullopt,
                      }));
   const auto openNanodollars =
       static_cast<std::int64_t>(std::llround(bar.open * 1'000'000'000.0));
@@ -750,9 +777,12 @@ core::Result<void> ManualTradingSession::Impl::recordAdvance(
         bar.ts, results::ManualTradingOrderRecord{
                     .orderId = *pending,
                     .revision = 2,
+                    .ocoGroupId = std::nullopt,
+                    .replacesOrderId = std::nullopt,
                     .role = results::ManualTradingOrderRole::entry,
                     .side = results::OrderSide::buy,
                     .type = results::ManualTradingOrderType::market,
+                    .quantityShares = std::nullopt,
                     .activationBarIndex = index,
                     .status = results::ManualTradingOrderStatus::rejected,
                     .reason = "InsufficientCashAtExecution",
@@ -835,9 +865,12 @@ core::Result<ManualTradingAccount> ManualTradingSession::end() {
           timestamp, results::ManualTradingOrderRecord{
                          .orderId = *pending,
                          .revision = 2,
+                         .ocoGroupId = std::nullopt,
+                         .replacesOrderId = std::nullopt,
                          .role = impl_->workingOrderRole,
                          .side = impl_->workingOrderSide,
                          .type = results::ManualTradingOrderType::market,
+                         .quantityShares = std::nullopt,
                          .activationBarIndex = index + 1U,
                          .status = results::ManualTradingOrderStatus::canceled,
                          .reason = "EndOfRun",
@@ -854,11 +887,14 @@ core::Result<ManualTradingAccount> ManualTradingSession::end() {
             results::ManualTradingOrderRecord{
                 .orderId = *orderId,
                 .revision = 2,
+                .ocoGroupId = std::nullopt,
+                .replacesOrderId = std::nullopt,
                 .role = role,
                 .side = results::OrderSide::sell,
                 .type = role == results::ManualTradingOrderRole::stopLoss
                             ? results::ManualTradingOrderType::stop
                             : results::ManualTradingOrderType::limit,
+                .quantityShares = std::nullopt,
                 .activationBarIndex = index + 1U,
                 .status = results::ManualTradingOrderStatus::canceled,
                 .reason = "EndOfRun",

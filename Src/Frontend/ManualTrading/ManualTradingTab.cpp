@@ -40,7 +40,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
-#include <exception>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -1128,26 +1127,8 @@ void ManualTradingTab::displayReviewHistory(
       if (fill->side == bte::results::OrderSide::buy) {
         entryTime = historyTimeLabel(candle);
       } else {
-        const auto followingPortfolio = std::find_if(
-            opened.result.manualRecords.begin() +
-                static_cast<std::ptrdiff_t>(recordIndex + 1U),
-            opened.result.manualRecords.end(), [](const auto &candidate) {
-              return std::holds_alternative<
-                  bte::results::ManualTradingPortfolioRecord>(
-                  candidate.payload);
-            });
-        if (followingPortfolio != opened.result.manualRecords.end()) {
-          const auto realized =
-              std::get<bte::results::ManualTradingPortfolioRecord>(
-                  followingPortfolio->payload)
-                  .realizedPnlMicrodollars;
-          const auto netPnl = realized - realizedBefore;
-          appendHistoryRow(
-              *state_->closedTradesTable,
-              {QString{"%1 → %2"}.arg(entryTime.value_or(tr("Unknown")), time),
-               QString::number(fill->quantityShares), dollars(netPnl),
-               netPnl >= 0 ? tr("Profit") : tr("Loss")});
-        }
+        appendReviewedClose(opened.result.manualRecords, recordIndex,
+                            entryTime.value_or(tr("Unknown")), realizedBefore);
         entryTime.reset();
       }
     } else if (const auto *portfolio =
@@ -1168,6 +1149,36 @@ void ManualTradingTab::displayReviewHistory(
               .arg(dollars(portfolio->realizedPnlMicrodollars))
               .arg(dollars(portfolio->unrealizedPnlMicrodollars)));
     }
+  }
+}
+
+void ManualTradingTab::appendReviewedClose(
+    const std::vector<bte::results::ManualTradingRecord> &records,
+    std::size_t recordIndex, const QString &entryTime,
+    const std::int64_t realizedBefore) {
+  const auto &fill = std::get<bte::results::ManualTradingFillRecord>(
+      records[recordIndex].payload);
+  const auto time =
+      historyTimeLabel(static_cast<std::size_t>(fill.sourceBarIndex));
+  const auto dollars = [](const std::int64_t value) {
+    return QString{"$%1"}.arg(static_cast<double>(value) / 1'000'000.0, 0, 'f',
+                              2);
+  };
+  const auto followingPortfolio = std::find_if(
+      records.begin() + static_cast<std::ptrdiff_t>(recordIndex + 1U),
+      records.end(), [](const auto &candidate) {
+        return std::holds_alternative<
+            bte::results::ManualTradingPortfolioRecord>(candidate.payload);
+      });
+  if (followingPortfolio != records.end()) {
+    const auto realized = std::get<bte::results::ManualTradingPortfolioRecord>(
+                              followingPortfolio->payload)
+                              .realizedPnlMicrodollars;
+    const auto netPnl = realized - realizedBefore;
+    appendHistoryRow(*state_->closedTradesTable,
+                     {QString{"%1 → %2"}.arg(entryTime, time),
+                      QString::number(fill.quantityShares), dollars(netPnl),
+                      netPnl >= 0 ? tr("Profit") : tr("Loss")});
   }
 }
 
@@ -1222,14 +1233,9 @@ void ManualTradingTab::beginLoad(const bool randomDay) {
       .dataStore = state_->dataStore,
       .snapshotId = state_->snapshotId,
       .symbol = state_->symbol->currentText().toStdString()};
-  state_->watcher->setFuture(QtConcurrent::run([request] {
-    try {
-      return bte::bindings::loadManualTradingData(request);
-    } catch (const std::exception &error) {
-      return bte::core::Result<bte::bindings::ManualTradingData>{
-          bte::core::makeError(bte::core::ErrorCode::internal, error.what())};
-    }
-  }));
+  state_->watcher->setFuture(
+      QtConcurrent::run(&bte::bindings::loadManualTradingData, request,
+                        bte::core::CancellationToken{}));
 }
 
 void ManualTradingTab::onLoaded() {
@@ -1497,6 +1503,10 @@ void ManualTradingTab::appendExecutionHistory(
       status->setText(tr("Rejected"));
       state_->ordersTable->item(*row, 5)->setText(
           tr("Insufficient cash at execution open"));
+    } else if (after.protectionFilled) {
+      status->setText(tr("Canceled"));
+      state_->ordersTable->item(*row, 5)->setText(
+          tr("Protective exit took priority"));
     } else if (!after.fills.empty()) {
       status->setText(tr("Filled"));
       state_->ordersTable->item(*row, 5)->setText(tr("See Fills"));

@@ -176,9 +176,12 @@ TEST(ManualTradingStartTest,
   ASSERT_EQ(session.value()->snapshot().positionShares, 2);
   ASSERT_TRUE(
       session.value()->setProtection(8'000'000'000LL, 12'000'000'000LL).ok());
+  ASSERT_TRUE(session.value()->closePosition().ok());
   const auto exhausted = session.value()->advance();
   ASSERT_TRUE(exhausted.ok()) << exhausted.error().message;
   ASSERT_FALSE(exhausted.value().hasNextBar);
+  EXPECT_TRUE(exhausted.value().protectionFilled);
+  EXPECT_EQ(exhausted.value().positionShares, 0);
   const auto draftId = session.value()->resultId();
   const auto draftReview = bte::bindings::openManualTradingSession(
       root / "Results", root / "Data", draftId);
@@ -223,6 +226,17 @@ TEST(ManualTradingStartTest,
                order->role ==
                    bte::results::ManualTradingOrderRole::takeProfit &&
                order->status == bte::results::ManualTradingOrderStatus::filled;
+      }));
+  EXPECT_TRUE(
+      std::ranges::any_of(opened.value().manualRecords, [](const auto &record) {
+        const auto *order = std::get_if<bte::results::ManualTradingOrderRecord>(
+            &record.payload);
+        return order != nullptr &&
+               order->role ==
+                   bte::results::ManualTradingOrderRole::discretionaryExit &&
+               order->status ==
+                   bte::results::ManualTradingOrderStatus::canceled &&
+               order->reason == "ProtectiveExitTookPriority";
       }));
   EXPECT_TRUE(std::holds_alternative<bte::results::ManualTradingTerminalRecord>(
       opened.value().manualRecords.back().payload));
