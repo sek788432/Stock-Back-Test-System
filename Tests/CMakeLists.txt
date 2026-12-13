@@ -540,9 +540,7 @@ if(BTE_BUILD_QT_APP)
     bte_result_replay_tests
     PRIVATE
       GTest::gtest_main
-      bte::bindings
-      bte::results
-      bte::data)
+      bte::bindings)
 
   target_include_directories(
     bte_result_replay_tests
