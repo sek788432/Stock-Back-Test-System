@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
@@ -88,4 +89,50 @@ TEST(ManualTradingIndicatorsTest, RejectsInvalidSeedAndStaleBars) {
   auto session = bte::bindings::ManualTradingIndicators::start(bars, 2U);
   ASSERT_TRUE(session.ok());
   EXPECT_FALSE(session.value()->advance(bars[2]).ok());
+}
+
+TEST(ManualTradingIndicatorsTest,
+     EnabledOverlaysAndOscillatorsTrackReachedBar) {
+  using bte::bindings::ManualIndicatorId;
+  using bte::bindings::ManualIndicatorOutput;
+
+  const auto bars = makeBars(61);
+  auto session = bte::bindings::ManualTradingIndicators::start(bars, 59U);
+  ASSERT_TRUE(session.ok());
+  for (const auto indicator :
+       {ManualIndicatorId::sma50, ManualIndicatorId::ema20,
+        ManualIndicatorId::bollinger20, ManualIndicatorId::rsi14,
+        ManualIndicatorId::stochastic14}) {
+    const auto seeded = session.value()->enable(indicator);
+    ASSERT_TRUE(seeded.ok());
+    ASSERT_FALSE(seeded.value().empty());
+    EXPECT_EQ(seeded.value().back().timestamp, bars[59].ts);
+  }
+
+  const auto frame = session.value()->advance(bars[60]);
+  ASSERT_TRUE(frame.ok());
+  ASSERT_EQ(frame.value().size(), 8U);
+  const auto check = [&](ManualIndicatorId indicator,
+                         ManualIndicatorOutput output, double expected) {
+    const auto point =
+        std::ranges::find_if(frame.value(), [&](const auto &item) {
+          return item.id == indicator && item.output == output;
+        });
+    ASSERT_NE(point, frame.value().end());
+    EXPECT_EQ(point->timestamp, bars[60].ts);
+    EXPECT_NEAR(point->value, expected, 1e-9);
+  };
+  check(ManualIndicatorId::sma50, ManualIndicatorOutput::value, 45.5);
+  check(ManualIndicatorId::ema20, ManualIndicatorOutput::value, 60.5);
+  const double deviation = 2.0 * std::sqrt(33.25);
+  check(ManualIndicatorId::bollinger20, ManualIndicatorOutput::upper,
+        60.5 + deviation);
+  check(ManualIndicatorId::bollinger20, ManualIndicatorOutput::middle, 60.5);
+  check(ManualIndicatorId::bollinger20, ManualIndicatorOutput::lower,
+        60.5 - deviation);
+  check(ManualIndicatorId::rsi14, ManualIndicatorOutput::value, 100.0);
+  check(ManualIndicatorId::stochastic14, ManualIndicatorOutput::percentK,
+        100.0 * 14.0 / 15.0);
+  check(ManualIndicatorId::stochastic14, ManualIndicatorOutput::percentD,
+        100.0 * 14.0 / 15.0);
 }
