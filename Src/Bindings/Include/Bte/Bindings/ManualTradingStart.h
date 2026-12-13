@@ -5,6 +5,8 @@
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Results/ResultStore.h"
 
+#include "Bte/Core/Cancellation.h"
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>

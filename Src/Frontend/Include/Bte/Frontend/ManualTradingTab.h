@@ -3,22 +3,15 @@
 #include <QString>
 #include <QWidget>
 
+#include <QObject>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
-class QComboBox;
 class QAbstractItemModel;
-class QDateEdit;
-class QDoubleSpinBox;
-class QLabel;
-class QPushButton;
-class QSpinBox;
-class QDoubleSpinBox;
-class QTableWidget;
-class QTimer;
 
 namespace bte::bindings {
 struct ManualTradingAccount;
@@ -33,7 +26,6 @@ struct ManualTradingRecord;
 
 namespace bte::frontend {
 
-class QtChartsCandlestickView;
 class ExecutionSlot;
 
 class ManualTradingTab final : public QWidget {

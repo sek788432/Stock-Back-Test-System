@@ -17,7 +17,6 @@
 #include <QGraphicsScene>
 #include <QGridLayout>
 #include <QHBoxLayout>
-#include <QKeyEvent>
 #include <QLabel>
 #include <QLegend>
 #include <QLegendMarker>
@@ -226,6 +225,10 @@ private:
 };
 
 namespace {
+
+std::size_t blindBarOrdinal(const std::size_t index, const std::size_t start) {
+  return index >= start ? index - start + 1U : start - index;
+}
 
 qreal toEpochMilliseconds(const core::Timestamp timestamp) {
   return static_cast<qreal>(
@@ -1063,11 +1066,11 @@ QtChartsCandlestickView::protectionLineAt(const QPointF &scenePosition) const {
   };
   const auto stopDistance =
       stopLossPrice_.has_value()
-          ? std::abs(scenePosition.y() - yForPrice(stopLossPrice_.value()))
+          ? std::fabs(scenePosition.y() - yForPrice(stopLossPrice_.value()))
           : std::numeric_limits<double>::max();
   const auto targetDistance =
       takeProfitPrice_.has_value()
-          ? std::abs(scenePosition.y() - yForPrice(takeProfitPrice_.value()))
+          ? std::fabs(scenePosition.y() - yForPrice(takeProfitPrice_.value()))
           : std::numeric_limits<double>::max();
   if (std::min(stopDistance, targetDistance) > 8.0) {
     return std::nullopt;
@@ -1152,8 +1155,8 @@ void QtChartsCandlestickView::updateAccessibleSummary() {
         const auto relativeDay = (current - origin).count();
         return tr("Day %1, bar %2")
             .arg(relativeDay)
-            .arg(static_cast<qulonglong>(presentedBarCount_ -
-                                         blindStartingBarIndex_));
+            .arg(static_cast<qulonglong>(blindBarOrdinal(
+                presentedBarCount_ - 1U, blindStartingBarIndex_)));
       }
       return QDateTime::fromMSecsSinceEpoch(
                  static_cast<qint64>(toEpochMilliseconds(bar.ts)),
@@ -1357,9 +1360,8 @@ void QtChartsCandlestickView::appendMarkers(
             bars_.at(blindStartingBarIndex_).ts);
         const auto current = std::chrono::floor<std::chrono::days>(bar.ts);
         const auto relativeDay = (current - origin).count();
-        const auto relativeBar = barIndex >= blindStartingBarIndex_
-                                     ? barIndex - blindStartingBarIndex_ + 1U
-                                     : blindStartingBarIndex_ - barIndex;
+        const auto relativeBar =
+            blindBarOrdinal(barIndex, blindStartingBarIndex_);
         return tr("Day %1 · Bar %2")
             .arg(relativeDay)
             .arg(static_cast<qulonglong>(relativeBar));

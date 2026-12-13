@@ -2,6 +2,9 @@
 
 #include "Bte/Results/ResultStore.h"
 
+#include "Bte/Core/Bar.h"
+#include "Bte/Core/Result.h"
+#include <cstdint>
 #include <string>
 #include <string_view>
 

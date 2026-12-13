@@ -2,15 +2,21 @@
 
 #include "Bte/Bindings/ManualTradingIndicators.h"
 #include "Bte/Bindings/ManualTradingStart.h"
+#include "Bte/Core/Bar.h"
+#include "Bte/Core/Cancellation.h"
+#include "Bte/Core/Result.h"
 #include "Bte/Core/Time.h"
+#include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Frontend/ExecutionSlot.h"
+#include "Bte/Frontend/IChartView.h"
 #include "Bte/Frontend/QtChartsCandlestickView.h"
+#include "Bte/Results/ResultStore.h"
 #include "SymbolPicker.h"
 
 #include <QAbstractItemView>
-#include <QAction>
 #include <QComboBox>
 #include <QDateEdit>
+#include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -18,34 +24,43 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QList>
 #include <QMenu>
 #include <QMessageBox>
-#include <QMetaType>
+#include <QPoint>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QSettings>
-#include <QSignalBlocker>
-#include <QSpinBox>
 #include <QSplitter>
 #include <QTabWidget>
 #include <QTableWidget>
-#include <QTableWidgetItem>
 #include <QTimer>
 #include <QToolButton>
-#include <QVBoxLayout>
+#include <QVariant>
 #include <QtConcurrent/QtConcurrentRun>
+#include <QtCore/Qt>
+#include <QtCore/qabstractitemmodel.h>
+#include <QtCore/qcontainerfwd.h>
+#include <QtCore/qmetatype.h>
+#include <QtGlobal>
+#include <QtGui/qaction.h>
 
-#include <QStringList>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <compare>
 #include <cstddef>
 #include <filesystem>
+#include <iterator>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace bte::frontend {
@@ -329,7 +344,6 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
       std::make_unique<QLabel>(tr("Choose a symbol and start date."), this)
           .release();
   state_->status->setObjectName("manualTradingStatusLabel");
-  state_->status->setAccessibleName(tr("Manual Trading status"));
   state_->status->setWordWrap(true);
   controls->addWidget(state_->play);
   controls->addWidget(state_->step);
@@ -418,7 +432,6 @@ ManualTradingTab::ManualTradingTab(std::filesystem::path resultStore,
                                this)
           .release();
   state_->accountSummary->setObjectName("manualTradingAccountSummary");
-  state_->accountSummary->setAccessibleName(tr("Account summary"));
   state_->accountSummary->setWordWrap(true);
   ticket->addWidget(state_->accountSummary);
   ticket->addStretch(1);

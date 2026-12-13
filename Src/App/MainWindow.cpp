@@ -24,6 +24,7 @@
 #include <QtWidgets/qmenu.h>
 
 #include <memory>
+#include <string>
 
 namespace bte::app {
 namespace {

@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 class QChart;
@@ -32,7 +33,6 @@ class QScatterSeries;
 class QSplitter;
 class QValueAxis;
 class QVBoxLayout;
-class QWidget;
 
 namespace bte::frontend {
 

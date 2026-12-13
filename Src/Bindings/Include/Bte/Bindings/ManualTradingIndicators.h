@@ -3,6 +3,7 @@
 #include "Bte/Core/Bar.h"
 #include "Bte/Core/Result.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>

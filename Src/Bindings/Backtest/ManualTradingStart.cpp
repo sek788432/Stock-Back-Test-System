@@ -1,16 +1,20 @@
 #include "Bte/Bindings/ManualTradingStart.h"
 
 #include "Bte/Core/Digest.h"
-#include "Bte/Core/Time.h"
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Engine/Backtest.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <compare>
 #include <deque>
 #include <filesystem>
+#include <initializer_list>
+#include <map>
 #include <random>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -604,7 +608,7 @@ orderTypeForRole(const results::ManualTradingOrderRole role) {
 
 struct FilledOrder final {
   std::string orderId;
-  results::ManualTradingOrderRole role;
+  results::ManualTradingOrderRole role = results::ManualTradingOrderRole::entry;
 };
 } // namespace
 

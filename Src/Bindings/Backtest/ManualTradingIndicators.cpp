@@ -2,8 +2,9 @@
 
 #include "Bte/Indicators/StreamingIndicator.h"
 
-#include <algorithm>
-#include <array>
+#include <compare>
+#include <optional>
+#include <string>
 #include <unordered_map>
 #include <utility>
 
@@ -15,7 +16,7 @@ using indicators::IndicatorKind;
 using indicators::IndicatorOutput;
 
 struct OutputDefinition final {
-  ManualIndicatorOutput output;
+  ManualIndicatorOutput output = ManualIndicatorOutput::value;
   IndicatorDefinition definition;
 };
 
@@ -92,7 +93,7 @@ outputsFor(const ManualIndicatorId indicatorId) {
 
 struct ManualTradingIndicators::Impl final {
   struct Stream final {
-    ManualIndicatorOutput output;
+    ManualIndicatorOutput output = ManualIndicatorOutput::value;
     indicators::StreamingIndicator indicator;
   };
   struct Group final {
