@@ -133,6 +133,31 @@ TEST(ManualTradingExecutionTest, MarketOrdersFillOnNextActualOpenAndTrackPnl) {
 }
 
 TEST(ManualTradingExecutionTest,
+     UnrepresentableClosingMarkRollsBackAnOtherwiseFillableOrder) {
+  auto execution = bte::engine::ManualTradingExecution::start(
+      {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 1.0e12)}, 0U, 500'000'000);
+  ASSERT_TRUE(execution.ok());
+  ASSERT_TRUE(execution.value()->buy(1).ok());
+  const auto before = execution.value()->snapshot();
+
+  const auto advanced = execution.value()->advance();
+  ASSERT_FALSE(advanced.ok());
+  EXPECT_EQ(advanced.error().code, bte::core::ErrorCode::invalidArgument);
+  const auto after = execution.value()->snapshot();
+  EXPECT_EQ(after.currentBarIndex, before.currentBarIndex);
+  EXPECT_EQ(after.account.cashMicrodollars, before.account.cashMicrodollars);
+  EXPECT_EQ(after.account.equityMicrodollars,
+            before.account.equityMicrodollars);
+  EXPECT_EQ(after.account.positionShares, before.account.positionShares);
+  EXPECT_EQ(after.queuedQuantityShares, before.queuedQuantityShares);
+  EXPECT_EQ(after.reservedCashMicrodollars, before.reservedCashMicrodollars);
+  EXPECT_TRUE(after.hasWorkingOrder);
+  EXPECT_TRUE(after.newFills.empty());
+  ASSERT_TRUE(execution.value()->cancelWorkingOrder().ok());
+  EXPECT_FALSE(execution.value()->snapshot().hasWorkingOrder);
+}
+
+TEST(ManualTradingExecutionTest,
      EndingCancelsQueuedOrdersAndProtectionWithoutSyntheticExit) {
   auto execution = bte::engine::ManualTradingExecution::start(
       {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 105.0),
