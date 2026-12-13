@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -175,6 +176,13 @@ TEST(ManualTradingStartTest,
   ASSERT_TRUE(session.value()->advance().ok());
   ASSERT_EQ(session.value()->snapshot().positionShares, 2);
   ASSERT_TRUE(
+      session.value()->setProtection(7'000'000'000LL, 13'000'000'000LL).ok());
+  ASSERT_TRUE(
+      session.value()->setProtection(8'000'000'000LL, 12'000'000'000LL).ok());
+  ASSERT_TRUE(session.value()->setProtection(std::nullopt, std::nullopt).ok());
+  EXPECT_FALSE(session.value()->snapshot().stopLossNanodollars.has_value());
+  EXPECT_FALSE(session.value()->snapshot().takeProfitNanodollars.has_value());
+  ASSERT_TRUE(
       session.value()->setProtection(8'000'000'000LL, 12'000'000'000LL).ok());
   ASSERT_TRUE(session.value()->closePosition().ok());
   const auto exhausted = session.value()->advance();
@@ -229,6 +237,26 @@ TEST(ManualTradingStartTest,
                    bte::results::ManualTradingOrderRole::takeProfit &&
                order->status == bte::results::ManualTradingOrderStatus::filled;
       }));
+  using OrderRecord = bte::results::ManualTradingOrderRecord;
+  using OrderStatus = bte::results::ManualTradingOrderStatus;
+  EXPECT_EQ(std::ranges::count_if(
+                opened.value().manualRecords,
+                [](const auto &record) {
+                  const auto *order = std::get_if<OrderRecord>(&record.payload);
+                  return order != nullptr &&
+                         order->replacesOrderId.has_value() &&
+                         order->status == OrderStatus::working;
+                }),
+            2);
+  EXPECT_EQ(std::ranges::count_if(
+                opened.value().manualRecords,
+                [](const auto &record) {
+                  const auto *order = std::get_if<OrderRecord>(&record.payload);
+                  return order != nullptr &&
+                         order->status == OrderStatus::canceled &&
+                         order->reason == "ProtectionReplacedOrRemoved";
+                }),
+            4);
   EXPECT_TRUE(
       std::ranges::any_of(opened.value().manualRecords, [](const auto &record) {
         const auto *order = std::get_if<bte::results::ManualTradingOrderRecord>(
