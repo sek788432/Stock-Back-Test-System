@@ -27,8 +27,8 @@
 #include <QPainter>
 #include <QPoint>
 #include <QScatterSeries>
-#include <QSplitter>
 #include <QSignalSpy>
+#include <QSplitter>
 #include <QTest>
 #include <QTimeZone>
 #include <QValueAxis>
@@ -191,10 +191,10 @@ void QtChartsCandlestickViewTest::
   QCoreApplication::processEvents();
 
   auto *price = chartViewport(view);
-  auto *stop = price->chart()->findChild<QLineSeries *>(
-      "manualTradingStopLossLine");
-  auto *target = price->chart()->findChild<QLineSeries *>(
-      "manualTradingTakeProfitLine");
+  auto *stop =
+      price->chart()->findChild<QLineSeries *>("manualTradingStopLossLine");
+  auto *target =
+      price->chart()->findChild<QLineSeries *>("manualTradingTakeProfitLine");
   QVERIFY(stop != nullptr);
   QVERIFY(target != nullptr);
   QVERIFY(!stop->isVisible());
@@ -227,16 +227,16 @@ void QtChartsCandlestickViewTest::
   view.setIndicatorSeries("sma20", "price", "SMA 20", overlay);
   view.setIndicatorSeries("rsi14", "RSI", "RSI 14", oscillator,
                           std::pair{0.0, 100.0});
-  const auto *splitter =
-      view.findChild<QSplitter *>("replayChartPaneSplitter");
+  const auto *splitter = view.findChild<QSplitter *>("replayChartPaneSplitter");
   QVERIFY(splitter != nullptr);
   QCOMPARE(splitter->count(), 3);
   auto *price = chartViewport(view);
   QVERIFY(price->chart()->findChild<QLineSeries *>("sma20") != nullptr);
   auto paneViews = view.findChildren<QChartView *>();
-  auto pane = std::find_if(paneViews.begin(), paneViews.end(), [](const auto *candidate) {
-    return candidate->chart()->title() == "RSI";
-  });
+  auto pane = std::find_if(paneViews.begin(), paneViews.end(),
+                           [](const auto *candidate) {
+                             return candidate->chart()->title() == "RSI";
+                           });
   QVERIFY(pane != paneViews.end());
   auto *rsi = (*pane)->chart()->findChild<QLineSeries *>("rsi14");
   QVERIFY(rsi != nullptr);
@@ -246,9 +246,10 @@ void QtChartsCandlestickViewTest::
 
   view.removeIndicatorSeries("rsi14");
   paneViews = view.findChildren<QChartView *>();
-  QVERIFY(std::none_of(paneViews.begin(), paneViews.end(), [](const auto *candidate) {
-    return candidate->chart()->title() == "RSI";
-  }));
+  QVERIFY(std::none_of(paneViews.begin(), paneViews.end(),
+                       [](const auto *candidate) {
+                         return candidate->chart()->title() == "RSI";
+                       }));
   view.setBarWindow(bars);
   QVERIFY(price->chart()->findChild<QLineSeries *>("sma20") == nullptr);
 }
@@ -265,19 +266,17 @@ void QtChartsCandlestickViewTest::
   QCoreApplication::processEvents();
 
   auto *price = chartViewport(view);
-  auto *stop = price->chart()->findChild<QLineSeries *>(
-      "manualTradingStopLossLine");
+  auto *stop =
+      price->chart()->findChild<QLineSeries *>("manualTradingStopLossLine");
   QVERIFY(stop != nullptr);
-  QSignalSpy dragStarted{&view,
-                         &bte::frontend::QtChartsCandlestickView::
-                             protectionDragStarted};
-  QSignalSpy dropped{&view,
-                     &bte::frontend::QtChartsCandlestickView::
-                         protectionPriceDropped};
-  const auto chartPosition = price->chart()->mapToPosition(
-      {stop->points().front().x(), 99.0}, stop);
-  const auto viewportPosition = price->mapFromScene(
-      price->chart()->mapToScene(chartPosition));
+  QSignalSpy dragStarted{
+      &view, &bte::frontend::QtChartsCandlestickView::protectionDragStarted};
+  QSignalSpy dropped{
+      &view, &bte::frontend::QtChartsCandlestickView::protectionPriceDropped};
+  const auto chartPosition =
+      price->chart()->mapToPosition({stop->points().front().x(), 99.0}, stop);
+  const auto viewportPosition =
+      price->mapFromScene(price->chart()->mapToScene(chartPosition));
   QTest::mousePress(price->viewport(), Qt::LeftButton, {}, viewportPosition);
   QTest::mouseMove(price->viewport(), viewportPosition + QPoint{0, -20});
   QVERIFY(dropped.isEmpty());

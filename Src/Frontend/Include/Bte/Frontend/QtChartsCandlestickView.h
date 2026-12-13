@@ -62,11 +62,10 @@ public:
   void setBlindDateMask(bool enabled, std::size_t startingBarIndex = 0);
   void setProtectionPrices(std::optional<double> stopLoss,
                            std::optional<double> takeProfit);
-  void setIndicatorSeries(std::string seriesId, std::string paneId,
-                          const QString &name,
-                          std::span<const QPointF> points,
-                          std::optional<std::pair<double, double>> fixedRange =
-                              std::nullopt);
+  void setIndicatorSeries(
+      std::string seriesId, std::string paneId, const QString &name,
+      std::span<const QPointF> points,
+      std::optional<std::pair<double, double>> fixedRange = std::nullopt);
   void appendIndicatorPoint(std::string_view seriesId, const QPointF &point);
   void removeIndicatorSeries(std::string_view seriesId);
 

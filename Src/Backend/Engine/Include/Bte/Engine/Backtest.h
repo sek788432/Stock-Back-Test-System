@@ -15,7 +15,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <string>
 #include <vector>
 
 namespace bte::engine {
@@ -217,7 +216,8 @@ public:
   start(std::vector<core::Bar> bars, std::size_t startBarIndex,
         std::int64_t initialCapitalMicrodollars);
   [[nodiscard]] core::Result<void> buy(std::int64_t quantityShares);
-  [[nodiscard]] core::Result<void> buyByCashPercent(std::int32_t percentBasisPoints);
+  [[nodiscard]] core::Result<void>
+  buyByCashPercent(std::int32_t percentBasisPoints);
   [[nodiscard]] core::Result<void> cancelWorkingOrder();
   [[nodiscard]] core::Result<void> closePosition();
   [[nodiscard]] core::Result<void>

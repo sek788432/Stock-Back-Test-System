@@ -2324,7 +2324,8 @@ void BacktestTab::startBacktest(bindings::BacktestConfiguration configuration,
   if (runState_->executionSlot != nullptr &&
       !runState_->executionSlot->tryAcquire(this)) {
     setLabelText(findChild<QLabel *>("backtestStatusLabel"),
-                 tr("Cannot run — another Backtest or Manual Trading session is using the execution slot"));
+                 tr("Cannot run — another Backtest or Manual Trading session "
+                    "is using the execution slot"));
     return;
   }
   if (runState_->runFromStrategy) {
@@ -2418,7 +2419,8 @@ void BacktestTab::handleVerificationRequested() {
   if (runState_->executionSlot != nullptr &&
       !runState_->executionSlot->tryAcquire(this)) {
     setLabelText(findChild<QLabel *>("backtestStatusLabel"),
-                 tr("Cannot verify — another Backtest or Manual Trading session is using the execution slot"));
+                 tr("Cannot verify — another Backtest or Manual Trading "
+                    "session is using the execution slot"));
     return;
   }
   showDiagnostics(*findChild<QGroupBox *>("backtestDiagnosticsBox"),

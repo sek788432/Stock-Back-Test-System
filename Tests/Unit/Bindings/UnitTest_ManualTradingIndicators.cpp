@@ -11,9 +11,9 @@ namespace {
 
 bte::core::Bar makeBar(const int index) {
   const auto close = 10.0 + static_cast<double>(index);
-  return {.ts = bte::core::Timestamp{
-              std::chrono::sys_days{std::chrono::year{2024} / 1 / 1} +
-              std::chrono::hours{index}},
+  return {.ts = bte::core::Timestamp{std::chrono::sys_days{
+                                         std::chrono::year{2024} / 1 / 1} +
+                                     std::chrono::hours{index}},
           .open = close,
           .high = close + 1.0,
           .low = close - 1.0,
@@ -38,8 +38,8 @@ TEST(ManualTradingIndicatorsTest,
   auto session = bte::bindings::ManualTradingIndicators::start(bars, 25U, 22U);
   ASSERT_TRUE(session.ok()) << session.error().message;
 
-  const auto seeded = session.value()->enable(
-      bte::bindings::ManualIndicatorId::sma20);
+  const auto seeded =
+      session.value()->enable(bte::bindings::ManualIndicatorId::sma20);
   ASSERT_TRUE(seeded.ok()) << seeded.error().message;
   ASSERT_EQ(seeded.value().size(), 4U);
   EXPECT_EQ(seeded.value().front().timestamp, bars[22].ts);
@@ -60,24 +60,24 @@ TEST(ManualTradingIndicatorsTest,
   auto session = bte::bindings::ManualTradingIndicators::start(bars, 59U, 60U);
   ASSERT_TRUE(session.ok());
 
-  const auto macd = session.value()->enable(
-      bte::bindings::ManualIndicatorId::macd);
+  const auto macd =
+      session.value()->enable(bte::bindings::ManualIndicatorId::macd);
   ASSERT_TRUE(macd.ok());
   ASSERT_FALSE(macd.value().empty());
   for (const auto output : {bte::bindings::ManualIndicatorOutput::value,
                             bte::bindings::ManualIndicatorOutput::signal,
                             bte::bindings::ManualIndicatorOutput::histogram}) {
-    EXPECT_GT(std::ranges::count_if(macd.value(), [output](const auto &point) {
-                return point.output == output;
-              }),
+    EXPECT_GT(std::ranges::count_if(macd.value(),
+                                    [output](const auto &point) {
+                                      return point.output == output;
+                                    }),
               0);
   }
-  EXPECT_FALSE(session.value()->enable(
-                    bte::bindings::ManualIndicatorId::macd)
-                   .ok());
+  EXPECT_FALSE(
+      session.value()->enable(bte::bindings::ManualIndicatorId::macd).ok());
   session.value()->disable(bte::bindings::ManualIndicatorId::macd);
-  const auto rebuilt = session.value()->enable(
-      bte::bindings::ManualIndicatorId::macd);
+  const auto rebuilt =
+      session.value()->enable(bte::bindings::ManualIndicatorId::macd);
   ASSERT_TRUE(rebuilt.ok());
   EXPECT_EQ(rebuilt.value(), macd.value());
 }

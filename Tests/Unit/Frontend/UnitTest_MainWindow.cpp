@@ -20,25 +20,25 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLockFile>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
-#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
-#include <QStandardPaths>
-#include <QStatusBar>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QStandardPaths>
+#include <QStatusBar>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTest>
-#include <QToolButton>
 #include <QTimer>
+#include <QToolButton>
 #include <QWidget>
 
-#include <array>
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <memory>
 
@@ -345,9 +345,9 @@ void MainWindowTest::exposesOnlyApprovedApplicationPages() {
 
   const auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
   QVERIFY(tabs != nullptr);
-  const auto expectedTabs = std::array{
-      QString{"Script"}, QString{"Backtest"}, QString{"Manual Trading"},
-      QString{"Results"}, QString{"Replay"}};
+  const auto expectedTabs = std::array{QString{"Script"}, QString{"Backtest"},
+                                       QString{"Manual Trading"},
+                                       QString{"Results"}, QString{"Replay"}};
 
   QCOMPARE(tabs->count(), static_cast<int>(expectedTabs.size()));
   for (auto index = 0; index < tabs->count(); ++index) {
@@ -360,14 +360,13 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
   const bte::app::MainWindow window;
   const auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
   QVERIFY(tabs != nullptr);
-  auto *manual = window.findChild<bte::frontend::ManualTradingTab *>(
-      "manualTradingTab");
+  auto *manual =
+      window.findChild<bte::frontend::ManualTradingTab *>("manualTradingTab");
   QVERIFY(manual != nullptr);
   QVERIFY(tabs->indexOf(manual) >= 0);
   auto *manualSymbol =
       manual->findChild<QComboBox *>("manualTradingSymbolCombo");
-  auto *backtestSymbol =
-      window.findChild<QComboBox *>("backtestSymbolCombo");
+  auto *backtestSymbol = window.findChild<QComboBox *>("backtestSymbolCombo");
   QVERIFY(manualSymbol != nullptr);
   QVERIFY(backtestSymbol != nullptr);
   QCOMPARE(manualSymbol->model(), backtestSymbol->model());
@@ -391,14 +390,15 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
           nullptr);
   QVERIFY(manual->findChild<QPushButton *>("manualTradingEndSessionButton") !=
           nullptr);
-  const auto *indicators = manual->findChild<QToolButton *>(
-      "manualTradingIndicatorsButton");
+  const auto *indicators =
+      manual->findChild<QToolButton *>("manualTradingIndicatorsButton");
   QVERIFY(indicators != nullptr);
   QVERIFY(indicators->menu() != nullptr);
   const auto indicatorActions = indicators->menu()->actions();
   QCOMPARE(indicatorActions.size(), 7);
-  QVERIFY(std::all_of(indicatorActions.begin(), indicatorActions.end(),
-                      [](const auto *action) { return action->isCheckable(); }));
+  QVERIFY(
+      std::all_of(indicatorActions.begin(), indicatorActions.end(),
+                  [](const auto *action) { return action->isCheckable(); }));
   QVERIFY(manual->findChild<QDoubleSpinBox *>("manualTradingCapitalSpinBox") !=
           nullptr);
   QVERIFY(manual->findChild<QSpinBox *>("manualTradingQuantitySpinBox") !=
@@ -411,8 +411,8 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
           nullptr);
   QVERIFY(manual->findChild<QPushButton *>("manualTradingCloseButton") !=
           nullptr);
-  QVERIFY(manual->findChild<QPushButton *>(
-              "manualTradingCancelOrderButton") != nullptr);
+  QVERIFY(manual->findChild<QPushButton *>("manualTradingCancelOrderButton") !=
+          nullptr);
   QVERIFY(manual->findChild<QDoubleSpinBox *>("manualTradingStopLossSpinBox") !=
           nullptr);
   QVERIFY(manual->findChild<QDoubleSpinBox *>(
@@ -427,10 +427,10 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
           nullptr);
   QVERIFY(manual->findChild<QTableWidget *>("manualTradingFillsTable") !=
           nullptr);
-  QVERIFY(manual->findChild<QTableWidget *>(
-              "manualTradingClosedTradesTable") != nullptr);
-  QVERIFY(manual->findChild<QTableWidget *>(
-              "manualTradingEquityCurveTable") != nullptr);
+  QVERIFY(manual->findChild<QTableWidget *>("manualTradingClosedTradesTable") !=
+          nullptr);
+  QVERIFY(manual->findChild<QTableWidget *>("manualTradingEquityCurveTable") !=
+          nullptr);
   const auto *play =
       manual->findChild<QPushButton *>("manualTradingPlayButton");
   const auto *step =

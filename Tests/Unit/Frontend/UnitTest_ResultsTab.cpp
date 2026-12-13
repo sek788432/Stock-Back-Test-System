@@ -191,12 +191,11 @@ void ResultsTabTest::catalogModelHandlesRunningUnavailableAndInvalidEntries() {
       model.index(3, static_cast<int>(ResultCatalogModel::Column::name));
   QCOMPARE(model.data(manualIndex).toString(),
            QString{"Manual Trading Session"});
-  QCOMPARE(model.data(manualIndex,
-                      ResultCatalogModel::runRangeStartUtcMillisRole)
-               .toLongLong(),
-           0LL);
-  QCOMPARE(model.data(manualIndex,
-                      ResultCatalogModel::runRangeEndUtcMillisRole)
+  QCOMPARE(
+      model.data(manualIndex, ResultCatalogModel::runRangeStartUtcMillisRole)
+          .toLongLong(),
+      0LL);
+  QCOMPARE(model.data(manualIndex, ResultCatalogModel::runRangeEndUtcMillisRole)
                .toLongLong(),
            0LL);
 

@@ -82,8 +82,7 @@ constexpr std::array orderTypes{
 constexpr std::array orderStatuses{
     std::pair{ManualTradingOrderStatus::working, std::string_view{"working"}},
     std::pair{ManualTradingOrderStatus::filled, std::string_view{"filled"}},
-    std::pair{ManualTradingOrderStatus::canceled,
-              std::string_view{"canceled"}},
+    std::pair{ManualTradingOrderStatus::canceled, std::string_view{"canceled"}},
     std::pair{ManualTradingOrderStatus::rejected,
               std::string_view{"rejected"}}};
 constexpr std::array fillReasons{
@@ -106,8 +105,7 @@ constexpr std::array terminalReasons{
               std::string_view{"Interrupted"}},
     std::pair{ManualTradingTerminalReason::canceled,
               std::string_view{"Canceled"}},
-    std::pair{ManualTradingTerminalReason::failed,
-              std::string_view{"Failed"}}};
+    std::pair{ManualTradingTerminalReason::failed, std::string_view{"Failed"}}};
 
 Json optionalText(const std::optional<std::string> &value) {
   return value.has_value() ? Json(*value) : Json(nullptr);
@@ -165,75 +163,70 @@ Json encodePayload(const ManualTradingRecordPayload &payload) {
                record.side != OrderSide::sell)) {
             return nullptr;
           }
-          return {{"activationBarIndex", record.activationBarIndex},
-                  {"ocoGroupId", optionalText(record.ocoGroupId)},
-                  {"orderId", record.orderId},
-                  {"quantityShares", optionalNumber(record.quantityShares)},
-                  {"reason", optionalText(record.reason)},
-                  {"recordType", "order"},
-                  {"replacesOrderId", optionalText(record.replacesOrderId)},
-                  {"revision", record.revision},
-                  {"role", role.has_value()
-                               ? Json(std::string{role.value()})
-                               : Json(nullptr)},
-                  {"side", record.side == OrderSide::buy
-                                ? Json("buy")
-                                : (record.side == OrderSide::sell
-                                       ? Json("sell")
-                                       : Json("none"))},
-                  {"status", status.has_value()
-                                 ? Json(std::string{status.value()})
-                                                : Json(nullptr)},
-                  {"type", type.has_value()
-                               ? Json(std::string{type.value()})
-                                            : Json(nullptr)}};
+          return {
+              {"activationBarIndex", record.activationBarIndex},
+              {"ocoGroupId", optionalText(record.ocoGroupId)},
+              {"orderId", record.orderId},
+              {"quantityShares", optionalNumber(record.quantityShares)},
+              {"reason", optionalText(record.reason)},
+              {"recordType", "order"},
+              {"replacesOrderId", optionalText(record.replacesOrderId)},
+              {"revision", record.revision},
+              {"role", role.has_value() ? Json(std::string{role.value()})
+                                        : Json(nullptr)},
+              {"side", record.side == OrderSide::buy
+                           ? Json("buy")
+                           : (record.side == OrderSide::sell ? Json("sell")
+                                                             : Json("none"))},
+              {"status", status.has_value() ? Json(std::string{status.value()})
+                                            : Json(nullptr)},
+              {"type", type.has_value() ? Json(std::string{type.value()})
+                                        : Json(nullptr)}};
         } else if constexpr (std::is_same_v<T, ManualTradingFillRecord>) {
           const auto reason = enumName(record.reason, fillReasons);
-          if (!reason.has_value() ||
-              (record.side != OrderSide::buy &&
-               record.side != OrderSide::sell)) {
+          if (!reason.has_value() || (record.side != OrderSide::buy &&
+                                      record.side != OrderSide::sell)) {
             return nullptr;
           }
-          return {{"feeMicrodollars", std::to_string(record.feeMicrodollars)},
-                  {"fillId", record.fillId},
-                  {"notionalMicrodollars",
-                   std::to_string(record.notionalMicrodollars)},
-                  {"orderId", record.orderId},
-                  {"priceNanodollars", std::to_string(record.priceNanodollars)},
-                  {"quantityShares", std::to_string(record.quantityShares)},
-                  {"reason", reason.has_value()
-                                 ? Json(std::string{reason.value()})
-                                                : Json(nullptr)},
-                  {"recordType", "fill"},
-                  {"side", record.side == OrderSide::buy
-                                ? Json("buy")
-                                : (record.side == OrderSide::sell
-                                       ? Json("sell")
-                                       : Json("none"))},
-                  {"slippageMicrodollars",
-                   std::to_string(record.slippageMicrodollars)},
-                  {"sourceBarIndex", record.sourceBarIndex}};
+          return {
+              {"feeMicrodollars", std::to_string(record.feeMicrodollars)},
+              {"fillId", record.fillId},
+              {"notionalMicrodollars",
+               std::to_string(record.notionalMicrodollars)},
+              {"orderId", record.orderId},
+              {"priceNanodollars", std::to_string(record.priceNanodollars)},
+              {"quantityShares", std::to_string(record.quantityShares)},
+              {"reason", reason.has_value() ? Json(std::string{reason.value()})
+                                            : Json(nullptr)},
+              {"recordType", "fill"},
+              {"side", record.side == OrderSide::buy
+                           ? Json("buy")
+                           : (record.side == OrderSide::sell ? Json("sell")
+                                                             : Json("none"))},
+              {"slippageMicrodollars",
+               std::to_string(record.slippageMicrodollars)},
+              {"sourceBarIndex", record.sourceBarIndex}};
         } else if constexpr (std::is_same_v<T, ManualTradingPortfolioRecord>) {
-          return {{"cashMicrodollars", std::to_string(record.cashMicrodollars)},
-                  {"equityMicrodollars",
-                   std::to_string(record.equityMicrodollars)},
-                  {"marketValueMicrodollars",
-                   std::to_string(record.marketValueMicrodollars)},
-                  {"markPriceNanodollars",
-                   std::to_string(record.markPriceNanodollars)},
-                  {"openBasisMicrodollars",
-                   std::to_string(record.openBasisMicrodollars)},
-                  {"positionShares", std::to_string(record.positionShares)},
-                  {"realizedPnlMicrodollars",
-                   std::to_string(record.realizedPnlMicrodollars)},
-                  {"recordType", "portfolio"},
-                  {"returnPartsPerBillion",
-                   std::to_string(record.returnPartsPerBillion)},
-                  {"sourceBarIndex", record.sourceBarIndex},
-                  {"totalPnlMicrodollars",
-                   std::to_string(record.totalPnlMicrodollars)},
-                  {"unrealizedPnlMicrodollars",
-                   std::to_string(record.unrealizedPnlMicrodollars)}};
+          return {
+              {"cashMicrodollars", std::to_string(record.cashMicrodollars)},
+              {"equityMicrodollars", std::to_string(record.equityMicrodollars)},
+              {"marketValueMicrodollars",
+               std::to_string(record.marketValueMicrodollars)},
+              {"markPriceNanodollars",
+               std::to_string(record.markPriceNanodollars)},
+              {"openBasisMicrodollars",
+               std::to_string(record.openBasisMicrodollars)},
+              {"positionShares", std::to_string(record.positionShares)},
+              {"realizedPnlMicrodollars",
+               std::to_string(record.realizedPnlMicrodollars)},
+              {"recordType", "portfolio"},
+              {"returnPartsPerBillion",
+               std::to_string(record.returnPartsPerBillion)},
+              {"sourceBarIndex", record.sourceBarIndex},
+              {"totalPnlMicrodollars",
+               std::to_string(record.totalPnlMicrodollars)},
+              {"unrealizedPnlMicrodollars",
+               std::to_string(record.unrealizedPnlMicrodollars)}};
         } else if constexpr (std::is_same_v<T, ManualTradingWarningRecord>) {
           return {{"code", record.code},
                   {"recordType", "warning"},
@@ -247,7 +240,7 @@ Json encodePayload(const ManualTradingRecordPayload &payload) {
           return {{"finalBarIndex", record.finalBarIndex},
                   {"reason", reason.has_value()
                                  ? Json(std::string{reason.value()})
-                                                : Json(nullptr)},
+                                 : Json(nullptr)},
                   {"recordType", "terminal"}};
         }
       },
@@ -273,7 +266,8 @@ std::optional<std::int64_t> readSignedText(const Json &value) {
   }
   const auto text = value.get<std::string>();
   std::int64_t output = 0;
-  const auto parsed = std::from_chars(text.data(), text.data() + text.size(), output);
+  const auto parsed =
+      std::from_chars(text.data(), text.data() + text.size(), output);
   if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
       std::to_string(output) != text) {
     return std::nullopt;
@@ -317,8 +311,8 @@ std::optional<OrderSide> parseSide(const Json &value) {
 
 } // namespace
 
-core::Result<std::string> serializeManualTradingDescriptor(
-    const ManualTradingDescriptor &descriptor) {
+core::Result<std::string>
+serializeManualTradingDescriptor(const ManualTradingDescriptor &descriptor) {
   const auto startMode = enumName(descriptor.startMode, startModes);
   if (!startMode.has_value() || descriptor.modeVersion != 1U ||
       descriptor.resolvedStartBarIndex > 9'007'199'254'740'991ULL ||
@@ -328,18 +322,17 @@ core::Result<std::string> serializeManualTradingDescriptor(
       descriptor.numericPolicy != "fixed-point-v1") {
     return invalid("Manual Trading descriptor is invalid");
   }
-  const Json value{
-      {"executionTimeframe", descriptor.executionTimeframe},
-      {"initialCapitalMicrodollars",
-       std::to_string(descriptor.initialCapitalMicrodollars)},
-      {"modeVersion", descriptor.modeVersion},
-      {"numericPolicy", descriptor.numericPolicy},
-      {"pricePolicy", descriptor.pricePolicy},
-      {"resolvedStartBarIndex", descriptor.resolvedStartBarIndex},
-      {"resolvedStartTimestampUnixMillis",
-       std::to_string(core::time::toUnixMillis(
-           descriptor.resolvedStartTimestamp))},
-      {"startMode", startMode.value()}};
+  const Json value{{"executionTimeframe", descriptor.executionTimeframe},
+                   {"initialCapitalMicrodollars",
+                    std::to_string(descriptor.initialCapitalMicrodollars)},
+                   {"modeVersion", descriptor.modeVersion},
+                   {"numericPolicy", descriptor.numericPolicy},
+                   {"pricePolicy", descriptor.pricePolicy},
+                   {"resolvedStartBarIndex", descriptor.resolvedStartBarIndex},
+                   {"resolvedStartTimestampUnixMillis",
+                    std::to_string(core::time::toUnixMillis(
+                        descriptor.resolvedStartTimestamp))},
+                   {"startMode", startMode.value()}};
   return core::serializeCanonicalJson(value);
 }
 
@@ -398,22 +391,23 @@ serializeManualTradingRecord(const ManualTradingRecord &record) {
     return invalid("Manual Trading record enum is invalid");
   }
   payload["sequence"] = record.sequence;
-  payload["timestampUnixMillis"] = std::to_string(
-      core::time::toUnixMillis(record.timestamp));
+  payload["timestampUnixMillis"] =
+      std::to_string(core::time::toUnixMillis(record.timestamp));
   return core::serializeCanonicalJson(payload);
 }
 
-core::Result<ManualTradingRecord> parseManualTradingRecord(
-    const std::uint64_t sequence, const core::Timestamp timestamp,
-    const std::string_view canonicalJson) {
+core::Result<ManualTradingRecord>
+parseManualTradingRecord(const std::uint64_t sequence,
+                         const core::Timestamp timestamp,
+                         const std::string_view canonicalJson) {
   auto parsed = core::parseCanonicalJson(canonicalJson);
   if (!parsed.ok()) {
     return parsed.error();
   }
   const auto &value = parsed.value();
   if (!value.is_object() || !value.contains("recordType") ||
-      !value.at("recordType").is_string() ||
-      !value.contains("sequence") || !value.contains("timestampUnixMillis") ||
+      !value.at("recordType").is_string() || !value.contains("sequence") ||
+      !value.contains("timestampUnixMillis") ||
       readUnsigned(value.at("sequence")) != sequence ||
       readSignedText(value.at("timestampUnixMillis")) !=
           core::time::toUnixMillis(timestamp)) {
@@ -437,8 +431,7 @@ core::Result<ManualTradingRecord> parseManualTradingRecord(
     valid = valid && integer.has_value();
     return integer;
   };
-  const auto readNullableString = [&](const std::string_view key,
-                                      bool &valid) {
+  const auto readNullableString = [&](const std::string_view key, bool &valid) {
     if (!value.contains(key)) {
       valid = false;
       return std::optional<std::string>{};
@@ -452,8 +445,7 @@ core::Result<ManualTradingRecord> parseManualTradingRecord(
     }
     return std::optional<std::string>{value.at(key).get<std::string>()};
   };
-  const auto readRequiredString = [&](const std::string_view key,
-                                      bool &valid) {
+  const auto readRequiredString = [&](const std::string_view key, bool &valid) {
     if (!value.contains(key) || !value.at(key).is_string()) {
       valid = false;
       return std::string{};
@@ -463,11 +455,11 @@ core::Result<ManualTradingRecord> parseManualTradingRecord(
   auto payload = ManualTradingRecordPayload{};
   bool valid = true;
   if (type == "action" &&
-      hasExactKeys(value, {"actionOrdinal", "effectiveBarIndex", "kind",
-                           "orderId", "percentBasisPoints", "quantityShares",
-                           "recordType", "sequence", "side", "sourceBarIndex",
-                           "stopLossNanodollars", "takeProfitNanodollars",
-                           "timestampUnixMillis"})) {
+      hasExactKeys(value,
+                   {"actionOrdinal", "effectiveBarIndex", "kind", "orderId",
+                    "percentBasisPoints", "quantityShares", "recordType",
+                    "sequence", "side", "sourceBarIndex", "stopLossNanodollars",
+                    "takeProfitNanodollars", "timestampUnixMillis"})) {
     const auto ordinal = readIndex("actionOrdinal");
     const auto source = readIndex("sourceBarIndex");
     const auto effective = readIndex("effectiveBarIndex");
@@ -499,22 +491,22 @@ core::Result<ManualTradingRecord> parseManualTradingRecord(
         !kind.has_value() || !valid) {
       return invalid("Manual Trading action record is invalid");
     }
-    payload = ManualTradingActionRecord{
-        .actionOrdinal = ordinal.value(),
-        .sourceBarIndex = source.value(),
-        .effectiveBarIndex = effective.value(),
-        .kind = kind.value(),
-        .orderId = orderId,
-        .side = side,
-        .quantityShares = quantity,
-        .percentBasisPoints = percent,
-        .stopLossNanodollars = stop,
-        .takeProfitNanodollars = target};
+    payload = ManualTradingActionRecord{.actionOrdinal = ordinal.value(),
+                                        .sourceBarIndex = source.value(),
+                                        .effectiveBarIndex = effective.value(),
+                                        .kind = kind.value(),
+                                        .orderId = orderId,
+                                        .side = side,
+                                        .quantityShares = quantity,
+                                        .percentBasisPoints = percent,
+                                        .stopLossNanodollars = stop,
+                                        .takeProfitNanodollars = target};
   } else if (type == "order" &&
-             hasExactKeys(value, {"activationBarIndex", "ocoGroupId", "orderId",
-                                  "quantityShares", "reason", "recordType",
-                                  "replacesOrderId", "revision", "role", "sequence",
-                                  "side", "status", "timestampUnixMillis", "type"})) {
+             hasExactKeys(value,
+                          {"activationBarIndex", "ocoGroupId", "orderId",
+                           "quantityShares", "reason", "recordType",
+                           "replacesOrderId", "revision", "role", "sequence",
+                           "side", "status", "timestampUnixMillis", "type"})) {
     const auto activation = readIndex("activationBarIndex");
     const auto revision = readIndex("revision");
     const auto orderId = readRequiredString("orderId", valid);
@@ -531,28 +523,28 @@ core::Result<ManualTradingRecord> parseManualTradingRecord(
     const auto reason = readNullableString("reason", valid);
     if (!activation.has_value() || !revision.has_value() || orderId.empty() ||
         !role.has_value() || !orderType.has_value() || !status.has_value() ||
-        !side.has_value() || (*side != OrderSide::buy && *side != OrderSide::sell) ||
-        !valid) {
+        !side.has_value() ||
+        (*side != OrderSide::buy && *side != OrderSide::sell) || !valid) {
       return invalid("Manual Trading order record is invalid");
     }
-    payload = ManualTradingOrderRecord{
-        .orderId = orderId,
-        .revision = revision.value(),
-        .ocoGroupId = group,
-        .replacesOrderId = replaces,
-        .role = role.value(),
-        .side = side.value(),
-        .type = orderType.value(),
-        .quantityShares = quantity,
-        .activationBarIndex = activation.value(),
-        .status = status.value(),
-        .reason = reason};
+    payload = ManualTradingOrderRecord{.orderId = orderId,
+                                       .revision = revision.value(),
+                                       .ocoGroupId = group,
+                                       .replacesOrderId = replaces,
+                                       .role = role.value(),
+                                       .side = side.value(),
+                                       .type = orderType.value(),
+                                       .quantityShares = quantity,
+                                       .activationBarIndex = activation.value(),
+                                       .status = status.value(),
+                                       .reason = reason};
   } else if (type == "fill" &&
-             hasExactKeys(value, {"feeMicrodollars", "fillId", "notionalMicrodollars",
-                                  "orderId", "priceNanodollars", "quantityShares",
-                                  "reason", "recordType", "sequence", "side",
-                                  "slippageMicrodollars", "sourceBarIndex",
-                                  "timestampUnixMillis"})) {
+             hasExactKeys(value,
+                          {"feeMicrodollars", "fillId", "notionalMicrodollars",
+                           "orderId", "priceNanodollars", "quantityShares",
+                           "reason", "recordType", "sequence", "side",
+                           "slippageMicrodollars", "sourceBarIndex",
+                           "timestampUnixMillis"})) {
     const auto fillId = readRequiredString("fillId", valid);
     const auto orderId = readRequiredString("orderId", valid);
     const auto source = readIndex("sourceBarIndex");
@@ -565,46 +557,50 @@ core::Result<ManualTradingRecord> parseManualTradingRecord(
     const auto reason = parseEnum<ManualTradingFillReason>(
         readRequiredString("reason", valid), fillReasons);
     if (fillId.empty() || orderId.empty() || !source.has_value() ||
-        !side.has_value() || (*side != OrderSide::buy && *side != OrderSide::sell) ||
+        !side.has_value() ||
+        (*side != OrderSide::buy && *side != OrderSide::sell) ||
         !quantity.has_value() || !price.has_value() || !notional.has_value() ||
         !fee.has_value() || !slippage.has_value() || !reason.has_value() ||
         !valid) {
       return invalid("Manual Trading fill record is invalid");
     }
-    payload = ManualTradingFillRecord{
-        .fillId = fillId,
-        .orderId = orderId,
-        .sourceBarIndex = source.value(),
-        .side = side.value(),
-        .quantityShares = quantity.value(),
-        .priceNanodollars = price.value(),
-        .notionalMicrodollars = notional.value(),
-        .feeMicrodollars = fee.value(),
-        .slippageMicrodollars = slippage.value(),
-        .reason = reason.value()};
+    payload = ManualTradingFillRecord{.fillId = fillId,
+                                      .orderId = orderId,
+                                      .sourceBarIndex = source.value(),
+                                      .side = side.value(),
+                                      .quantityShares = quantity.value(),
+                                      .priceNanodollars = price.value(),
+                                      .notionalMicrodollars = notional.value(),
+                                      .feeMicrodollars = fee.value(),
+                                      .slippageMicrodollars = slippage.value(),
+                                      .reason = reason.value()};
   } else if (type == "portfolio" &&
-             hasExactKeys(value, {"cashMicrodollars", "equityMicrodollars",
-                                  "marketValueMicrodollars", "markPriceNanodollars",
-                                  "openBasisMicrodollars", "positionShares",
-                                  "realizedPnlMicrodollars", "recordType",
-                                  "returnPartsPerBillion", "sequence", "sourceBarIndex",
-                                  "timestampUnixMillis", "totalPnlMicrodollars",
-                                  "unrealizedPnlMicrodollars"})) {
+             hasExactKeys(
+                 value, {"cashMicrodollars", "equityMicrodollars",
+                         "marketValueMicrodollars", "markPriceNanodollars",
+                         "openBasisMicrodollars", "positionShares",
+                         "realizedPnlMicrodollars", "recordType",
+                         "returnPartsPerBillion", "sequence", "sourceBarIndex",
+                         "timestampUnixMillis", "totalPnlMicrodollars",
+                         "unrealizedPnlMicrodollars"})) {
     const auto source = readIndex("sourceBarIndex");
     const auto cash = readSignedText(value.at("cashMicrodollars"));
     const auto position = readSignedText(value.at("positionShares"));
     const auto basis = readSignedText(value.at("openBasisMicrodollars"));
     const auto mark = readSignedText(value.at("markPriceNanodollars"));
-    const auto marketValue = readSignedText(value.at("marketValueMicrodollars"));
+    const auto marketValue =
+        readSignedText(value.at("marketValueMicrodollars"));
     const auto equity = readSignedText(value.at("equityMicrodollars"));
     const auto realized = readSignedText(value.at("realizedPnlMicrodollars"));
-    const auto unrealized = readSignedText(value.at("unrealizedPnlMicrodollars"));
+    const auto unrealized =
+        readSignedText(value.at("unrealizedPnlMicrodollars"));
     const auto total = readSignedText(value.at("totalPnlMicrodollars"));
     const auto returnValue = readSignedText(value.at("returnPartsPerBillion"));
     if (!source.has_value() || !cash.has_value() || !position.has_value() ||
         !basis.has_value() || !mark.has_value() || !marketValue.has_value() ||
-        !equity.has_value() || !realized.has_value() || !unrealized.has_value() ||
-        !total.has_value() || !returnValue.has_value()) {
+        !equity.has_value() || !realized.has_value() ||
+        !unrealized.has_value() || !total.has_value() ||
+        !returnValue.has_value()) {
       return invalid("Manual Trading portfolio record is invalid");
     }
     payload = ManualTradingPortfolioRecord{
@@ -620,17 +616,17 @@ core::Result<ManualTradingRecord> parseManualTradingRecord(
         .totalPnlMicrodollars = total.value(),
         .returnPartsPerBillion = returnValue.value()};
   } else if (type == "warning" &&
-             hasExactKeys(value, {"code", "recordType", "sequence",
-                                  "sourceBarIndex", "text", "timestampUnixMillis"})) {
+             hasExactKeys(value,
+                          {"code", "recordType", "sequence", "sourceBarIndex",
+                           "text", "timestampUnixMillis"})) {
     const auto source = readIndex("sourceBarIndex");
     const auto code = readRequiredString("code", valid);
     const auto text = readRequiredString("text", valid);
     if (!source.has_value() || code.empty() || text.empty() || !valid) {
       return invalid("Manual Trading warning record is invalid");
     }
-    payload = ManualTradingWarningRecord{.sourceBarIndex = source.value(),
-                                         .code = code,
-                                         .text = text};
+    payload = ManualTradingWarningRecord{
+        .sourceBarIndex = source.value(), .code = code, .text = text};
   } else if (type == "terminal" &&
              hasExactKeys(value, {"finalBarIndex", "reason", "recordType",
                                   "sequence", "timestampUnixMillis"})) {

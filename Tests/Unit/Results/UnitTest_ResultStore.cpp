@@ -359,8 +359,7 @@ protected:
     value.manualTrading = bte::results::ManualTradingDescriptor{
         .startMode = bte::results::ManualTradingStartMode::selectedDate,
         .resolvedStartBarIndex = 0,
-        .resolvedStartTimestamp =
-            timestamp("2024-01-01 23:00:00+00:00"),
+        .resolvedStartTimestamp = timestamp("2024-01-01 23:00:00+00:00"),
         .initialCapitalMicrodollars = value.initialCapitalMicrodollars,
         .executionTimeframe = "ohlcv-1h",
         .pricePolicy = "retail-zero-fee-1bp-adverse",
@@ -376,23 +375,25 @@ protected:
     return {
         {.sequence = 0,
          .timestamp = time,
-         .payload = ManualTradingPortfolioRecord{
-             .sourceBarIndex = 0,
-             .cashMicrodollars = 100'000'000,
-             .positionShares = 0,
-             .openBasisMicrodollars = 0,
-             .markPriceNanodollars = 100'000'000'000,
-             .marketValueMicrodollars = 0,
-             .equityMicrodollars = 100'000'000,
-             .realizedPnlMicrodollars = 0,
-             .unrealizedPnlMicrodollars = 0,
-             .totalPnlMicrodollars = 0,
-             .returnPartsPerBillion = 0}},
+         .payload =
+             ManualTradingPortfolioRecord{.sourceBarIndex = 0,
+                                          .cashMicrodollars = 100'000'000,
+                                          .positionShares = 0,
+                                          .openBasisMicrodollars = 0,
+                                          .markPriceNanodollars =
+                                              100'000'000'000,
+                                          .marketValueMicrodollars = 0,
+                                          .equityMicrodollars = 100'000'000,
+                                          .realizedPnlMicrodollars = 0,
+                                          .unrealizedPnlMicrodollars = 0,
+                                          .totalPnlMicrodollars = 0,
+                                          .returnPartsPerBillion = 0}},
         {.sequence = 1,
          .timestamp = time,
-         .payload = ManualTradingTerminalRecord{
-             .reason = ManualTradingTerminalReason::userEnded,
-             .finalBarIndex = 0}},
+         .payload =
+             ManualTradingTerminalRecord{
+                 .reason = ManualTradingTerminalReason::userEnded,
+                 .finalBarIndex = 0}},
     };
   }
 
@@ -2941,14 +2942,12 @@ TEST_F(ResultStoreFixture,
   std::get<bte::results::ManualTradingPortfolioRecord>(
       reusedRequest.front().payload)
       .cashMicrodollars++;
-  EXPECT_FALSE(writer.value()
-                   ->appendManualRecords("checkpoint-0", reusedRequest)
-                   .ok());
+  EXPECT_FALSE(
+      writer.value()->appendManualRecords("checkpoint-0", reusedRequest).ok());
   const auto rejectedGenericAppend = writer.value()->append(records());
   EXPECT_FALSE(rejectedGenericAppend.ok());
   const std::vector<bte::results::ManualTradingRecord> terminal{ledger.back()};
-  ASSERT_TRUE(
-      writer.value()->appendManualRecords("terminal-1", terminal).ok());
+  ASSERT_TRUE(writer.value()->appendManualRecords("terminal-1", terminal).ok());
   const auto summary = bte::results::FinalSummary{
       .finalEquityMicrodollars = 100'000'000,
       .pnlMicrodollars = 0,
@@ -2977,13 +2976,12 @@ TEST_F(ResultStoreFixture,
   auto ledger = manualTradingRecords();
   ledger.front().sequence = 1;
   const auto invalidCheckpoint =
-      writer.value()->appendManualRecords("wrong-checkpoint",
-                                          {ledger.front()});
+      writer.value()->appendManualRecords("wrong-checkpoint", {ledger.front()});
   EXPECT_FALSE(invalidCheckpoint.ok());
-  EXPECT_TRUE(writer.value()
-                  ->appendManualRecords("checkpoint",
-                                        {manualTradingRecords().front()})
-                  .ok());
+  EXPECT_TRUE(
+      writer.value()
+          ->appendManualRecords("checkpoint", {manualTradingRecords().front()})
+          .ok());
   const auto missingTerminal = writer.value()->finalizeDraft(
       bte::results::RunStatus::completed,
       {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
@@ -3052,15 +3050,16 @@ TEST_F(ResultStoreFixture,
     const ManualTradingRecord acceptedAction{
         .sequence = 1,
         .timestamp = records.front().timestamp,
-        .payload = ManualTradingActionRecord{
-            .actionOrdinal = 0,
-            .sourceBarIndex = 0,
-            .effectiveBarIndex = 1,
-            .kind = ManualTradingActionKind::buyShares,
-            .orderId = "pending-buy",
-            .side = OrderSide::buy,
-            .quantityShares = 5,
-        },
+        .payload =
+            ManualTradingActionRecord{
+                .actionOrdinal = 0,
+                .sourceBarIndex = 0,
+                .effectiveBarIndex = 1,
+                .kind = ManualTradingActionKind::buyShares,
+                .orderId = "pending-buy",
+                .side = OrderSide::buy,
+                .quantityShares = 5,
+            },
     };
     ASSERT_TRUE(writer.value()
                     ->appendManualRecords("accepted-action", {acceptedAction})
@@ -3074,16 +3073,15 @@ TEST_F(ResultStoreFixture,
   ASSERT_TRUE(draft.ok()) << draft.error().message;
   const auto &ledger = draft.value().result.manualRecords;
   ASSERT_EQ(ledger.size(), 4U);
-  EXPECT_TRUE(std::holds_alternative<ManualTradingActionRecord>(
-      ledger[1].payload));
-  EXPECT_TRUE(std::holds_alternative<ManualTradingPortfolioRecord>(
-      ledger[2].payload));
+  EXPECT_TRUE(
+      std::holds_alternative<ManualTradingActionRecord>(ledger[1].payload));
+  EXPECT_TRUE(
+      std::holds_alternative<ManualTradingPortfolioRecord>(ledger[2].payload));
   EXPECT_EQ(std::get<ManualTradingPortfolioRecord>(ledger[2].payload),
             std::get<ManualTradingPortfolioRecord>(ledger[0].payload));
   ASSERT_TRUE(std::holds_alternative<ManualTradingTerminalRecord>(
       ledger.back().payload));
-  EXPECT_EQ(std::get<ManualTradingTerminalRecord>(ledger.back().payload)
-                .reason,
+  EXPECT_EQ(std::get<ManualTradingTerminalRecord>(ledger.back().payload).reason,
             ManualTradingTerminalReason::interrupted);
 }
 

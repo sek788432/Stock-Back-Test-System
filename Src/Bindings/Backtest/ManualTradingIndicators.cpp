@@ -2,8 +2,8 @@
 
 #include "Bte/Indicators/StreamingIndicator.h"
 
-#include <array>
 #include <algorithm>
+#include <array>
 #include <unordered_map>
 #include <utility>
 
@@ -19,21 +19,21 @@ struct OutputDefinition final {
   IndicatorDefinition definition;
 };
 
-core::Result<std::vector<OutputDefinition>> outputsFor(
-    const ManualIndicatorId id) {
+core::Result<std::vector<OutputDefinition>>
+outputsFor(const ManualIndicatorId id) {
   switch (id) {
   case ManualIndicatorId::sma20:
-    return std::vector<OutputDefinition>{{
-        ManualIndicatorOutput::value,
-        {.kind = IndicatorKind::sma, .period = 20}}};
+    return std::vector<OutputDefinition>{
+        {ManualIndicatorOutput::value,
+         {.kind = IndicatorKind::sma, .period = 20}}};
   case ManualIndicatorId::sma50:
-    return std::vector<OutputDefinition>{{
-        ManualIndicatorOutput::value,
-        {.kind = IndicatorKind::sma, .period = 50}}};
+    return std::vector<OutputDefinition>{
+        {ManualIndicatorOutput::value,
+         {.kind = IndicatorKind::sma, .period = 50}}};
   case ManualIndicatorId::ema20:
-    return std::vector<OutputDefinition>{{
-        ManualIndicatorOutput::value,
-        {.kind = IndicatorKind::ema, .period = 20}}};
+    return std::vector<OutputDefinition>{
+        {ManualIndicatorOutput::value,
+         {.kind = IndicatorKind::ema, .period = 20}}};
   case ManualIndicatorId::bollinger20:
     return std::vector<OutputDefinition>{
         {ManualIndicatorOutput::upper,
@@ -69,9 +69,9 @@ core::Result<std::vector<OutputDefinition>> outputsFor(
           .signalPeriod = 9,
           .output = IndicatorOutput::histogram}}};
   case ManualIndicatorId::rsi14:
-    return std::vector<OutputDefinition>{{
-        ManualIndicatorOutput::value,
-        {.kind = IndicatorKind::rsi, .period = 14}}};
+    return std::vector<OutputDefinition>{
+        {ManualIndicatorOutput::value,
+         {.kind = IndicatorKind::rsi, .period = 14}}};
   case ManualIndicatorId::stochastic14:
     return std::vector<OutputDefinition>{
         {ManualIndicatorOutput::percentK,
@@ -118,9 +118,8 @@ ManualTradingIndicators::start(const std::span<const core::Bar> history,
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Manual Trading indicator seed range is invalid");
   }
-  const auto first = startBarIndex > maximumSeedBars
-                         ? startBarIndex - maximumSeedBars
-                         : 0U;
+  const auto first =
+      startBarIndex > maximumSeedBars ? startBarIndex - maximumSeedBars : 0U;
   auto impl = std::make_unique<Impl>();
   impl->reachedHistory.assign(
       history.begin() + static_cast<std::ptrdiff_t>(first),
@@ -155,9 +154,8 @@ ManualTradingIndicators::enable(const ManualIndicatorId id) {
     if (!indicator.ok()) {
       return indicator.error();
     }
-    group.streams.push_back(
-        {.output = definition.output,
-         .indicator = std::move(indicator).value()});
+    group.streams.push_back({.output = definition.output,
+                             .indicator = std::move(indicator).value()});
   }
   std::vector<ManualIndicatorPoint> points;
   for (const auto &bar : impl_->reachedHistory) {

@@ -771,8 +771,8 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
     }
     const auto *selected = state_->selectedSummary();
     if (selected != nullptr && selected->strategyId == "manual-trading") {
-      state_->setDetailsText(
-          tr("Manual Trading sessions use the protected read-only review in the Manual Trading tab."));
+      state_->setDetailsText(tr("Manual Trading sessions use the protected "
+                                "read-only review in the Manual Trading tab."));
       return;
     }
     state_->setDetailsText(tr("Loading result details…"));

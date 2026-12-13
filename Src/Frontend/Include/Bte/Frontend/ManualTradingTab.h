@@ -1,7 +1,7 @@
 #pragma once
 
-#include <QWidget>
 #include <QString>
+#include <QWidget>
 
 #include <filesystem>
 #include <memory>
@@ -32,8 +32,7 @@ class ManualTradingTab final : public QWidget {
 
 public:
   explicit ManualTradingTab(std::filesystem::path dataStore,
-                            std::string snapshotId,
-                            QWidget *parent = nullptr);
+                            std::string snapshotId, QWidget *parent = nullptr);
   ManualTradingTab(std::filesystem::path resultStore,
                    std::filesystem::path dataStore, std::string snapshotId,
                    QWidget *parent = nullptr);

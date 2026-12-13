@@ -1,7 +1,7 @@
 #include "Bte/Bindings/ManualTradingStart.h"
 
-#include "Bte/Core/Time.h"
 #include "Bte/Core/Digest.h"
+#include "Bte/Core/Time.h"
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Engine/Backtest.h"
 
@@ -9,8 +9,8 @@
 #include <chrono>
 #include <deque>
 #include <filesystem>
-#include <string>
 #include <random>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -60,45 +60,45 @@ ManualTradingStart toStart(const EligibleDay &day) {
 
 ManualTradingAccount toAccount(const engine::ManualTradingSnapshot &snapshot) {
   const auto initial = snapshot.account.initialCapitalMicrodollars;
-  const auto returnPpb = initial == 0
-                             ? std::int64_t{0}
-                             : static_cast<std::int64_t>(std::llround(
-                                   static_cast<long double>(
-                                       snapshot.account.pnlMicrodollars) *
-                                   1'000'000'000.0L / initial));
+  const auto returnPpb =
+      initial == 0
+          ? std::int64_t{0}
+          : static_cast<std::int64_t>(std::llround(
+                static_cast<long double>(snapshot.account.pnlMicrodollars) *
+                1'000'000'000.0L / initial));
   ManualTradingAccount account{
       .cashMicrodollars = snapshot.account.cashMicrodollars,
-          .equityMicrodollars = snapshot.account.equityMicrodollars,
-          .positionShares = snapshot.account.positionShares,
-          .queuedQuantityShares = snapshot.queuedQuantityShares,
-          .reservedCashMicrodollars = snapshot.reservedCashMicrodollars,
-          .hasWorkingOrder = snapshot.hasWorkingOrder,
-          .realizedPnlMicrodollars = snapshot.realizedPnlMicrodollars,
-          .unrealizedPnlMicrodollars = snapshot.unrealizedPnlMicrodollars,
-          .marketValueMicrodollars =
-              snapshot.account.marketValueMicrodollars,
-          .openBasisMicrodollars = snapshot.account.marketValueMicrodollars -
-                                   snapshot.unrealizedPnlMicrodollars,
-          .markPriceNanodollars = snapshot.account.finalPriceNanodollars,
-          .totalPnlMicrodollars = snapshot.account.pnlMicrodollars,
-          .returnPartsPerBillion = returnPpb,
-          .stopLossNanodollars = snapshot.activeStopLossNanodollars,
-          .takeProfitNanodollars = snapshot.activeTakeProfitNanodollars,
-          .protectionAmbiguityWarning = snapshot.protectionAmbiguityWarning,
-          .isEnded = !snapshot.terminalReason.empty(),
-          .terminalReason = snapshot.terminalReason,
-          .currentBarIndex = snapshot.currentBarIndex,
-          .lastOrderRejectedInsufficientCash =
-              snapshot.lastOrderRejectedInsufficientCash,
-          .hasNextBar = snapshot.hasNextBar,
-          .fills = {}};
+      .equityMicrodollars = snapshot.account.equityMicrodollars,
+      .positionShares = snapshot.account.positionShares,
+      .queuedQuantityShares = snapshot.queuedQuantityShares,
+      .reservedCashMicrodollars = snapshot.reservedCashMicrodollars,
+      .hasWorkingOrder = snapshot.hasWorkingOrder,
+      .realizedPnlMicrodollars = snapshot.realizedPnlMicrodollars,
+      .unrealizedPnlMicrodollars = snapshot.unrealizedPnlMicrodollars,
+      .marketValueMicrodollars = snapshot.account.marketValueMicrodollars,
+      .openBasisMicrodollars = snapshot.account.marketValueMicrodollars -
+                               snapshot.unrealizedPnlMicrodollars,
+      .markPriceNanodollars = snapshot.account.finalPriceNanodollars,
+      .totalPnlMicrodollars = snapshot.account.pnlMicrodollars,
+      .returnPartsPerBillion = returnPpb,
+      .stopLossNanodollars = snapshot.activeStopLossNanodollars,
+      .takeProfitNanodollars = snapshot.activeTakeProfitNanodollars,
+      .protectionAmbiguityWarning = snapshot.protectionAmbiguityWarning,
+      .isEnded = !snapshot.terminalReason.empty(),
+      .terminalReason = snapshot.terminalReason,
+      .currentBarIndex = snapshot.currentBarIndex,
+      .lastOrderRejectedInsufficientCash =
+          snapshot.lastOrderRejectedInsufficientCash,
+      .hasNextBar = snapshot.hasNextBar,
+      .fills = {}};
   account.fills.reserve(snapshot.newFills.size());
   for (const auto &fill : snapshot.newFills) {
-    account.fills.push_back({.timestamp = fill.timestamp,
-                             .isBuy = fill.side == engine::BacktestOrderSide::buy,
-                             .quantityShares = fill.quantityShares,
-                             .priceNanodollars = fill.priceNanodollars,
-                             .amountMicrodollars = fill.amountMicrodollars});
+    account.fills.push_back(
+        {.timestamp = fill.timestamp,
+         .isBuy = fill.side == engine::BacktestOrderSide::buy,
+         .quantityShares = fill.quantityShares,
+         .priceNanodollars = fill.priceNanodollars,
+         .amountMicrodollars = fill.amountMicrodollars});
   }
   return account;
 }
@@ -130,15 +130,16 @@ struct ManualTradingSession::Impl final {
     return writer->resultId() + "-O" + std::to_string(++nextOrderOrdinal);
   }
 
-  [[nodiscard]] results::ManualTradingRecord record(
-      const core::Timestamp timestamp,
-      results::ManualTradingRecordPayload payload) {
-    return {.sequence = nextSequence++, .timestamp = timestamp,
+  [[nodiscard]] results::ManualTradingRecord
+  record(const core::Timestamp timestamp,
+         results::ManualTradingRecordPayload payload) {
+    return {.sequence = nextSequence++,
+            .timestamp = timestamp,
             .payload = std::move(payload)};
   }
 
-  [[nodiscard]] core::Result<void> append(
-      std::vector<results::ManualTradingRecord> records) {
+  [[nodiscard]] core::Result<void>
+  append(std::vector<results::ManualTradingRecord> records) {
     if (!writer) {
       return {};
     }
@@ -147,8 +148,7 @@ struct ManualTradingSession::Impl final {
     }
     while (!pendingBatches.empty()) {
       const auto &batch = pendingBatches.front();
-      const auto requestId = "batch-" +
-                             std::to_string(batch.front().sequence);
+      const auto requestId = "batch-" + std::to_string(batch.front().sequence);
       auto written = writer->appendManualRecords(requestId, batch);
       if (!written.ok()) {
         persistenceFailed = true;
@@ -179,8 +179,8 @@ struct ManualTradingSession::Impl final {
       summary.finalEquityMicrodollars = account.equityMicrodollars;
       summary.pnlMicrodollars = account.pnlMicrodollars;
     }
-    auto finalized = writer->finalizeDraft(terminalStatus, summary,
-                                           terminalReason);
+    auto finalized =
+        writer->finalizeDraft(terminalStatus, summary, terminalReason);
     if (!finalized.ok()) {
       return finalized.error();
     }
@@ -196,8 +196,8 @@ ManualTradingSession::~ManualTradingSession() = default;
 
 namespace {
 
-results::ManualTradingPortfolioRecord toPortfolioRecord(
-    const engine::ManualTradingSnapshot &snapshot) {
+results::ManualTradingPortfolioRecord
+toPortfolioRecord(const engine::ManualTradingSnapshot &snapshot) {
   const auto account = toAccount(snapshot);
   return {.sourceBarIndex = snapshot.currentBarIndex,
           .cashMicrodollars = account.cashMicrodollars,
@@ -212,15 +212,15 @@ results::ManualTradingPortfolioRecord toPortfolioRecord(
           .returnPartsPerBillion = account.returnPartsPerBillion};
 }
 
-results::ManualTradingActionRecord actionRecord(
-    const std::uint64_t ordinal, const std::size_t sourceBarIndex,
-    const results::ManualTradingActionKind kind,
-    const std::optional<std::string> &orderId = std::nullopt,
-    const std::optional<results::OrderSide> side = std::nullopt,
-    const std::optional<std::int64_t> quantity = std::nullopt,
-    const std::optional<std::int32_t> percent = std::nullopt,
-    const std::optional<std::int64_t> stop = std::nullopt,
-    const std::optional<std::int64_t> target = std::nullopt) {
+results::ManualTradingActionRecord
+actionRecord(const std::uint64_t ordinal, const std::size_t sourceBarIndex,
+             const results::ManualTradingActionKind kind,
+             const std::optional<std::string> &orderId = std::nullopt,
+             const std::optional<results::OrderSide> side = std::nullopt,
+             const std::optional<std::int64_t> quantity = std::nullopt,
+             const std::optional<std::int32_t> percent = std::nullopt,
+             const std::optional<std::int64_t> stop = std::nullopt,
+             const std::optional<std::int64_t> target = std::nullopt) {
   return {.actionOrdinal = ordinal,
           .sourceBarIndex = sourceBarIndex,
           .effectiveBarIndex = sourceBarIndex + 1U,
@@ -251,8 +251,7 @@ ManualTradingSession::startRecorded(
   if (!session.ok()) {
     return session.error();
   }
-  auto resultStore =
-      results::ResultStore::open(resultStorePath, dataStorePath);
+  auto resultStore = results::ResultStore::open(resultStorePath, dataStorePath);
   if (!resultStore.ok()) {
     return resultStore.error();
   }
@@ -266,15 +265,16 @@ ManualTradingSession::startRecorded(
       .strategyHash = core::sha256("BTE-MANUAL-TRADING-ENGINE-V1"),
       .dataSelection = identity,
       .provenance = {},
-      .manualTrading = results::ManualTradingDescriptor{
-          .startMode = startMode,
-          .resolvedStartBarIndex = startBarIndex,
-          .resolvedStartTimestamp = bars[startBarIndex].ts,
-          .initialCapitalMicrodollars = initialCapitalMicrodollars,
-          .executionTimeframe = identity.timeframe,
-          .pricePolicy = "retail-zero-fee-1bp-adverse",
-          .numericPolicy = "fixed-point-v1",
-      },
+      .manualTrading =
+          results::ManualTradingDescriptor{
+              .startMode = startMode,
+              .resolvedStartBarIndex = startBarIndex,
+              .resolvedStartTimestamp = bars[startBarIndex].ts,
+              .initialCapitalMicrodollars = initialCapitalMicrodollars,
+              .executionTimeframe = identity.timeframe,
+              .pricePolicy = "retail-zero-fee-1bp-adverse",
+              .numericPolicy = "fixed-point-v1",
+          },
   };
   auto writer = resultStore.value()->begin(descriptor);
   if (!writer.ok()) {
@@ -287,8 +287,8 @@ ManualTradingSession::startRecorded(
   impl->writer = std::move(writer).value();
   const auto initial = impl->execution->snapshot();
   std::vector<results::ManualTradingRecord> records;
-  records.push_back(impl->record(impl->bars[startBarIndex].ts,
-                                 toPortfolioRecord(initial)));
+  records.push_back(
+      impl->record(impl->bars[startBarIndex].ts, toPortfolioRecord(initial)));
   auto persisted = impl->append(std::move(records));
   if (!persisted.ok()) {
     return persisted.error();
@@ -296,9 +296,10 @@ ManualTradingSession::startRecorded(
   return std::make_unique<ManualTradingSession>(std::move(impl));
 }
 
-core::Result<std::unique_ptr<ManualTradingSession>> ManualTradingSession::start(
-    std::vector<core::Bar> bars, const std::size_t startBarIndex,
-    const std::int64_t initialCapitalMicrodollars) {
+core::Result<std::unique_ptr<ManualTradingSession>>
+ManualTradingSession::start(std::vector<core::Bar> bars,
+                            const std::size_t startBarIndex,
+                            const std::int64_t initialCapitalMicrodollars) {
   auto execution = engine::ManualTradingExecution::start(
       std::move(bars), startBarIndex, initialCapitalMicrodollars);
   if (!execution.ok()) {
@@ -312,8 +313,9 @@ core::Result<std::unique_ptr<ManualTradingSession>> ManualTradingSession::start(
 core::Result<void>
 ManualTradingSession::buy(const std::int64_t quantityShares) {
   if (impl_->persistenceFailed) {
-    return core::makeError(core::ErrorCode::internal,
-                           "Manual Trading recording failed; execution is paused");
+    return core::makeError(
+        core::ErrorCode::internal,
+        "Manual Trading recording failed; execution is paused");
   }
   auto accepted = impl_->execution->buy(quantityShares);
   if (!accepted.ok() || !impl_->writer) {
@@ -331,28 +333,27 @@ ManualTradingSession::buy(const std::int64_t quantityShares) {
       timestamp,
       actionRecord(impl_->nextActionOrdinal++, index,
                    results::ManualTradingActionKind::buyShares, orderId,
-                   results::OrderSide::buy,
-                   snapshot.queuedQuantityShares)));
+                   results::OrderSide::buy, snapshot.queuedQuantityShares)));
   records.push_back(impl_->record(
-      timestamp,
-      results::ManualTradingOrderRecord{
-          .orderId = orderId,
-          .revision = 1,
-          .role = results::ManualTradingOrderRole::entry,
-          .side = results::OrderSide::buy,
-          .type = results::ManualTradingOrderType::market,
-          .quantityShares = snapshot.queuedQuantityShares,
-          .activationBarIndex = index + 1U,
-          .status = results::ManualTradingOrderStatus::working,
-      }));
+      timestamp, results::ManualTradingOrderRecord{
+                     .orderId = orderId,
+                     .revision = 1,
+                     .role = results::ManualTradingOrderRole::entry,
+                     .side = results::OrderSide::buy,
+                     .type = results::ManualTradingOrderType::market,
+                     .quantityShares = snapshot.queuedQuantityShares,
+                     .activationBarIndex = index + 1U,
+                     .status = results::ManualTradingOrderStatus::working,
+                 }));
   return impl_->append(std::move(records));
 }
 
-core::Result<void> ManualTradingSession::buyByCashPercent(
-    const std::int32_t percentBasisPoints) {
+core::Result<void>
+ManualTradingSession::buyByCashPercent(const std::int32_t percentBasisPoints) {
   if (impl_->persistenceFailed) {
-    return core::makeError(core::ErrorCode::internal,
-                           "Manual Trading recording failed; execution is paused");
+    return core::makeError(
+        core::ErrorCode::internal,
+        "Manual Trading recording failed; execution is paused");
   }
   auto accepted = impl_->execution->buyByCashPercent(percentBasisPoints);
   if (!accepted.ok() || !impl_->writer) {
@@ -370,27 +371,27 @@ core::Result<void> ManualTradingSession::buyByCashPercent(
       timestamp,
       actionRecord(impl_->nextActionOrdinal++, index,
                    results::ManualTradingActionKind::buyCashPercent, orderId,
-                   results::OrderSide::buy,
-                   snapshot.queuedQuantityShares, percentBasisPoints)));
+                   results::OrderSide::buy, snapshot.queuedQuantityShares,
+                   percentBasisPoints)));
   records.push_back(impl_->record(
-      timestamp,
-      results::ManualTradingOrderRecord{
-          .orderId = orderId,
-          .revision = 1,
-          .role = impl_->workingOrderRole,
-          .side = impl_->workingOrderSide,
-          .type = results::ManualTradingOrderType::market,
-          .quantityShares = snapshot.queuedQuantityShares,
-          .activationBarIndex = index + 1U,
-          .status = results::ManualTradingOrderStatus::working,
-      }));
+      timestamp, results::ManualTradingOrderRecord{
+                     .orderId = orderId,
+                     .revision = 1,
+                     .role = impl_->workingOrderRole,
+                     .side = impl_->workingOrderSide,
+                     .type = results::ManualTradingOrderType::market,
+                     .quantityShares = snapshot.queuedQuantityShares,
+                     .activationBarIndex = index + 1U,
+                     .status = results::ManualTradingOrderStatus::working,
+                 }));
   return impl_->append(std::move(records));
 }
 
 core::Result<void> ManualTradingSession::cancelWorkingOrder() {
   if (impl_->persistenceFailed) {
-    return core::makeError(core::ErrorCode::internal,
-                           "Manual Trading recording failed; execution is paused");
+    return core::makeError(
+        core::ErrorCode::internal,
+        "Manual Trading recording failed; execution is paused");
   }
   auto canceled = impl_->execution->cancelWorkingOrder();
   if (!canceled.ok() || !impl_->writer) {
@@ -407,29 +408,28 @@ core::Result<void> ManualTradingSession::cancelWorkingOrder() {
   impl_->workingOrderSide = results::OrderSide::buy;
   std::vector<results::ManualTradingRecord> records;
   records.push_back(impl_->record(
-      timestamp,
-      actionRecord(impl_->nextActionOrdinal++, index,
-                   results::ManualTradingActionKind::cancelOrder, orderId,
-                   results::OrderSide::none)));
+      timestamp, actionRecord(impl_->nextActionOrdinal++, index,
+                              results::ManualTradingActionKind::cancelOrder,
+                              orderId, results::OrderSide::none)));
   records.push_back(impl_->record(
-      timestamp,
-      results::ManualTradingOrderRecord{
-          .orderId = orderId,
-          .revision = 2,
-          .role = orderRole,
-          .side = orderSide,
-          .type = results::ManualTradingOrderType::market,
-          .activationBarIndex = index + 1U,
-          .status = results::ManualTradingOrderStatus::canceled,
-          .reason = "UserCanceled",
-      }));
+      timestamp, results::ManualTradingOrderRecord{
+                     .orderId = orderId,
+                     .revision = 2,
+                     .role = orderRole,
+                     .side = orderSide,
+                     .type = results::ManualTradingOrderType::market,
+                     .activationBarIndex = index + 1U,
+                     .status = results::ManualTradingOrderStatus::canceled,
+                     .reason = "UserCanceled",
+                 }));
   return impl_->append(std::move(records));
 }
 
 core::Result<void> ManualTradingSession::closePosition() {
   if (impl_->persistenceFailed) {
-    return core::makeError(core::ErrorCode::internal,
-                           "Manual Trading recording failed; execution is paused");
+    return core::makeError(
+        core::ErrorCode::internal,
+        "Manual Trading recording failed; execution is paused");
   }
   auto accepted = impl_->execution->closePosition();
   if (!accepted.ok() || !impl_->writer) {
@@ -447,20 +447,18 @@ core::Result<void> ManualTradingSession::closePosition() {
       timestamp,
       actionRecord(impl_->nextActionOrdinal++, index,
                    results::ManualTradingActionKind::closePosition, orderId,
-                   results::OrderSide::sell,
-                   snapshot.queuedQuantityShares)));
+                   results::OrderSide::sell, snapshot.queuedQuantityShares)));
   records.push_back(impl_->record(
-      timestamp,
-      results::ManualTradingOrderRecord{
-          .orderId = orderId,
-          .revision = 1,
-          .role = results::ManualTradingOrderRole::discretionaryExit,
-          .side = results::OrderSide::sell,
-          .type = results::ManualTradingOrderType::market,
-          .quantityShares = snapshot.queuedQuantityShares,
-          .activationBarIndex = index + 1U,
-          .status = results::ManualTradingOrderStatus::working,
-      }));
+      timestamp, results::ManualTradingOrderRecord{
+                     .orderId = orderId,
+                     .revision = 1,
+                     .role = results::ManualTradingOrderRole::discretionaryExit,
+                     .side = results::OrderSide::sell,
+                     .type = results::ManualTradingOrderType::market,
+                     .quantityShares = snapshot.queuedQuantityShares,
+                     .activationBarIndex = index + 1U,
+                     .status = results::ManualTradingOrderStatus::working,
+                 }));
   return impl_->append(std::move(records));
 }
 
@@ -468,8 +466,9 @@ core::Result<void> ManualTradingSession::setProtection(
     const std::optional<std::int64_t> stopLossNanodollars,
     const std::optional<std::int64_t> takeProfitNanodollars) {
   if (impl_->persistenceFailed) {
-    return core::makeError(core::ErrorCode::internal,
-                           "Manual Trading recording failed; execution is paused");
+    return core::makeError(
+        core::ErrorCode::internal,
+        "Manual Trading recording failed; execution is paused");
   }
   auto accepted = impl_->execution->setProtection(stopLossNanodollars,
                                                   takeProfitNanodollars);
@@ -479,17 +478,17 @@ core::Result<void> ManualTradingSession::setProtection(
   const auto snapshot = impl_->execution->snapshot();
   const auto index = snapshot.currentBarIndex;
   const auto timestamp = impl_->bars[index].ts;
-  const bool removing = !stopLossNanodollars.has_value() &&
-                        !takeProfitNanodollars.has_value();
+  const bool removing =
+      !stopLossNanodollars.has_value() && !takeProfitNanodollars.has_value();
   const auto oldStop = impl_->stopOrderId;
   const auto oldTarget = impl_->targetOrderId;
   impl_->stopOrderId.reset();
   impl_->targetOrderId.reset();
   impl_->ocoGroupId.reset();
   std::vector<results::ManualTradingRecord> records;
-  const auto actionKind = removing
-                              ? results::ManualTradingActionKind::removeProtection
-                              : results::ManualTradingActionKind::setProtection;
+  const auto actionKind =
+      removing ? results::ManualTradingActionKind::removeProtection
+               : results::ManualTradingActionKind::setProtection;
   records.push_back(impl_->record(
       timestamp,
       actionRecord(impl_->nextActionOrdinal++, index, actionKind, std::nullopt,
@@ -523,37 +522,35 @@ core::Result<void> ManualTradingSession::setProtection(
       const auto orderId = impl_->newOrderId();
       impl_->stopOrderId = orderId;
       records.push_back(impl_->record(
-          timestamp,
-          results::ManualTradingOrderRecord{
-              .orderId = orderId,
-              .revision = 1,
-              .ocoGroupId = group,
-              .replacesOrderId = oldStop,
-              .role = results::ManualTradingOrderRole::stopLoss,
-              .side = results::OrderSide::sell,
-              .type = results::ManualTradingOrderType::stop,
-              .quantityShares = snapshot.account.positionShares,
-              .activationBarIndex = index + 1U,
-              .status = results::ManualTradingOrderStatus::working,
-          }));
+          timestamp, results::ManualTradingOrderRecord{
+                         .orderId = orderId,
+                         .revision = 1,
+                         .ocoGroupId = group,
+                         .replacesOrderId = oldStop,
+                         .role = results::ManualTradingOrderRole::stopLoss,
+                         .side = results::OrderSide::sell,
+                         .type = results::ManualTradingOrderType::stop,
+                         .quantityShares = snapshot.account.positionShares,
+                         .activationBarIndex = index + 1U,
+                         .status = results::ManualTradingOrderStatus::working,
+                     }));
     }
     if (takeProfitNanodollars.has_value()) {
       const auto orderId = impl_->newOrderId();
       impl_->targetOrderId = orderId;
       records.push_back(impl_->record(
-          timestamp,
-          results::ManualTradingOrderRecord{
-              .orderId = orderId,
-              .revision = 1,
-              .ocoGroupId = group,
-              .replacesOrderId = oldTarget,
-              .role = results::ManualTradingOrderRole::takeProfit,
-              .side = results::OrderSide::sell,
-              .type = results::ManualTradingOrderType::limit,
-              .quantityShares = snapshot.account.positionShares,
-              .activationBarIndex = index + 1U,
-              .status = results::ManualTradingOrderStatus::working,
-          }));
+          timestamp, results::ManualTradingOrderRecord{
+                         .orderId = orderId,
+                         .revision = 1,
+                         .ocoGroupId = group,
+                         .replacesOrderId = oldTarget,
+                         .role = results::ManualTradingOrderRole::takeProfit,
+                         .side = results::OrderSide::sell,
+                         .type = results::ManualTradingOrderType::limit,
+                         .quantityShares = snapshot.account.positionShares,
+                         .activationBarIndex = index + 1U,
+                         .status = results::ManualTradingOrderStatus::working,
+                     }));
     }
   }
   return impl_->append(std::move(records));
@@ -561,8 +558,9 @@ core::Result<void> ManualTradingSession::setProtection(
 
 core::Result<ManualTradingAccount> ManualTradingSession::advance() {
   if (impl_->persistenceFailed) {
-    return core::makeError(core::ErrorCode::internal,
-                           "Manual Trading recording failed; execution is paused");
+    return core::makeError(
+        core::ErrorCode::internal,
+        "Manual Trading recording failed; execution is paused");
   }
   const auto before = impl_->execution->snapshot();
   auto advanced = impl_->execution->advance();
@@ -578,21 +576,25 @@ core::Result<ManualTradingAccount> ManualTradingSession::advance() {
       const auto &fill = after.newFills.front();
       auto orderId = impl_->workingOrderId;
       const bool isBuy = fill.side == engine::BacktestOrderSide::buy;
-      auto orderRole = isBuy ? results::ManualTradingOrderRole::entry
-                             : results::ManualTradingOrderRole::discretionaryExit;
+      auto orderRole = isBuy
+                           ? results::ManualTradingOrderRole::entry
+                           : results::ManualTradingOrderRole::discretionaryExit;
       auto fillReason = results::ManualTradingFillReason::nextBarOpen;
       bool protectiveExit = false;
       const auto stopTouched =
           before.activeStopLossNanodollars.has_value() &&
-          (static_cast<std::int64_t>(std::llround(bar.open * 1'000'000'000.0)) <=
+          (static_cast<std::int64_t>(
+               std::llround(bar.open * 1'000'000'000.0)) <=
                before.activeStopLossNanodollars.value() ||
            static_cast<std::int64_t>(std::llround(bar.low * 1'000'000'000.0)) <=
                before.activeStopLossNanodollars.value());
       const auto targetTouched =
           before.activeTakeProfitNanodollars.has_value() &&
-          (static_cast<std::int64_t>(std::llround(bar.open * 1'000'000'000.0)) >=
+          (static_cast<std::int64_t>(
+               std::llround(bar.open * 1'000'000'000.0)) >=
                before.activeTakeProfitNanodollars.value() ||
-           static_cast<std::int64_t>(std::llround(bar.high * 1'000'000'000.0)) >=
+           static_cast<std::int64_t>(
+               std::llround(bar.high * 1'000'000'000.0)) >=
                before.activeTakeProfitNanodollars.value());
       if (!isBuy && before.account.positionShares > 0 &&
           (stopTouched || targetTouched)) {
@@ -600,16 +602,16 @@ core::Result<ManualTradingAccount> ManualTradingSession::advance() {
         if (stopTouched) {
           orderId = impl_->stopOrderId;
           orderRole = results::ManualTradingOrderRole::stopLoss;
-          fillReason = static_cast<std::int64_t>(std::llround(bar.open *
-                                                              1'000'000'000.0)) <=
+          fillReason = static_cast<std::int64_t>(
+                           std::llround(bar.open * 1'000'000'000.0)) <=
                                before.activeStopLossNanodollars.value()
                            ? results::ManualTradingFillReason::stopOpenGap
                            : results::ManualTradingFillReason::stopTouch;
         } else {
           orderId = impl_->targetOrderId;
           orderRole = results::ManualTradingOrderRole::takeProfit;
-          fillReason = static_cast<std::int64_t>(std::llround(bar.open *
-                                                              1'000'000'000.0)) >=
+          fillReason = static_cast<std::int64_t>(
+                           std::llround(bar.open * 1'000'000'000.0)) >=
                                before.activeTakeProfitNanodollars.value()
                            ? results::ManualTradingFillReason::targetOpenGap
                            : results::ManualTradingFillReason::targetTouch;
@@ -619,8 +621,8 @@ core::Result<ManualTradingAccount> ManualTradingSession::advance() {
         return core::makeError(core::ErrorCode::schemaMismatch,
                                "Manual Trading fill has no matching order");
       }
-      const auto orderSide = isBuy ? results::OrderSide::buy
-                                   : results::OrderSide::sell;
+      const auto orderSide =
+          isBuy ? results::OrderSide::buy : results::OrderSide::sell;
       records.push_back(impl_->record(
           bar.ts,
           results::ManualTradingOrderRecord{
@@ -630,55 +632,55 @@ core::Result<ManualTradingAccount> ManualTradingSession::advance() {
               .side = orderSide,
               .type = orderRole == results::ManualTradingOrderRole::stopLoss
                           ? results::ManualTradingOrderType::stop
-                          : (orderRole == results::ManualTradingOrderRole::takeProfit
+                          : (orderRole ==
+                                     results::ManualTradingOrderRole::takeProfit
                                  ? results::ManualTradingOrderType::limit
                                  : results::ManualTradingOrderType::market),
               .quantityShares = fill.quantityShares,
               .activationBarIndex = index,
               .status = results::ManualTradingOrderStatus::filled,
           }));
-      const auto openNanodollars = static_cast<std::int64_t>(
-          std::llround(bar.open * 1'000'000'000.0));
+      const auto openNanodollars =
+          static_cast<std::int64_t>(std::llround(bar.open * 1'000'000'000.0));
       const auto adverseNanodollars =
           isBuy ? fill.priceNanodollars - openNanodollars
                 : openNanodollars - fill.priceNanodollars;
-      const auto slippage = static_cast<std::int64_t>(std::max(
-          0.0L, static_cast<long double>(adverseNanodollars) *
-                   fill.quantityShares / 1'000.0L));
+      const auto slippage = static_cast<std::int64_t>(
+          std::max(0.0L, static_cast<long double>(adverseNanodollars) *
+                             fill.quantityShares / 1'000.0L));
       records.push_back(impl_->record(
-          bar.ts,
-          results::ManualTradingFillRecord{
-              .fillId = impl_->writer->resultId() + "-F" +
-                        std::to_string(index),
-              .orderId = *orderId,
-              .sourceBarIndex = index,
-              .side = orderSide,
-              .quantityShares = fill.quantityShares,
-              .priceNanodollars = fill.priceNanodollars,
-              .notionalMicrodollars = fill.amountMicrodollars,
-              .feeMicrodollars = 0,
-              .slippageMicrodollars = slippage,
-              .reason = fillReason,
-          }));
+          bar.ts, results::ManualTradingFillRecord{
+                      .fillId = impl_->writer->resultId() + "-F" +
+                                std::to_string(index),
+                      .orderId = *orderId,
+                      .sourceBarIndex = index,
+                      .side = orderSide,
+                      .quantityShares = fill.quantityShares,
+                      .priceNanodollars = fill.priceNanodollars,
+                      .notionalMicrodollars = fill.amountMicrodollars,
+                      .feeMicrodollars = 0,
+                      .slippageMicrodollars = slippage,
+                      .reason = fillReason,
+                  }));
       if (protectiveExit && impl_->workingOrderId.has_value() &&
           impl_->workingOrderId != orderId) {
         records.push_back(impl_->record(
-            bar.ts,
-            results::ManualTradingOrderRecord{
-                .orderId = *impl_->workingOrderId,
-                .revision = 2,
-                .role = impl_->workingOrderRole,
-                .side = impl_->workingOrderSide,
-                .type = results::ManualTradingOrderType::market,
-                .activationBarIndex = index,
-                .status = results::ManualTradingOrderStatus::canceled,
-                .reason = "ProtectiveExitTookPriority",
-            }));
+            bar.ts, results::ManualTradingOrderRecord{
+                        .orderId = *impl_->workingOrderId,
+                        .revision = 2,
+                        .role = impl_->workingOrderRole,
+                        .side = impl_->workingOrderSide,
+                        .type = results::ManualTradingOrderType::market,
+                        .activationBarIndex = index,
+                        .status = results::ManualTradingOrderStatus::canceled,
+                        .reason = "ProtectiveExitTookPriority",
+                    }));
       }
       if (protectiveExit) {
-        const auto sibling = orderRole == results::ManualTradingOrderRole::stopLoss
-                                 ? impl_->targetOrderId
-                                 : impl_->stopOrderId;
+        const auto sibling =
+            orderRole == results::ManualTradingOrderRole::stopLoss
+                ? impl_->targetOrderId
+                : impl_->stopOrderId;
         if (sibling.has_value()) {
           records.push_back(impl_->record(
               bar.ts,
@@ -707,17 +709,16 @@ core::Result<ManualTradingAccount> ManualTradingSession::advance() {
     } else if (after.lastOrderRejectedInsufficientCash &&
                impl_->workingOrderId.has_value()) {
       records.push_back(impl_->record(
-          bar.ts,
-          results::ManualTradingOrderRecord{
-              .orderId = *impl_->workingOrderId,
-              .revision = 2,
-              .role = results::ManualTradingOrderRole::entry,
-              .side = results::OrderSide::buy,
-              .type = results::ManualTradingOrderType::market,
-              .activationBarIndex = index,
-              .status = results::ManualTradingOrderStatus::rejected,
-              .reason = "InsufficientCashAtExecution",
-          }));
+          bar.ts, results::ManualTradingOrderRecord{
+                      .orderId = *impl_->workingOrderId,
+                      .revision = 2,
+                      .role = results::ManualTradingOrderRole::entry,
+                      .side = results::OrderSide::buy,
+                      .type = results::ManualTradingOrderType::market,
+                      .activationBarIndex = index,
+                      .status = results::ManualTradingOrderStatus::rejected,
+                      .reason = "InsufficientCashAtExecution",
+                  }));
       impl_->workingOrderId.reset();
     } else if (impl_->workingOrderId.has_value()) {
       impl_->workingOrderId.reset();
@@ -730,8 +731,7 @@ core::Result<ManualTradingAccount> ManualTradingSession::advance() {
               .code = "ambiguous-protection",
               .text = "Stop and target were both touched; the stop executed"}));
     }
-    records.push_back(
-        impl_->record(bar.ts, toPortfolioRecord(after)));
+    records.push_back(impl_->record(bar.ts, toPortfolioRecord(after)));
     if (!after.hasNextBar) {
       impl_->terminalStatus = results::RunStatus::completed;
       impl_->terminalReason = "DataExhausted";
@@ -757,8 +757,9 @@ core::Result<ManualTradingAccount> ManualTradingSession::advance() {
 
 core::Result<ManualTradingAccount> ManualTradingSession::end() {
   if (impl_->persistenceFailed) {
-    return core::makeError(core::ErrorCode::internal,
-                           "Manual Trading recording failed; execution is paused");
+    return core::makeError(
+        core::ErrorCode::internal,
+        "Manual Trading recording failed; execution is paused");
   }
   const auto before = impl_->execution->snapshot();
   auto ended = impl_->execution->end();
@@ -769,24 +770,22 @@ core::Result<ManualTradingAccount> ManualTradingSession::end() {
     const auto index = ended.value().currentBarIndex;
     const auto timestamp = impl_->bars[index].ts;
     std::vector<results::ManualTradingRecord> records;
-    auto endAction = actionRecord(
-        impl_->nextActionOrdinal++, index,
-        results::ManualTradingActionKind::endSession);
+    auto endAction = actionRecord(impl_->nextActionOrdinal++, index,
+                                  results::ManualTradingActionKind::endSession);
     endAction.effectiveBarIndex = index;
     records.push_back(impl_->record(timestamp, std::move(endAction)));
     if (impl_->workingOrderId.has_value()) {
       records.push_back(impl_->record(
-          timestamp,
-          results::ManualTradingOrderRecord{
-              .orderId = *impl_->workingOrderId,
-              .revision = 2,
-              .role = impl_->workingOrderRole,
-              .side = impl_->workingOrderSide,
-              .type = results::ManualTradingOrderType::market,
-              .activationBarIndex = index + 1U,
-              .status = results::ManualTradingOrderStatus::canceled,
-              .reason = "EndOfRun",
-          }));
+          timestamp, results::ManualTradingOrderRecord{
+                         .orderId = *impl_->workingOrderId,
+                         .revision = 2,
+                         .role = impl_->workingOrderRole,
+                         .side = impl_->workingOrderSide,
+                         .type = results::ManualTradingOrderType::market,
+                         .activationBarIndex = index + 1U,
+                         .status = results::ManualTradingOrderStatus::canceled,
+                         .reason = "EndOfRun",
+                     }));
     }
     for (const auto &[orderId, role] :
          {std::pair{impl_->stopOrderId,
@@ -814,7 +813,8 @@ core::Result<ManualTradingAccount> ManualTradingSession::end() {
     impl_->stopOrderId.reset();
     impl_->targetOrderId.reset();
     impl_->ocoGroupId.reset();
-    records.push_back(impl_->record(timestamp, toPortfolioRecord(ended.value())));
+    records.push_back(
+        impl_->record(timestamp, toPortfolioRecord(ended.value())));
     records.push_back(impl_->record(
         timestamp,
         results::ManualTradingTerminalRecord{
@@ -886,19 +886,19 @@ loadManualTradingData(const std::filesystem::path &dataStore,
   }
   using namespace std::chrono;
   const auto rangeStart = core::Timestamp{sys_days{year{1} / January / 1}};
-  const auto rangeEnd =
-      core::Timestamp{sys_days{year{10000} / January / 1}};
-  auto selection = reader.value()->select(
-      {.symbols = {symbol},
-       .range = {.start = rangeStart, .end = rangeEnd},
-       .timeframe = "ohlcv-1h"},
-      cancellation);
+  const auto rangeEnd = core::Timestamp{sys_days{year{10000} / January / 1}};
+  auto selection =
+      reader.value()->select({.symbols = {symbol},
+                              .range = {.start = rangeStart, .end = rangeEnd},
+                              .timeframe = "ohlcv-1h"},
+                             cancellation);
   if (!selection.ok()) {
     return selection.error();
   }
   if (selection.value().bars.empty()) {
-    return core::makeError(core::ErrorCode::dataUnavailable,
-                           "Manual Trading snapshot has no bars for the symbol");
+    return core::makeError(
+        core::ErrorCode::dataUnavailable,
+        "Manual Trading snapshot has no bars for the symbol");
   }
   ManualTradingData dataSnapshot{.bars = {},
                                  .identity = selection.value().identity};
@@ -910,8 +910,7 @@ loadManualTradingData(const std::filesystem::path &dataStore,
          .high = static_cast<double>(bar.highNanodollars) / 1'000'000'000.0,
          .low = static_cast<double>(bar.lowNanodollars) / 1'000'000'000.0,
          .close = static_cast<double>(bar.closeNanodollars) / 1'000'000'000.0,
-         .volume =
-             static_cast<double>(bar.volumeMicroshares) / 1'000'000.0});
+         .volume = static_cast<double>(bar.volumeMicroshares) / 1'000'000.0});
   }
   return dataSnapshot;
 }
@@ -959,11 +958,11 @@ listManualTradingSessions(const std::filesystem::path &resultStorePath,
   return sessions;
 }
 
-core::Result<ManualTradingSessionReview> openManualTradingSession(
-    const std::filesystem::path &resultStorePath,
-    const std::filesystem::path &dataStorePath,
-    const std::string &resultId,
-    const core::CancellationToken &cancellation) {
+core::Result<ManualTradingSessionReview>
+openManualTradingSession(const std::filesystem::path &resultStorePath,
+                         const std::filesystem::path &dataStorePath,
+                         const std::string &resultId,
+                         const core::CancellationToken &cancellation) {
   auto store =
       results::ResultStore::open(resultStorePath, dataStorePath, cancellation);
   if (!store.ok()) {
@@ -987,9 +986,10 @@ core::Result<ManualTradingSessionReview> openManualTradingSession(
                                     .isDraft = isDraft};
 }
 
-core::Result<results::FinalizedResult> publishManualTradingDraft(
-    const std::filesystem::path &resultStorePath,
-    const std::filesystem::path &dataStorePath, const std::string &resultId) {
+core::Result<results::FinalizedResult>
+publishManualTradingDraft(const std::filesystem::path &resultStorePath,
+                          const std::filesystem::path &dataStorePath,
+                          const std::string &resultId) {
   auto store = results::ResultStore::open(resultStorePath, dataStorePath);
   if (!store.ok()) {
     return store.error();
@@ -997,9 +997,10 @@ core::Result<results::FinalizedResult> publishManualTradingDraft(
   return store.value()->publishDraft(resultId);
 }
 
-core::Result<void> discardManualTradingDraft(
-    const std::filesystem::path &resultStorePath,
-    const std::filesystem::path &dataStorePath, const std::string &resultId) {
+core::Result<void>
+discardManualTradingDraft(const std::filesystem::path &resultStorePath,
+                          const std::filesystem::path &dataStorePath,
+                          const std::string &resultId) {
   auto store = results::ResultStore::open(resultStorePath, dataStorePath);
   if (!store.ok()) {
     return store.error();
@@ -1012,21 +1013,23 @@ resolveManualTradingDate(const std::span<const core::Bar> bars,
                          const core::Timestamp requestedUtcDate) {
   if (std::chrono::floor<std::chrono::days>(requestedUtcDate) !=
       requestedUtcDate) {
-    return core::makeError(core::ErrorCode::invalidArgument,
-                           "Requested Manual Trading date must be UTC midnight");
+    return core::makeError(
+        core::ErrorCode::invalidArgument,
+        "Requested Manual Trading date must be UTC midnight");
   }
   auto days = eligibleDays(bars);
   if (!days.ok()) {
     return days.error();
   }
-  const auto matching = std::find_if(
-      days.value().begin(), days.value().end(),
-      [requestedUtcDate](const EligibleDay &day) {
-        return day.date >= requestedUtcDate;
-      });
+  const auto matching =
+      std::find_if(days.value().begin(), days.value().end(),
+                   [requestedUtcDate](const EligibleDay &day) {
+                     return day.date >= requestedUtcDate;
+                   });
   if (matching == days.value().end()) {
-    return core::makeError(core::ErrorCode::dataUnavailable,
-                           "No eligible start exists on or after the requested date");
+    return core::makeError(
+        core::ErrorCode::dataUnavailable,
+        "No eligible start exists on or after the requested date");
   }
   return toStart(*matching);
 }
@@ -1039,8 +1042,8 @@ chooseRandomManualTradingDay(const std::span<const core::Bar> bars,
     return days.error();
   }
   std::mt19937_64 generator{seed};
-  std::uniform_int_distribution<std::size_t> choose{
-      0U, days.value().size() - 1U};
+  std::uniform_int_distribution<std::size_t> choose{0U,
+                                                    days.value().size() - 1U};
   return toStart(days.value()[choose(generator)]);
 }
 

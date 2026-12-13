@@ -9,10 +9,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <string>
-#include <vector>
 #include <optional>
 #include <span>
+#include <string>
+#include <vector>
 
 namespace bte::bindings {
 
@@ -87,15 +87,15 @@ public:
   start(std::vector<core::Bar> bars, std::size_t startBarIndex,
         std::int64_t initialCapitalMicrodollars);
   [[nodiscard]] static core::Result<std::unique_ptr<ManualTradingSession>>
-  startRecorded(
-      std::vector<core::Bar> bars, std::size_t startBarIndex,
-      std::int64_t initialCapitalMicrodollars,
-      const std::filesystem::path &resultStore,
-      const std::filesystem::path &dataStore,
-      const data::DataSelectionIdentity &identity, std::string symbol,
-      results::ManualTradingStartMode startMode);
+  startRecorded(std::vector<core::Bar> bars, std::size_t startBarIndex,
+                std::int64_t initialCapitalMicrodollars,
+                const std::filesystem::path &resultStore,
+                const std::filesystem::path &dataStore,
+                const data::DataSelectionIdentity &identity, std::string symbol,
+                results::ManualTradingStartMode startMode);
   [[nodiscard]] core::Result<void> buy(std::int64_t quantityShares);
-  [[nodiscard]] core::Result<void> buyByCashPercent(std::int32_t percentBasisPoints);
+  [[nodiscard]] core::Result<void>
+  buyByCashPercent(std::int32_t percentBasisPoints);
   [[nodiscard]] core::Result<void> cancelWorkingOrder();
   [[nodiscard]] core::Result<void> closePosition();
   [[nodiscard]] core::Result<void>

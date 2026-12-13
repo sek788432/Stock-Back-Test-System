@@ -14,8 +14,8 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QObject>
-#include <QStandardPaths>
 #include <QPushButton>
+#include <QStandardPaths>
 #include <QString>
 #include <QtCore/Qt>
 #include <QtCore/qtenvironmentvariables.h>
@@ -184,17 +184,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   auto *results = std::make_unique<frontend::ResultsTab>(tabs_).release();
   const auto appData =
       QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-  auto *manualTrading = std::make_unique<frontend::ManualTradingTab>(
-                            qEnvironmentVariable("BTE_RESULT_STORE",
-                                                 appData + "/Results")
-                                .toStdString(),
-                            qEnvironmentVariable("BTE_DATA_STORE",
-                                                 appData + "/Data")
-                                .toStdString(),
-                            qEnvironmentVariable("BTE_DATA_SNAPSHOT_ID")
-                                .toStdString(),
-                            tabs_)
-                            .release();
+  auto *manualTrading =
+      std::make_unique<frontend::ManualTradingTab>(
+          qEnvironmentVariable("BTE_RESULT_STORE", appData + "/Results")
+              .toStdString(),
+          qEnvironmentVariable("BTE_DATA_STORE", appData + "/Data")
+              .toStdString(),
+          qEnvironmentVariable("BTE_DATA_SNAPSHOT_ID").toStdString(), tabs_)
+          .release();
   manualTrading->setExecutionSlot(executionSlot);
   manualTrading->setSymbolModel(backtestSymbol->model());
   manualTrading->setSelectedSymbol(backtestSymbol->currentText());

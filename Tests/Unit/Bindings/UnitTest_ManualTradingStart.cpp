@@ -4,13 +4,13 @@
 
 #include <gtest/gtest.h>
 
-#include <chrono>
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <string>
 #include <set>
+#include <string>
 #include <vector>
 
 namespace {
@@ -32,9 +32,9 @@ const std::vector<bte::core::Bar> &unequalDayBars() {
     const auto second = sys_days{year{2024} / January / 3};
     const auto third = sys_days{year{2024} / January / 4};
     return std::vector<bte::core::Bar>{
-        barAt(first, hours{1}), barAt(first, hours{2}), barAt(first, hours{3}),
-        barAt(second, hours{1}), barAt(third, hours{1}),
-        barAt(third, hours{2})};
+        barAt(first, hours{1}), barAt(first, hours{2}),
+        barAt(first, hours{3}), barAt(second, hours{1}),
+        barAt(third, hours{1}), barAt(third, hours{2})};
   }();
   return bars;
 }
@@ -55,7 +55,8 @@ private:
   std::filesystem::path path_;
 };
 
-TEST(ManualTradingStartTest, RequestedDateResolvesForwardToFirstEligibleDataDay) {
+TEST(ManualTradingStartTest,
+     RequestedDateResolvesForwardToFirstEligibleDataDay) {
   const auto requested = sys_days{year{2024} / January / 3};
   const auto resolved = bte::bindings::resolveManualTradingDate(
       unequalDayBars(), bte::core::Timestamp{requested});
@@ -67,8 +68,7 @@ TEST(ManualTradingStartTest, RequestedDateResolvesForwardToFirstEligibleDataDay)
 }
 
 TEST(ManualTradingStartTest, RequestedDateRejectsNonUtcMidnight) {
-  const auto requested =
-      sys_days{year{2024} / January / 2} + hours{1};
+  const auto requested = sys_days{year{2024} / January / 2} + hours{1};
   const auto resolved = bte::bindings::resolveManualTradingDate(
       unequalDayBars(), bte::core::Timestamp{requested});
 
@@ -90,7 +90,8 @@ TEST(ManualTradingStartTest, RequestedDateAndRandomDayRejectMissingFutureBar) {
   EXPECT_EQ(empty.error().code, bte::core::ErrorCode::dataUnavailable);
 }
 
-TEST(ManualTradingStartTest, SnapshotLoaderRejectsEmptySymbolBeforeOpeningData) {
+TEST(ManualTradingStartTest,
+     SnapshotLoaderRejectsEmptySymbolBeforeOpeningData) {
   const auto loaded = bte::bindings::loadManualTradingData({}, {}, {});
 
   ASSERT_FALSE(loaded.ok());
@@ -144,28 +145,24 @@ TEST(ManualTradingStartTest,
   auto reader = bte::data::ReleaseSnapshotReader::open(
       root / "Data", built.value().snapshotId);
   ASSERT_TRUE(reader.ok()) << reader.error().message;
-  const auto startTime = bte::core::time::parseIso8601(
-      "2024-01-01 00:00:00+00:00");
+  const auto startTime =
+      bte::core::time::parseIso8601("2024-01-01 00:00:00+00:00");
   ASSERT_TRUE(startTime.ok());
-  auto selection = reader.value()->select(
-      {.symbols = {"SYN"},
-       .range = {.start = startTime.value(),
-                 .end = startTime.value() + hours{3}},
-       .timeframe = "ohlcv-1h"});
+  auto selection =
+      reader.value()->select({.symbols = {"SYN"},
+                              .range = {.start = startTime.value(),
+                                        .end = startTime.value() + hours{3}},
+                              .timeframe = "ohlcv-1h"});
   ASSERT_TRUE(selection.ok()) << selection.error().message;
   std::vector<bte::core::Bar> bars;
   for (const auto &bar : selection.value().bars) {
-    bars.push_back({.ts = bar.timestamp,
-                    .open = static_cast<double>(bar.openNanodollars) /
-                            1'000'000'000.0,
-                    .high = static_cast<double>(bar.highNanodollars) /
-                            1'000'000'000.0,
-                    .low = static_cast<double>(bar.lowNanodollars) /
-                           1'000'000'000.0,
-                    .close = static_cast<double>(bar.closeNanodollars) /
-                             1'000'000'000.0,
-                    .volume =
-                        static_cast<double>(bar.volumeMicroshares) / 1'000'000.0});
+    bars.push_back(
+        {.ts = bar.timestamp,
+         .open = static_cast<double>(bar.openNanodollars) / 1'000'000'000.0,
+         .high = static_cast<double>(bar.highNanodollars) / 1'000'000'000.0,
+         .low = static_cast<double>(bar.lowNanodollars) / 1'000'000'000.0,
+         .close = static_cast<double>(bar.closeNanodollars) / 1'000'000'000.0,
+         .volume = static_cast<double>(bar.volumeMicroshares) / 1'000'000.0});
   }
   auto session = bte::bindings::ManualTradingSession::startRecorded(
       bars, 0U, 100'000'000, root / "Results", root / "Data",
@@ -177,9 +174,8 @@ TEST(ManualTradingStartTest,
   ASSERT_TRUE(session.value()->buy(2).ok());
   ASSERT_TRUE(session.value()->advance().ok());
   ASSERT_EQ(session.value()->snapshot().positionShares, 2);
-  ASSERT_TRUE(session.value()
-                  ->setProtection(8'000'000'000LL, 12'000'000'000LL)
-                  .ok());
+  ASSERT_TRUE(
+      session.value()->setProtection(8'000'000'000LL, 12'000'000'000LL).ok());
   const auto exhausted = session.value()->advance();
   ASSERT_TRUE(exhausted.ok()) << exhausted.error().message;
   ASSERT_FALSE(exhausted.value().hasNextBar);
@@ -197,34 +193,42 @@ TEST(ManualTradingStartTest,
   ASSERT_TRUE(opened.ok()) << opened.error().message;
   EXPECT_EQ(opened.value().schemaVersion, 4);
   EXPECT_EQ(opened.value().manualRecords.front().sequence, 0U);
-  EXPECT_TRUE(std::holds_alternative<
-              bte::results::ManualTradingPortfolioRecord>(
-      opened.value().manualRecords.front().payload));
-  EXPECT_TRUE(std::ranges::any_of(opened.value().manualRecords, [](const auto &record) {
-    return std::holds_alternative<bte::results::ManualTradingActionRecord>(record.payload);
-  }));
-  EXPECT_TRUE(std::ranges::any_of(opened.value().manualRecords, [](const auto &record) {
-    return std::holds_alternative<bte::results::ManualTradingFillRecord>(record.payload);
-  }));
-  EXPECT_TRUE(std::ranges::any_of(opened.value().manualRecords, [](const auto &record) {
-    const auto *action = std::get_if<bte::results::ManualTradingActionRecord>(
-        &record.payload);
-    return action != nullptr &&
-           action->kind == bte::results::ManualTradingActionKind::setProtection;
-  }));
-  EXPECT_TRUE(std::ranges::any_of(opened.value().manualRecords, [](const auto &record) {
-    const auto *order = std::get_if<bte::results::ManualTradingOrderRecord>(
-        &record.payload);
-    return order != nullptr &&
-           order->role == bte::results::ManualTradingOrderRole::takeProfit &&
-           order->status == bte::results::ManualTradingOrderStatus::filled;
-  }));
-  EXPECT_TRUE(std::holds_alternative<
-              bte::results::ManualTradingTerminalRecord>(
+  EXPECT_TRUE(
+      std::holds_alternative<bte::results::ManualTradingPortfolioRecord>(
+          opened.value().manualRecords.front().payload));
+  EXPECT_TRUE(
+      std::ranges::any_of(opened.value().manualRecords, [](const auto &record) {
+        return std::holds_alternative<bte::results::ManualTradingActionRecord>(
+            record.payload);
+      }));
+  EXPECT_TRUE(
+      std::ranges::any_of(opened.value().manualRecords, [](const auto &record) {
+        return std::holds_alternative<bte::results::ManualTradingFillRecord>(
+            record.payload);
+      }));
+  EXPECT_TRUE(
+      std::ranges::any_of(opened.value().manualRecords, [](const auto &record) {
+        const auto *action =
+            std::get_if<bte::results::ManualTradingActionRecord>(
+                &record.payload);
+        return action != nullptr &&
+               action->kind ==
+                   bte::results::ManualTradingActionKind::setProtection;
+      }));
+  EXPECT_TRUE(
+      std::ranges::any_of(opened.value().manualRecords, [](const auto &record) {
+        const auto *order = std::get_if<bte::results::ManualTradingOrderRecord>(
+            &record.payload);
+        return order != nullptr &&
+               order->role ==
+                   bte::results::ManualTradingOrderRole::takeProfit &&
+               order->status == bte::results::ManualTradingOrderStatus::filled;
+      }));
+  EXPECT_TRUE(std::holds_alternative<bte::results::ManualTradingTerminalRecord>(
       opened.value().manualRecords.back().payload));
   EXPECT_EQ(opened.value().status, bte::results::RunStatus::completed);
-  const auto listed = bte::bindings::listManualTradingSessions(
-      root / "Results", root / "Data");
+  const auto listed =
+      bte::bindings::listManualTradingSessions(root / "Results", root / "Data");
   ASSERT_TRUE(listed.ok()) << listed.error().message;
   ASSERT_EQ(listed.value().size(), 1U);
   EXPECT_EQ(listed.value().front().summary.resultId, saved.value().resultId);
