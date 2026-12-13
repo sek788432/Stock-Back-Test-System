@@ -115,7 +115,7 @@ struct ManualTradingSession::Impl final {
       std::vector<results::ManualTradingRecord> &records);
   [[nodiscard]] core::Result<void>
   recordExecutionFill(const engine::ManualTradingSnapshot &before,
-                      const engine::ManualTradingSnapshot &after,
+                      const engine::BacktestFill &fill, std::size_t index,
                       std::vector<results::ManualTradingRecord> &records);
   [[nodiscard]] core::Result<void>
   recordAdvance(const engine::ManualTradingSnapshot &before,
@@ -637,11 +637,9 @@ void ManualTradingSession::Impl::recordProtectionCancellations(
 
 core::Result<void> ManualTradingSession::Impl::recordExecutionFill(
     const engine::ManualTradingSnapshot &before,
-    const engine::ManualTradingSnapshot &after,
+    const engine::BacktestFill &fill, const std::size_t index,
     std::vector<results::ManualTradingRecord> &records) {
-  const auto index = after.currentBarIndex;
   const auto &bar = bars[index];
-  const auto &fill = after.newFills.front();
   const auto stopLevel = before.activeStopLossNanodollars.value_or(0);
   const auto targetLevel = before.activeTakeProfitNanodollars.value_or(0);
   auto orderId = workingOrderId;
@@ -741,7 +739,8 @@ core::Result<void> ManualTradingSession::Impl::recordAdvance(
   const auto &bar = bars[index];
   std::vector<results::ManualTradingRecord> records;
   if (!after.newFills.empty()) {
-    const auto recorded = recordExecutionFill(before, after, records);
+    const auto recorded =
+        recordExecutionFill(before, after.newFills.front(), index, records);
     if (!recorded.ok()) {
       return recorded.error();
     }
