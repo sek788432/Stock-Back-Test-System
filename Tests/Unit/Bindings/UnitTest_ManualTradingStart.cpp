@@ -182,6 +182,8 @@ TEST(ManualTradingStartTest,
   ASSERT_FALSE(exhausted.value().hasNextBar);
   EXPECT_TRUE(exhausted.value().protectionFilled);
   EXPECT_EQ(exhausted.value().positionShares, 0);
+  EXPECT_EQ(exhausted.value().totalPnlMicrodollars, 3'998'000);
+  EXPECT_EQ(exhausted.value().returnPartsPerBillion, 39'980'000);
   const auto draftId = session.value()->resultId();
   const auto draftReview = bte::bindings::openManualTradingSession(
       root / "Results", root / "Data", draftId);

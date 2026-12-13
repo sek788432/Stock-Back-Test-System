@@ -6,11 +6,11 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <compare>
 #include <deque>
 #include <filesystem>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <random>
 #include <string>
@@ -62,14 +62,38 @@ ManualTradingStart toStart(const EligibleDay &day) {
           .utcDayOffset = day.date.time_since_epoch().count()};
 }
 
+std::int64_t roundSignedUnits(const long double value) {
+  constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+  constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+  if (value <= static_cast<long double>(minimum)) {
+    return minimum;
+  }
+  if (value >= static_cast<long double>(maximum)) {
+    return maximum;
+  }
+  const auto whole = static_cast<std::int64_t>(value);
+  const auto fraction = value - static_cast<long double>(whole);
+  if (fraction >= 0.5L) {
+    return whole + 1;
+  }
+  if (fraction <= -0.5L) {
+    return whole - 1;
+  }
+  return whole;
+}
+
+std::int64_t asNanodollars(const double price) {
+  return roundSignedUnits(static_cast<long double>(price * 1'000'000'000.0));
+}
+
 ManualTradingAccount toAccount(const engine::ManualTradingSnapshot &snapshot) {
   const auto initial = snapshot.account.initialCapitalMicrodollars;
   const auto returnPpb =
       initial == 0
           ? std::int64_t{0}
-          : static_cast<std::int64_t>(std::llround(
+          : roundSignedUnits(
                 static_cast<long double>(snapshot.account.pnlMicrodollars) *
-                1'000'000'000.0L / static_cast<long double>(initial)));
+                1'000'000'000.0L / static_cast<long double>(initial));
   ManualTradingAccount account{
       .cashMicrodollars = snapshot.account.cashMicrodollars,
       .equityMicrodollars = snapshot.account.equityMicrodollars,
@@ -677,32 +701,24 @@ core::Result<void> ManualTradingSession::Impl::recordExecutionFill(
   auto fillReason = results::ManualTradingFillReason::nextBarOpen;
   bool protectiveExit = false;
   const auto stopTouched =
-      (stopLevel > 0) &&
-      (static_cast<std::int64_t>(std::llround(bar.open * 1'000'000'000.0)) <=
-           stopLevel ||
-       static_cast<std::int64_t>(std::llround(bar.low * 1'000'000'000.0)) <=
-           stopLevel);
+      (stopLevel > 0) && (asNanodollars(bar.open) <= stopLevel ||
+                          asNanodollars(bar.low) <= stopLevel);
   const auto targetTouched =
-      (targetLevel > 0) &&
-      (static_cast<std::int64_t>(std::llround(bar.open * 1'000'000'000.0)) >=
-           targetLevel ||
-       static_cast<std::int64_t>(std::llround(bar.high * 1'000'000'000.0)) >=
-           targetLevel);
+      (targetLevel > 0) && (asNanodollars(bar.open) >= targetLevel ||
+                            asNanodollars(bar.high) >= targetLevel);
   if (!isBuy && before.account.positionShares > 0 &&
       (stopTouched || targetTouched)) {
     protectiveExit = true;
     if (stopTouched) {
       orderId = stopOrderId;
       orderRole = results::ManualTradingOrderRole::stopLoss;
-      fillReason = static_cast<std::int64_t>(
-                       std::llround(bar.open * 1'000'000'000.0)) <= stopLevel
+      fillReason = asNanodollars(bar.open) <= stopLevel
                        ? results::ManualTradingFillReason::stopOpenGap
                        : results::ManualTradingFillReason::stopTouch;
     } else {
       orderId = targetOrderId;
       orderRole = results::ManualTradingOrderRole::takeProfit;
-      fillReason = static_cast<std::int64_t>(
-                       std::llround(bar.open * 1'000'000'000.0)) >= targetLevel
+      fillReason = asNanodollars(bar.open) >= targetLevel
                        ? results::ManualTradingFillReason::targetOpenGap
                        : results::ManualTradingFillReason::targetTouch;
     }
@@ -727,8 +743,7 @@ core::Result<void> ManualTradingSession::Impl::recordExecutionFill(
                          .status = results::ManualTradingOrderStatus::filled,
                          .reason = std::nullopt,
                      }));
-  const auto openNanodollars =
-      static_cast<std::int64_t>(std::llround(bar.open * 1'000'000'000.0));
+  const auto openNanodollars = asNanodollars(bar.open);
   const auto adverseNanodollars = isBuy
                                       ? fill.priceNanodollars - openNanodollars
                                       : openNanodollars - fill.priceNanodollars;
