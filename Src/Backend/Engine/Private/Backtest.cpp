@@ -1760,6 +1760,25 @@ ManualTradingExecution::Impl::enforceTargetPrice(BacktestFill &fill,
   return {};
 }
 
+namespace {
+struct ProtectionFillPrices final {
+  std::int64_t open = 0;
+  std::int64_t stop = 0;
+  std::int64_t target = 0;
+};
+
+constexpr results::ManualTradingFillReason
+protectiveFillReason(bool stopTouched, const ProtectionFillPrices &prices) {
+  using FillReason = results::ManualTradingFillReason;
+  if (stopTouched) {
+    return prices.open <= prices.stop ? FillReason::stopOpenGap
+                                      : FillReason::stopTouch;
+  }
+  return prices.open >= prices.target ? FillReason::targetOpenGap
+                                      : FillReason::targetTouch;
+}
+} // namespace
+
 core::Result<std::optional<results::ManualTradingFillReason>>
 ManualTradingExecution::Impl::applyProtection(const core::Bar &bar,
                                               const std::size_t nextIndex) {
@@ -1821,11 +1840,8 @@ ManualTradingExecution::Impl::applyProtection(const core::Bar &bar,
   stopLossNanodollars.reset();
   takeProfitNanodollars.reset();
   pendingOrder.reset();
-  const auto stopReason =
-      open.value() <= stop ? FillReason::stopOpenGap : FillReason::stopTouch;
-  const auto targetReason = open.value() >= target ? FillReason::targetOpenGap
-                                                   : FillReason::targetTouch;
-  return std::optional{stopTouched ? stopReason : targetReason};
+  return std::optional{protectiveFillReason(
+      stopTouched, {.open = open.value(), .stop = stop, .target = target})};
 }
 
 core::Result<bool>
