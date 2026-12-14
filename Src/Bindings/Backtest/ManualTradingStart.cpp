@@ -165,6 +165,7 @@ struct ManualTradingSession::Impl final {
   std::optional<std::string> ocoGroupId;
   bool draftFinalized = false;
   bool persistenceFailed = false;
+  ManualTradingAccount acknowledgedAccount;
   results::RunStatus terminalStatus = results::RunStatus::running;
   std::string terminalReason;
   std::deque<std::vector<results::ManualTradingRecord>> pendingBatches;
@@ -199,6 +200,7 @@ struct ManualTradingSession::Impl final {
       }
       pendingBatches.pop_front();
     }
+    acknowledgedAccount = toAccount(execution->snapshot());
     return {};
   }
 
@@ -971,7 +973,8 @@ const std::string &ManualTradingSession::resultId() const noexcept {
 }
 
 ManualTradingAccount ManualTradingSession::snapshot() const {
-  return toAccount(impl_->execution->snapshot());
+  return impl_->writer ? impl_->acknowledgedAccount
+                       : toAccount(impl_->execution->snapshot());
 }
 
 bool ManualTradingSession::persistenceFailed() const noexcept {

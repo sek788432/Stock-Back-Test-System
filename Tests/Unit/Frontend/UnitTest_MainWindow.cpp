@@ -764,6 +764,9 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   button("manualTradingNewSessionButton")->click();
   selectedDate->click();
   QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
+  manual.openSavedSession(resultId);
+  QVERIFY(status->text().startsWith("End the current session"));
+  QVERIFY(step->isEnabled());
   QVERIFY(!chooseShutdown("Keep Editing"));
   QVERIFY(step->isEnabled());
   QVERIFY(!slot->tryAcquire(&symbols));
@@ -811,9 +814,10 @@ void MainWindowTest::
     auto *step = live.findChild<QPushButton *>("manualTradingStepButton");
     auto *buy = live.findChild<QPushButton *>("manualTradingBuyButton");
     auto *status = live.findChild<QLabel *>("manualTradingStatusLabel");
+    auto *account = live.findChild<QLabel *>("manualTradingAccountSummary");
     auto *equity =
         live.findChild<QTableWidget *>("manualTradingEquityCurveTable");
-    QVERIFY(start && step && buy && status && equity);
+    QVERIFY(start && step && buy && status && account && equity);
     start->click();
     QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
     QCOMPARE(equity->rowCount(), 1);
@@ -825,6 +829,9 @@ void MainWindowTest::
     QVERIFY(status->text().startsWith("Unable to advance session"));
     QVERIFY(!step->isEnabled());
     QCOMPARE(equity->rowCount(), 1);
+    QVERIFY(account->text().contains("Position: 0 shares"));
+    QVERIFY(account->text().contains("Cash: $10000.00"));
+    QVERIFY(account->text().contains("Recording failed."));
     QTimer::singleShot(0, &live, [] {
       auto *dialog =
           qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
@@ -907,7 +914,16 @@ void MainWindowTest::
   quantity->setValue(1);
   buy->click();
   QCOMPARE(orders->rowCount(), 1);
-  step->click();
+  auto *play = review.findChild<QPushButton *>("manualTradingPlayButton");
+  auto *speed = review.findChild<QComboBox *>("manualTradingSpeedCombo");
+  QVERIFY(play && speed);
+  speed->setCurrentIndex(2);
+  play->click();
+  QVERIFY(bte::test::waitUntil([step] { return !step->isEnabled(); }));
+  QCOMPARE(play->text(), QString{"Play"});
+  QTest::qWait(250);
+  QCOMPARE(status->text(),
+           QString{"Order rejected: available cash is insufficient."});
   QVERIFY(!step->isEnabled());
   QVERIFY(save->isEnabled());
   QCOMPARE(orders->item(0, 4)->text(), QString{"Rejected"});

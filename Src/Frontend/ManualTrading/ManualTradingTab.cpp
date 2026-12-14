@@ -936,6 +936,15 @@ void ManualTradingTab::openSavedSession(const QString &resultId) {
   if (state_->resultStore.empty() || resultId.isEmpty()) {
     return;
   }
+  if (state_->watcher->isRunning()) {
+    state_->status->setText(tr("Wait for the session to finish loading."));
+    return;
+  }
+  if (state_->execution && !state_->execution->snapshot().isEnded) {
+    state_->status->setText(
+        tr("End the current session before opening a saved session."));
+    return;
+  }
   const auto review = bte::bindings::openManualTradingSession(
       state_->resultStore, state_->dataStore, resultId.toStdString());
   if (!review.ok()) {
@@ -1425,6 +1434,7 @@ void ManualTradingTab::advanceOneBar() {
   state_->step->setEnabled(advanced.value().hasNextBar);
   state_->endSession->setEnabled(advanced.value().hasNextBar);
   if (!advanced.value().hasNextBar) {
+    pausePlayback();
     state_->sessions->setEnabled(!state_->resultStore.empty());
     state_->newSession->setEnabled(true);
     if (state_->executionSlot != nullptr) {
