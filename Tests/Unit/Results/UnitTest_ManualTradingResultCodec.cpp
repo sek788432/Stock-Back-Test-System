@@ -110,6 +110,17 @@ TEST(ManualTradingResultCodecTest,
         record.sequence, record.timestamp, malformed.value());
     ASSERT_FALSE(rejected.ok()) << invalidFields.at(index);
     EXPECT_EQ(rejected.error().code, bte::core::ErrorCode::invalidArgument);
+    for (auto field = parsed.value().begin(); field != parsed.value().end();
+         ++field) {
+      SCOPED_TRACE(field.key());
+      auto missing = parsed.value();
+      missing.erase(field.key());
+      const auto withoutField = bte::core::serializeCanonicalJson(missing);
+      ASSERT_TRUE(withoutField.ok());
+      EXPECT_FALSE(detail::parseManualTradingRecord(
+                       record.sequence, record.timestamp, withoutField.value())
+                       .ok());
+    }
   }
 }
 
@@ -135,6 +146,58 @@ TEST(ManualTradingResultCodecTest, RejectsUnknownFieldsAndUnsupportedPolicies) {
   auto unsupported = ManualTradingDescriptor{};
   unsupported.pricePolicy = "unknown-policy";
   EXPECT_FALSE(detail::serializeManualTradingDescriptor(unsupported).ok());
+}
+
+TEST(ManualTradingResultCodecTest, RejectsInvalidCanonicalIdentity) {
+  using namespace bte::results;
+  constexpr std::uint64_t maximumIndex = 9'007'199'254'740'991ULL;
+  ManualTradingRecord record{
+      .sequence = maximumIndex,
+      .timestamp = sampleTimestamp(),
+      .payload = ManualTradingWarningRecord{
+          .sourceBarIndex = maximumIndex, .code = "test", .text = "warning"}};
+  const auto encoded = detail::serializeManualTradingRecord(record);
+  ASSERT_TRUE(encoded.ok());
+  EXPECT_TRUE(detail::parseManualTradingRecord(
+                  record.sequence, record.timestamp, encoded.value())
+                  .ok());
+  EXPECT_FALSE(detail::parseManualTradingRecord(
+                   record.sequence - 1, record.timestamp, encoded.value())
+                   .ok());
+  EXPECT_FALSE(detail::parseManualTradingRecord(
+                   record.sequence, record.timestamp + std::chrono::seconds{1},
+                   encoded.value())
+                   .ok());
+  EXPECT_FALSE(
+      detail::parseManualTradingRecord(record.sequence, record.timestamp, "{")
+          .ok());
+  record.sequence += 1;
+  EXPECT_FALSE(detail::serializeManualTradingRecord(record).ok());
+  record.sequence = 0;
+  record.payload = ManualTradingTerminalRecord{
+      .reason = static_cast<ManualTradingTerminalReason>(255),
+      .finalBarIndex = 0};
+  EXPECT_FALSE(detail::serializeManualTradingRecord(record).ok());
+
+  const ManualTradingDescriptor descriptor{
+      .resolvedStartBarIndex = maximumIndex,
+      .resolvedStartTimestamp = sampleTimestamp(),
+      .initialCapitalMicrodollars = 1};
+  const auto encodedDescriptor =
+      detail::serializeManualTradingDescriptor(descriptor);
+  ASSERT_TRUE(encodedDescriptor.ok());
+  const auto parsed = bte::core::parseCanonicalJson(encodedDescriptor.value());
+  ASSERT_TRUE(parsed.ok());
+  EXPECT_FALSE(detail::parseManualTradingDescriptor("{").ok());
+  for (const auto *field : {"startMode", "initialCapitalMicrodollars",
+                            "resolvedStartBarIndex", "modeVersion"}) {
+    SCOPED_TRACE(field);
+    auto bad = parsed.value();
+    bad[field] = "unsupported";
+    const auto malformed = bte::core::serializeCanonicalJson(bad);
+    ASSERT_TRUE(malformed.ok());
+    EXPECT_FALSE(detail::parseManualTradingDescriptor(malformed.value()).ok());
+  }
 }
 
 } // namespace

@@ -2971,22 +2971,62 @@ TEST_F(ResultStoreFixture,
   auto store = bte::results::ResultStore::open(root_ / "SchemaFourRules",
                                                root_ / "Data");
   ASSERT_TRUE(store.ok()) << store.error().message;
+  auto wrongSchema = manualTradingDescriptor();
+  wrongSchema.manualTrading.reset();
+  auto wrongCapital = manualTradingDescriptor();
+  ++wrongCapital.manualTrading->initialCapitalMicrodollars;
+  auto wrongStart = manualTradingDescriptor();
+  wrongStart.manualTrading->resolvedStartTimestamp = wrongStart.range.end;
+  auto wrongStrategy = manualTradingDescriptor();
+  wrongStrategy.strategyId = "another-strategy";
+  auto wrongPolicy = manualTradingDescriptor();
+  wrongPolicy.manualTrading->numericPolicy = "unsupported";
+  for (const auto &invalid :
+       {wrongSchema, wrongCapital, wrongStart, wrongStrategy, wrongPolicy}) {
+    const auto rejected = store.value()->begin(invalid);
+    ASSERT_FALSE(rejected.ok());
+    EXPECT_EQ(rejected.error().code, bte::core::ErrorCode::invalidArgument);
+  }
   auto writer = store.value()->begin(manualTradingDescriptor());
   ASSERT_TRUE(writer.ok()) << writer.error().message;
-  auto ledger = manualTradingRecords();
-  ledger.front().sequence = 1;
-  const auto invalidCheckpoint =
-      writer.value()->appendManualRecords("wrong-checkpoint", {ledger.front()});
-  EXPECT_FALSE(invalidCheckpoint.ok());
-  EXPECT_TRUE(
-      writer.value()
-          ->appendManualRecords("checkpoint", {manualTradingRecords().front()})
-          .ok());
+  const auto ledger = manualTradingRecords();
+  auto wrongSequence = ledger.front();
+  wrongSequence.sequence = 1;
+  auto wrongBalance = ledger.front();
+  std::get<bte::results::ManualTradingPortfolioRecord>(wrongBalance.payload)
+      .cashMicrodollars--;
+  auto wrongPayload = ledger.back();
+  wrongPayload.sequence = 0;
+  for (const auto &invalid : {wrongSequence, wrongBalance, wrongPayload}) {
+    const auto rejected =
+        writer.value()->appendManualRecords("checkpoint", {invalid});
+    ASSERT_FALSE(rejected.ok());
+    EXPECT_EQ(rejected.error().code, bte::core::ErrorCode::invalidArgument);
+  }
+  EXPECT_FALSE(writer.value()->appendManualRecords("bad request", ledger).ok());
+  ASSERT_TRUE(
+      writer.value()->appendManualRecords("checkpoint", {ledger.front()}).ok());
   const auto missingTerminal = writer.value()->finalizeDraft(
       bte::results::RunStatus::completed,
       {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
       "User ended session");
   EXPECT_FALSE(missingTerminal.ok());
+  ASSERT_TRUE(
+      writer.value()->appendManualRecords("terminal", {ledger.back()}).ok());
+  auto afterTerminal = ledger.front();
+  afterTerminal.sequence = 2;
+  EXPECT_FALSE(writer.value()
+                   ->appendManualRecords("after-terminal", {afterTerminal})
+                   .ok());
+  const auto finalized = writer.value()->finalizeDraft(
+      bte::results::RunStatus::completed,
+      {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
+      "User ended session");
+  ASSERT_TRUE(finalized.ok()) << finalized.error().message;
+  const auto reopened =
+      store.value()->openDraftWithData(finalized.value().resultId);
+  ASSERT_TRUE(reopened.ok()) << reopened.error().message;
+  EXPECT_EQ(reopened.value().result.manualRecords, ledger);
 }
 
 TEST_F(ResultStoreFixture, schemaFourRecoveryAddsInterruptedTerminalRecord) {
