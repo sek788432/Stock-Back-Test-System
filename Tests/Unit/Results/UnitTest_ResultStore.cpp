@@ -3248,6 +3248,96 @@ TEST_F(ResultStoreFixture, schemaFourRecoversTerminalTailBeforeFinalization) {
   EXPECT_EQ(saved.value().resultId, id);
 }
 
+TEST_F(ResultStoreFixture, schemaFourDraftReportsMissingAndCorruptInputs) {
+  using namespace bte::results;
+  using bte::core::ErrorCode;
+  const auto directory = root_ / "ManualDraftInputFailures";
+  const auto store = ResultStore::open(directory, root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  const auto invalidId = store.value()->openDraftWithData("../invalid");
+  ASSERT_FALSE(invalidId.ok());
+  EXPECT_EQ(invalidId.error().code, ErrorCode::invalidArgument);
+  const auto missing = store.value()->openDraftWithData(std::string(32, 'a'));
+  ASSERT_FALSE(missing.ok());
+  EXPECT_EQ(missing.error().code, ErrorCode::notFound);
+
+  const auto writer = store.value()->begin(manualTradingDescriptor());
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+  const auto ledger = manualTradingRecords();
+  ASSERT_TRUE(writer.value()->appendManualRecords("ledger", ledger).ok());
+  const auto saved = writer.value()->finalizeDraft(
+      RunStatus::completed,
+      {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
+      "UserEnded");
+  ASSERT_TRUE(saved.ok()) << saved.error().message;
+  const auto &id = saved.value().resultId;
+  const auto path = directory / "Drafts" / (id + ".bteresult");
+  const auto segment = root_ / "Data" / "Segments" /
+                       (selection_.spans.front().segmentId + ".btedata");
+  const auto hidden = root_ / "HiddenSegment.btedata";
+  std::filesystem::rename(segment, hidden);
+  const auto missingData = store.value()->openDraftWithData(id);
+  std::filesystem::rename(hidden, segment);
+  ASSERT_FALSE(missingData.ok());
+  EXPECT_EQ(missingData.error().code, ErrorCode::dataSnapshotUnavailable);
+  const auto retried = store.value()->openDraftWithData(id);
+  ASSERT_TRUE(retried.ok()) << retried.error().message;
+  EXPECT_EQ(retried.value().result.manualRecords, ledger);
+  executeSql(path, "UPDATE manual_session SET canonical_json='{}'");
+  const auto corrupt = store.value()->openDraftWithData(id);
+  ASSERT_FALSE(corrupt.ok());
+  EXPECT_EQ(corrupt.error().code, ErrorCode::schemaMismatch);
+  EXPECT_TRUE(std::filesystem::exists(path));
+}
+
+TEST_F(ResultStoreFixture, schemaFourInterruptedRecoveryRetriesSqlFailures) {
+  using namespace bte::results;
+  using bte::results::testing::FailurePoint;
+  const auto records = manualTradingRecords();
+  const std::array faultCounts{
+      std::pair{FailurePoint::databaseOpen, 4U},
+      std::pair{FailurePoint::sqlExecution, 6U},
+      std::pair{FailurePoint::statementPreparation, 19U},
+      std::pair{FailurePoint::textBinding, 2U},
+      std::pair{FailurePoint::integerBinding, 2U},
+      std::pair{FailurePoint::statementExecution, 1U}};
+  for (const auto &[point, count] : faultCounts) {
+    for (std::uint32_t occurrence = 0; occurrence < count; ++occurrence) {
+      const auto label = std::to_string(static_cast<int>(point)) + "-" +
+                         std::to_string(occurrence);
+      SCOPED_TRACE(label);
+      const auto directory = root_ / ("ManualRecovery-" + label);
+      std::string resultId;
+      {
+        const auto store = ResultStore::open(directory, root_ / "Data");
+        ASSERT_TRUE(store.ok()) << store.error().message;
+        const auto writer = store.value()->begin(manualTradingDescriptor());
+        ASSERT_TRUE(writer.ok()) << writer.error().message;
+        resultId = writer.value()->resultId();
+        ASSERT_TRUE(
+            writer.value()->appendManualRecords("ledger", records).ok());
+      }
+      bte::results::testing::failAfter(point, occurrence);
+      const auto recovered = ResultStore::open(directory, root_ / "Data");
+      const bool consumed = !bte::results::testing::failurePending();
+      bte::results::testing::clearFailure();
+      EXPECT_TRUE(consumed);
+      if (recovered.ok()) {
+        const auto catalog = recovered.value()->list();
+        ASSERT_TRUE(catalog.ok()) << catalog.error().message;
+        EXPECT_TRUE(catalog.value().empty());
+      }
+      const auto retried = ResultStore::open(directory, root_ / "Data");
+      ASSERT_TRUE(retried.ok()) << retried.error().message;
+      const auto draft = retried.value()->openDraftWithData(resultId);
+      ASSERT_TRUE(draft.ok()) << draft.error().message;
+      EXPECT_EQ(draft.value().result.status, RunStatus::interrupted);
+      ASSERT_EQ(draft.value().result.manualRecords.size(), 2U);
+      EXPECT_EQ(draft.value().result.manualRecords.front(), records.front());
+    }
+  }
+}
+
 TEST_F(ResultStoreFixture,
        schemaFourRecoveryPreservesAcceptedActionsPendingAfterLastCheckpoint) {
   using namespace bte::results;

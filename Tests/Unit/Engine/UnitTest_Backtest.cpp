@@ -228,6 +228,38 @@ TEST(ManualTradingExecutionTest, EquityOverflowRollsBackTheFill) {
   EXPECT_TRUE(checkpoint.hasWorkingOrder);
 }
 
+TEST(ManualTradingExecutionTest, UnexecutableExitKeepsTheOpenPosition) {
+  using bte::engine::ManualTradingExecution;
+  const auto first = makeBar(1, 100.0, 100.0);
+  const auto second = makeBar(2, 100.0, 100.0);
+  auto tiny = makeBar(3, 0.000000001, 100.0);
+  tiny.low = tiny.open;
+  for (const bool protectedExit : {false, true}) {
+    auto session =
+        ManualTradingExecution::start({first, second, tiny}, 0U, 500'000'000);
+    ASSERT_TRUE(session.ok());
+    ASSERT_TRUE(session.value()->buy(1).ok());
+    ASSERT_TRUE(session.value()->advance().ok());
+    if (protectedExit) {
+      ASSERT_TRUE(
+          session.value()->setProtection(95'000'000'000, std::nullopt).ok());
+    } else {
+      ASSERT_TRUE(session.value()->closePosition().ok());
+    }
+    const auto before = session.value()->snapshot();
+    const auto failed = session.value()->advance();
+    ASSERT_FALSE(failed.ok());
+    EXPECT_EQ(failed.error().code, bte::core::ErrorCode::invalidArgument);
+    const auto after = session.value()->snapshot();
+    EXPECT_EQ(after.currentBarIndex, before.currentBarIndex);
+    EXPECT_EQ(after.account.positionShares, 1);
+    EXPECT_EQ(after.account.cashMicrodollars, before.account.cashMicrodollars);
+    EXPECT_EQ(after.hasWorkingOrder, !protectedExit);
+    EXPECT_EQ(after.activeStopLossNanodollars,
+              before.activeStopLossNanodollars);
+  }
+}
+
 TEST(ManualTradingExecutionTest,
      EndingCancelsQueuedOrdersAndProtectionWithoutSyntheticExit) {
   auto execution = bte::engine::ManualTradingExecution::start(
