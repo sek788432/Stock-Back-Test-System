@@ -1,8 +1,10 @@
 #include "MainWindow.h"
 
 #include "Bte/Bindings/ManualTradingStart.h"
+#include "Bte/Bindings/ResultReplay.h"
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Frontend/BacktestTab.h"
+#include "Bte/Frontend/ExecutionSlot.h"
 #include "Bte/Frontend/ManualTradingTab.h"
 #include "Bte/Frontend/ReplayTab.h"
 #include "Bte/Frontend/ResultsTab.h"
@@ -46,6 +48,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <memory>
 
 namespace {
@@ -463,6 +466,10 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
               "SYN,2024-01-01 01:00:00+00:00,100,101,99,100,1000,ohlcv-1h\n"
               "SYN,2024-01-01 02:00:00+00:00,100,101,94,99,1000,ohlcv-1h\n"
               "SYN,2024-01-01 03:00:00+00:00,99,100,98,99,1000,ohlcv-1h\n";
+    for (int hour = 4; hour < 24; ++hour) {
+      source << "SYN,2024-01-01 " << std::setw(2) << std::setfill('0') << hour
+             << ":00:00+00:00,100,101,99,100,1000,ohlcv-1h\n";
+    }
     QVERIFY(source.good());
   }
   const auto snapshot = bte::data::buildReleaseSnapshot({
@@ -477,6 +484,10 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QComboBox symbols;
   bte::frontend::ManualTradingTab manual{resultStore, dataStore,
                                          snapshot.value().snapshotId};
+  const auto slot = std::make_shared<bte::frontend::ExecutionSlot>();
+  manual.setExecutionSlot(slot);
+  QVERIFY(!slot->tryAcquire(nullptr));
+  QVERIFY(slot->tryAcquire(&symbols));
   manual.setSymbolModel(symbols.model());
   const auto button = [&manual](const char *name) {
     return manual.findChild<QPushButton *>(name);
@@ -503,6 +514,11 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   manual.setSelectedSymbol("SYN");
   QVERIFY(start->isEnabled());
   QCOMPARE(status->text(), QString{"Choose a symbol and start date."});
+  start->click();
+  QVERIFY(bte::test::waitUntil(
+      [status] { return status->text().startsWith("Another Backtest"); }));
+  QVERIFY(!step->isEnabled());
+  slot->release(&symbols);
   start->click();
   QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
   QVERIFY(status->text().startsWith("Blind practice"));
@@ -539,6 +555,13 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(!sessions.value().front().isDraft);
   const auto resultId =
       QString::fromStdString(sessions.value().front().summary.resultId);
+  const auto genericReplay = bte::bindings::ResultReplay::open(
+      resultStore, dataStore, resultId.toStdString(),
+      bte::bindings::ResultReplayTimeframe::hourly);
+  QVERIFY(!genericReplay.ok());
+  QCOMPARE(genericReplay.error().code, bte::core::ErrorCode::schemaMismatch);
+  QVERIFY(genericReplay.error().message.find("protected session review") !=
+          std::string::npos);
   const auto revealKey = QString{"ManualTrading/RevealDate/"} + resultId;
   QSettings{}.remove(revealKey);
   QString savedType;
@@ -621,6 +644,41 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QCOMPARE(orders->item(0, 4)->text(), QString{"Canceled"});
   step->click();
   QVERIFY(summary->text().contains("Position: 0 shares"));
+
+  auto *play = button("manualTradingPlayButton");
+  auto *speed = manual.findChild<QComboBox *>("manualTradingSpeedCombo");
+  auto *indicatorButton =
+      manual.findChild<QToolButton *>("manualTradingIndicatorsButton");
+  QVERIFY(play && speed && indicatorButton && indicatorButton->menu());
+  const auto actions = indicatorButton->menu()->actions();
+  QCOMPARE(actions.size(), 7);
+  for (auto *action : actions) {
+    QVERIFY(action->isEnabled());
+    action->setChecked(true);
+    QVERIFY(action->isChecked());
+  }
+  auto *rsi = manual.findChild<QWidget *>("manualTradingIndicatorPaneRSI");
+  QVERIFY(rsi != nullptr);
+  speed->setCurrentIndex(2);
+  play->click();
+  QCOMPARE(play->text(), QString{"Pause"});
+  speed->setCurrentIndex(1);
+  const auto beforePlayback = status->text();
+  QVERIFY(bte::test::waitUntil(
+      [status, beforePlayback] { return status->text() != beforePlayback; }));
+  actions.at(5)->setChecked(false);
+  QCOMPARE(play->text(), QString{"Play"});
+  QVERIFY(manual.findChild<QWidget *>("manualTradingIndicatorPaneRSI") ==
+          nullptr);
+  actions.at(5)->setChecked(true);
+  while (!status->text().contains("2024-01-01T20:00:00Z") &&
+         step->isEnabled()) {
+    step->click();
+  }
+  QVERIFY(status->text().contains("2024-01-01T20:00:00Z"));
+  for (auto *action : actions) {
+    action->setChecked(false);
+  }
   end->click();
   QVERIFY(discard->isEnabled());
   discard->click();
@@ -631,6 +689,38 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QCOMPARE(remaining.value().size(), 1U);
   QCOMPARE(remaining.value().front().summary.resultId,
            sessions.value().front().summary.resultId);
+
+  const auto chooseShutdown = [&manual](const QString &choice) {
+    QTimer::singleShot(0, &manual, [choice] {
+      auto *dialog =
+          qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (dialog == nullptr) {
+        return;
+      }
+      for (auto *candidate : dialog->buttons()) {
+        if (candidate->text() == choice) {
+          candidate->click();
+          return;
+        }
+      }
+      dialog->reject();
+    });
+    return manual.prepareForShutdown();
+  };
+  button("manualTradingNewSessionButton")->click();
+  selectedDate->click();
+  QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
+  QVERIFY(!chooseShutdown("Keep Editing"));
+  QVERIFY(step->isEnabled());
+  QVERIFY(!slot->tryAcquire(&symbols));
+  QVERIFY(chooseShutdown("End and Save"));
+  QVERIFY(manual.prepareForShutdown());
+  const auto afterShutdown =
+      bte::bindings::listManualTradingSessions(resultStore, dataStore);
+  QVERIFY(afterShutdown.ok());
+  QCOMPARE(afterShutdown.value().size(), 2U);
+  QVERIFY(std::ranges::none_of(
+      afterShutdown.value(), [](const auto &entry) { return entry.isDraft; }));
 }
 
 void MainWindowTest::
