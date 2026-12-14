@@ -709,6 +709,12 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(!step->isEnabled());
 
   date->setDate(QDate{2024, 1, 1});
+  manual.setSelectedSymbol("OTHER");
+  selectedDate->click();
+  QVERIFY(bte::test::waitUntil(
+      [status] { return status->text().startsWith("Unable to load"); }));
+  QVERIFY(!step->isEnabled());
+  manual.setSelectedSymbol("SYN");
   selectedDate->click();
   QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
   QVERIFY(status->text().contains("2024-01-01T00:00:00Z"));
@@ -834,6 +840,8 @@ void MainWindowTest::
     bte::frontend::ManualTradingTab live{root / "Results", root / "Data",
                                          snapshot.value().snapshotId};
     live.setSymbolModel(symbols.model());
+    const auto slot = std::make_shared<bte::frontend::ExecutionSlot>();
+    live.setExecutionSlot(slot);
     auto *start =
         live.findChild<QPushButton *>("manualTradingSelectDateButton");
     auto *step = live.findChild<QPushButton *>("manualTradingStepButton");
@@ -843,6 +851,16 @@ void MainWindowTest::
     auto *equity =
         live.findChild<QTableWidget *>("manualTradingEquityCurveTable");
     QVERIFY(start && step && buy && status && account && equity);
+    bte::results::testing::failNext(FailurePoint::schemaCreation);
+    start->click();
+    const auto failed = bte::test::waitUntil([status] {
+      return status->text().startsWith("Unable to start session");
+    });
+    bte::results::testing::clearFailure();
+    QVERIFY(failed);
+    QVERIFY(!step->isEnabled());
+    QVERIFY(slot->tryAcquire(&symbols));
+    slot->release(&symbols);
     start->click();
     QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
     QCOMPARE(equity->rowCount(), 1);
