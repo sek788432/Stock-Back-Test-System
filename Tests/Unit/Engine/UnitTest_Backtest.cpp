@@ -157,6 +157,59 @@ TEST(ManualTradingExecutionTest,
   EXPECT_FALSE(execution.value()->snapshot().hasWorkingOrder);
 }
 
+TEST(ManualTradingExecutionTest, RejectsUnrepresentablePriceOrReservation) {
+  using bte::engine::ManualTradingExecution;
+  const auto huge = makeBar(1, 1.0e12, 1.0e12);
+  const auto regular = makeBar(2, 100.0, 100.0);
+  const auto invalidStart =
+      ManualTradingExecution::start({huge, regular}, 0U, 1);
+  ASSERT_FALSE(invalidStart.ok());
+  EXPECT_EQ(invalidStart.error().code, bte::core::ErrorCode::invalidArgument);
+
+  for (const double price : {9'223'100'000.0, 9'000'000'000.0}) {
+    auto session = ManualTradingExecution::start(
+        {makeBar(1, price, price), regular}, 0U, 1'000'000'000);
+    ASSERT_TRUE(session.ok());
+    auto &execution = *session.value();
+    const auto rejected =
+        execution.buy(bte::engine::maximumStarterQuantityShares);
+    ASSERT_FALSE(rejected.ok());
+    EXPECT_EQ(rejected.error().code, bte::core::ErrorCode::invalidArgument);
+    EXPECT_FALSE(execution.buyByCashPercent(10'000).ok());
+    EXPECT_FALSE(execution.snapshot().hasWorkingOrder);
+    EXPECT_EQ(execution.snapshot().account.cashMicrodollars, 1'000'000'000);
+  }
+}
+
+TEST(ManualTradingExecutionTest, InvalidExecutionBarLeavesWorkingOrderAndStop) {
+  using bte::engine::ManualTradingExecution;
+  const auto first = makeBar(1, 100.0, 100.0);
+  const auto second = makeBar(2, 100.0, 100.0);
+  const auto huge = makeBar(3, 1.0e12, 1.0e12);
+  auto pending = ManualTradingExecution::start({first, huge}, 0U, 500'000'000);
+  ASSERT_TRUE(pending.ok());
+  ASSERT_TRUE(pending.value()->buy(1).ok());
+  EXPECT_FALSE(pending.value()->advance().ok());
+  EXPECT_TRUE(pending.value()->snapshot().hasWorkingOrder);
+  EXPECT_EQ(pending.value()->snapshot().currentBarIndex, 0U);
+
+  auto protectedPosition =
+      ManualTradingExecution::start({first, second, huge}, 0U, 500'000'000);
+  ASSERT_TRUE(protectedPosition.ok());
+  ASSERT_TRUE(protectedPosition.value()->buy(1).ok());
+  ASSERT_TRUE(protectedPosition.value()->advance().ok());
+  ASSERT_TRUE(protectedPosition.value()
+                  ->setProtection(95'000'000'000, std::nullopt)
+                  .ok());
+  const auto advance = protectedPosition.value()->advance();
+  ASSERT_FALSE(advance.ok());
+  EXPECT_EQ(advance.error().code, bte::core::ErrorCode::invalidArgument);
+  const auto account = protectedPosition.value()->snapshot();
+  EXPECT_EQ(account.currentBarIndex, 1U);
+  EXPECT_EQ(account.account.positionShares, 1);
+  EXPECT_EQ(account.activeStopLossNanodollars, 95'000'000'000);
+}
+
 TEST(ManualTradingExecutionTest,
      EndingCancelsQueuedOrdersAndProtectionWithoutSyntheticExit) {
   auto execution = bte::engine::ManualTradingExecution::start(
