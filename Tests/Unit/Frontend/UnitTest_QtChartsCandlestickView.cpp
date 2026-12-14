@@ -117,6 +117,7 @@ private slots:
   void blindDateMaskUsesRelativeDayAndBarLabels();
   void protectivePriceSeriesAreOptionalAndUseRequestedLevels();
   void indicatorSeriesOverlayAndOscillatorPanesCanBeUpdatedAndRemoved();
+  void oscillatorRangeIgnoresUnseenPointsAndExpandsForVisiblePoints();
   void draggingProtectionSnapsAndEmitsOnlyAfterRelease();
   void emptyChartGuidesTheUserUntilTheFirstReachedBar();
   void tinyLayoutHidesPreviouslyVisibleVolumeBarsSafely();
@@ -256,6 +257,35 @@ void QtChartsCandlestickViewTest::
 }
 
 void QtChartsCandlestickViewTest::
+    oscillatorRangeIgnoresUnseenPointsAndExpandsForVisiblePoints() {
+  bte::frontend::QtChartsCandlestickView view;
+  const std::array bars{makeBar(2, 100.0, 102.0), makeBar(3, 102.0, 104.0)};
+  view.setBarWindow(bars);
+  view.setReachedBarCount(bars.size());
+  view.setIndicatorSeries("macd", "MACD", "MACD",
+                          std::array{QPointF{0.0, 1.0}});
+  auto *pane = view.findChild<QChartView *>("manualTradingIndicatorPaneMACD");
+  QVERIFY(pane != nullptr);
+  auto *x =
+      qobject_cast<QValueAxis *>(pane->chart()->axes(Qt::Horizontal).front());
+  auto *y =
+      qobject_cast<QValueAxis *>(pane->chart()->axes(Qt::Vertical).front());
+  QVERIFY(x && y);
+  const auto visible = (x->min() + x->max()) / 2.0;
+  const auto originalMaximum = y->max();
+  view.appendIndicatorPoint("macd", {x->max() + 3'600'000.0, 100.0});
+  QCOMPARE(y->max(), originalMaximum);
+  view.appendIndicatorPoint("macd", {visible, 12.0});
+  QVERIFY(y->max() > 12.0);
+  QVERIFY(y->max() < 100.0);
+  view.appendIndicatorPoint("macd", {visible, -7.0});
+  QVERIFY(y->min() < -7.0);
+  const auto expandedMaximum = y->max();
+  view.appendIndicatorPoint("macd", {visible, 3.0});
+  QCOMPARE(y->max(), expandedMaximum);
+}
+
+void QtChartsCandlestickViewTest::
     draggingProtectionSnapsAndEmitsOnlyAfterRelease() {
   bte::frontend::QtChartsCandlestickView view;
   const std::array bars{makeBar(2, 100.0, 102.0), makeBar(3, 102.0, 104.0)};
@@ -278,12 +308,27 @@ void QtChartsCandlestickViewTest::
       price->chart()->mapToPosition({stop->points().front().x(), 99.0}, stop);
   const auto viewportPosition =
       price->mapFromScene(price->chart()->mapToScene(chartPosition));
+  const auto previewPosition = viewportPosition + QPoint{0, -20};
+  QTest::mousePress(price->viewport(), Qt::LeftButton, {}, viewportPosition);
+  QTest::mouseMove(price->viewport(), previewPosition);
+  QVERIFY(stop->points().front().y() > 99.0);
+  QTest::keyClick(price, Qt::Key_Escape);
+  QTest::mouseRelease(price->viewport(), Qt::LeftButton, {}, previewPosition);
+  QCOMPARE(stop->points().front().y(), 99.0);
+  QVERIFY(dropped.isEmpty());
+
+  QTest::mousePress(price->viewport(), Qt::LeftButton, {}, viewportPosition);
+  QTest::mouseMove(price->viewport(), previewPosition);
+  QTest::mouseRelease(price->viewport(), Qt::LeftButton, {}, QPoint{1, 1});
+  QCOMPARE(stop->points().front().y(), 99.0);
+  QVERIFY(dropped.isEmpty());
+
   QTest::mousePress(price->viewport(), Qt::LeftButton, {}, viewportPosition);
   QTest::mouseMove(price->viewport(), viewportPosition + QPoint{0, -20});
   QVERIFY(dropped.isEmpty());
   QTest::mouseRelease(price->viewport(), Qt::LeftButton, {},
                       viewportPosition + QPoint{0, -20});
-  QCOMPARE(dragStarted.size(), 1);
+  QCOMPARE(dragStarted.size(), 3);
   QCOMPARE(dropped.size(), 1);
   QCOMPARE(dropped.front().front().toBool(), true);
   const auto priceAfterDrag = dropped.front().at(1).toDouble();

@@ -35,11 +35,13 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QTableView>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -607,6 +609,29 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(!sessions.value().front().isDraft);
   const auto resultId =
       QString::fromStdString(sessions.value().front().summary.resultId);
+  {
+    bte::frontend::ResultsTab results{resultStore, dataStore};
+    auto *table = results.findChild<QTableView *>("resultsTable");
+    auto *view = results.findChild<QPushButton *>("resultsViewDetailsButton");
+    auto *open = results.findChild<QPushButton *>("resultsOpenReplayButton");
+    auto *details =
+        results.findChild<QPlainTextEdit *>("resultsDetailsTextEdit");
+    QVERIFY(table && view && open && details);
+    QVERIFY(bte::test::waitUntil(
+        [table] { return table->model()->rowCount() == 1; }));
+    table->selectRow(0);
+    QVERIFY(view->isEnabled() && open->isEnabled());
+    view->click();
+    QVERIFY(details->toPlainText().contains("protected read-only review"));
+    QSignalSpy protectedReview{
+        &results, &bte::frontend::ResultsTab::openManualTradingSession};
+    QSignalSpy genericReview{&results,
+                             &bte::frontend::ResultsTab::openResultInReplay};
+    open->click();
+    QCOMPARE(protectedReview.count(), 1);
+    QCOMPARE(protectedReview.first().first().toString(), resultId);
+    QVERIFY(genericReview.isEmpty());
+  }
   const auto genericReplay = bte::bindings::ResultReplay::open(
       resultStore, dataStore, resultId.toStdString(),
       bte::bindings::ResultReplayTimeframe::hourly);
