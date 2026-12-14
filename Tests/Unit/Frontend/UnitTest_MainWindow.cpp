@@ -547,7 +547,7 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QCoreApplication::processEvents();
   auto *price = manual.findChild<QChartView *>("replayChartView");
   QVERIFY(price != nullptr);
-  const auto dragProtection = [price](const char *id, int deltaY) {
+  const auto dragProtection = [price](const char *id, double targetPrice) {
     auto *line = price->chart()->findChild<QLineSeries *>(id);
     QVERIFY(line != nullptr);
     QCOMPARE(line->count(), 2);
@@ -555,15 +555,34 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
     const auto center = (points.front() + points.back()) / 2.0;
     const auto mapped = price->chart()->mapToPosition(center, line);
     const auto source = price->mapFromScene(price->chart()->mapToScene(mapped));
-    const auto destination = source + QPoint{0, deltaY};
+    const auto dropped =
+        price->chart()->mapToPosition(QPointF{center.x(), targetPrice}, line);
+    const auto destination =
+        price->mapFromScene(price->chart()->mapToScene(dropped));
     QTest::mousePress(price->viewport(), Qt::LeftButton, {}, source);
     QTest::mouseMove(price->viewport(), destination);
     QTest::mouseRelease(price->viewport(), Qt::LeftButton, {}, destination);
   };
-  dragProtection("manualTradingStopLossLine", -15);
+  dragProtection("manualTradingStopLossLine", 99.5);
   QVERIFY(stop->value() > 99.3 && stop->value() < 100.0);
-  dragProtection("manualTradingTakeProfitLine", 15);
+  dragProtection("manualTradingTakeProfitLine", 100.5);
   QVERIFY(target->value() < 100.7 && target->value() > 100.0);
+  const auto acceptedStop = stop->value();
+  const auto acceptedTarget = target->value();
+  dragProtection("manualTradingStopLossLine", 100.2);
+  QVERIFY(status->text().startsWith("Protection edit rejected"));
+  QCOMPARE(stop->value(), acceptedStop);
+  QCOMPARE(target->value(), acceptedTarget);
+  auto *remove = button("manualTradingRemoveProtectionButton");
+  QVERIFY(remove && remove->isEnabled());
+  remove->click();
+  QCOMPARE(status->text(), QString{"Protection removed."});
+  QCOMPARE(stop->value(), 0.0);
+  QCOMPARE(target->value(), 0.0);
+  stop->setValue(acceptedStop);
+  target->setValue(acceptedTarget);
+  protect->click();
+  QVERIFY(status->text().startsWith("Protection accepted"));
   QCOMPARE(manual.findChild<QPushButton *>("manualTradingPlayButton")->text(),
            QString{"Play"});
   close->click();
@@ -704,8 +723,10 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(manual.findChild<QWidget *>("manualTradingIndicatorPaneRSI") ==
           nullptr);
   actions.at(5)->setChecked(true);
-  while (!status->text().contains("2024-01-01T20:00:00Z") &&
-         step->isEnabled()) {
+  for (int bar = 0;
+       bar < 24 && !status->text().contains("2024-01-01T20:00:00Z") &&
+       step->isEnabled();
+       ++bar) {
     step->click();
   }
   QVERIFY(status->text().contains("2024-01-01T20:00:00Z"));
@@ -1289,10 +1310,12 @@ void MainWindowTest::resultNavigationSelectsReplayAndPassesExactId() {
   auto *backtest = window.findChild<bte::frontend::BacktestTab *>();
   auto *replay = window.findChild<bte::frontend::ReplayTab *>();
   auto *results = window.findChild<bte::frontend::ResultsTab *>();
+  auto *manual = window.findChild<bte::frontend::ManualTradingTab *>();
   QVERIFY(tabs != nullptr);
   QVERIFY(backtest != nullptr);
   QVERIFY(replay != nullptr);
   QVERIFY(results != nullptr);
+  QVERIFY(manual != nullptr);
 
   const QString resultId{"fedcba9876543210fedcba9876543210"};
   emit backtest->openResultInReplay(resultId);
@@ -1305,6 +1328,11 @@ void MainWindowTest::resultNavigationSelectsReplayAndPassesExactId() {
   tabs->setCurrentWidget(results);
   emit results->openResultInReplay(resultId);
   QCOMPARE(tabs->currentWidget(), replay);
+  QCOMPARE(selector->currentText(), resultId);
+
+  tabs->setCurrentWidget(results);
+  emit results->openManualTradingSession(resultId);
+  QCOMPARE(tabs->currentWidget(), manual);
   QCOMPARE(selector->currentText(), resultId);
 }
 

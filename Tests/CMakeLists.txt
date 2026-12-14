@@ -657,7 +657,8 @@ if(BTE_BUILD_QT_APP)
     bte_manual_trading_start_tests
     BEFORE
     PRIVATE
-      "${googletest_SOURCE_DIR}/googletest/include")
+      "${googletest_SOURCE_DIR}/googletest/include"
+      "${PROJECT_SOURCE_DIR}/Src/Backend/Results/Private")
 
   gtest_discover_tests(bte_manual_trading_start_tests DISCOVERY_TIMEOUT 30)
 

@@ -2,6 +2,8 @@
 #include "Bte/Core/Time.h"
 #include "Bte/Data/ReleaseSnapshot.h"
 
+#include "ResultStoreTestHooks.h"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -326,6 +328,57 @@ TEST(ManualTradingStartTest,
   ASSERT_TRUE(review.ok()) << review.error().message;
   EXPECT_FALSE(review.value().isDraft);
   EXPECT_EQ(review.value().opened.selection.bars.size(), 3U);
+
+  using bte::results::testing::FailurePoint;
+  const auto faultStore = root / "Faults";
+  bte::results::testing::failNext(FailurePoint::recordTransaction);
+  const auto failedStart = ManualTradingSession::startRecorded(
+      bars, 0U, 100'000'000, faultStore, root / "Data",
+      selection.value().identity, "SYN", startMode);
+  bte::results::testing::clearFailure();
+  ASSERT_FALSE(failedStart.ok());
+
+  std::string interruptedId;
+  {
+    auto interrupted = ManualTradingSession::startRecorded(
+        bars, 0U, 100'000'000, faultStore, root / "Data",
+        selection.value().identity, "SYN", startMode);
+    ASSERT_TRUE(interrupted.ok()) << interrupted.error().message;
+    auto &trading = *interrupted.value();
+    interruptedId = trading.resultId();
+    EXPECT_FALSE(trading.save().ok());
+    EXPECT_FALSE(trading.discard().ok());
+    bte::results::testing::failNext(FailurePoint::recordTransaction);
+    const auto failed = trading.buy(1);
+    bte::results::testing::clearFailure();
+    ASSERT_FALSE(failed.ok());
+    ASSERT_TRUE(trading.persistenceFailed());
+    const auto expectPaused = [](const auto &operation) {
+      ASSERT_FALSE(operation.ok());
+      EXPECT_EQ(operation.error().code, ErrorCode::internal);
+      EXPECT_NE(operation.error().message.find("execution is paused"),
+                std::string::npos);
+    };
+    expectPaused(trading.buy(1));
+    expectPaused(trading.buyByCashPercent(5'000));
+    expectPaused(trading.closePosition());
+    expectPaused(trading.cancelWorkingOrder());
+    expectPaused(trading.setProtection(8'000'000'000, std::nullopt));
+    expectPaused(trading.advance());
+    expectPaused(trading.end());
+  }
+  const auto recovered = bte::bindings::openManualTradingSession(
+      faultStore, root / "Data", interruptedId);
+  ASSERT_TRUE(recovered.ok()) << recovered.error().message;
+  EXPECT_TRUE(recovered.value().isDraft);
+  const auto &committed = recovered.value().opened.result;
+  EXPECT_EQ(committed.status, bte::results::RunStatus::interrupted);
+  ASSERT_EQ(committed.manualRecords.size(), 2U);
+  EXPECT_TRUE(
+      std::holds_alternative<bte::results::ManualTradingPortfolioRecord>(
+          committed.manualRecords.front().payload));
+  EXPECT_TRUE(std::holds_alternative<bte::results::ManualTradingTerminalRecord>(
+      committed.manualRecords.back().payload));
 }
 
 } // namespace
