@@ -356,6 +356,8 @@ TEST(ManualTradingExecutionTest,
   EXPECT_EQ(exit.amountMicrodollars, 474'952'500);
   EXPECT_EQ(closed.value().realizedPnlMicrodollars, -25'097'500);
   EXPECT_TRUE(closed.value().protectionAmbiguityWarning);
+  EXPECT_EQ(closed.value().protectiveFillReason,
+            bte::results::ManualTradingFillReason::stopTouch);
   EXPECT_FALSE(closed.value().activeStopLossNanodollars.has_value());
   EXPECT_FALSE(closed.value().activeTakeProfitNanodollars.has_value());
 }

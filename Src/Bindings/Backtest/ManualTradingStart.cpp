@@ -111,7 +111,7 @@ ManualTradingAccount toAccount(const engine::ManualTradingSnapshot &snapshot) {
       .returnPartsPerBillion = returnPpb,
       .stopLossNanodollars = snapshot.activeStopLossNanodollars,
       .takeProfitNanodollars = snapshot.activeTakeProfitNanodollars,
-      .protectionFilled = snapshot.protectionFilled,
+      .protectionFilled = snapshot.protectiveFillReason.has_value(),
       .protectionAmbiguityWarning = snapshot.protectionAmbiguityWarning,
       .isEnded = !snapshot.terminalReason.empty(),
       .terminalReason = snapshot.terminalReason,
@@ -143,12 +143,11 @@ struct ManualTradingSession::Impl final {
       const FilledOrder &filledOrder, std::size_t index,
       std::vector<results::ManualTradingRecord> &records);
   [[nodiscard]] core::Result<void>
-  recordExecutionFill(const engine::ManualTradingSnapshot &before,
+  recordExecutionFill(results::ManualTradingFillReason fillReason,
                       const engine::BacktestFill &fill, std::size_t index,
                       std::vector<results::ManualTradingRecord> &records);
   [[nodiscard]] core::Result<void>
-  recordAdvance(const engine::ManualTradingSnapshot &before,
-                const engine::ManualTradingSnapshot &after);
+  recordAdvance(const engine::ManualTradingSnapshot &after);
   std::unique_ptr<engine::ManualTradingExecution> execution;
   std::vector<core::Bar> bars;
   std::unique_ptr<results::ResultStore> resultStore;
@@ -690,40 +689,22 @@ void ManualTradingSession::Impl::recordProtectionCancellations(
 }
 
 core::Result<void> ManualTradingSession::Impl::recordExecutionFill(
-    const engine::ManualTradingSnapshot &before,
+    const results::ManualTradingFillReason fillReason,
     const engine::BacktestFill &fill, const std::size_t index,
     std::vector<results::ManualTradingRecord> &records) {
+  using FillReason = results::ManualTradingFillReason;
   const auto &bar = bars[index];
-  const auto stopLevel = before.activeStopLossNanodollars.value_or(0);
-  const auto targetLevel = before.activeTakeProfitNanodollars.value_or(0);
   auto orderId = workingOrderId;
   const bool isBuy = fill.side == engine::BacktestOrderSide::buy;
   auto orderRole = isBuy ? results::ManualTradingOrderRole::entry
                          : results::ManualTradingOrderRole::discretionaryExit;
-  auto fillReason = results::ManualTradingFillReason::nextBarOpen;
-  bool protectiveExit = false;
-  const auto stopTouched =
-      (stopLevel > 0) && (asNanodollars(bar.open) <= stopLevel ||
-                          asNanodollars(bar.low) <= stopLevel);
-  const auto targetTouched =
-      (targetLevel > 0) && (asNanodollars(bar.open) >= targetLevel ||
-                            asNanodollars(bar.high) >= targetLevel);
-  if (!isBuy && before.account.positionShares > 0 &&
-      (stopTouched || targetTouched)) {
-    protectiveExit = true;
-    if (stopTouched) {
-      orderId = stopOrderId;
-      orderRole = results::ManualTradingOrderRole::stopLoss;
-      fillReason = asNanodollars(bar.open) <= stopLevel
-                       ? results::ManualTradingFillReason::stopOpenGap
-                       : results::ManualTradingFillReason::stopTouch;
-    } else {
-      orderId = targetOrderId;
-      orderRole = results::ManualTradingOrderRole::takeProfit;
-      fillReason = asNanodollars(bar.open) >= targetLevel
-                       ? results::ManualTradingFillReason::targetOpenGap
-                       : results::ManualTradingFillReason::targetTouch;
-    }
+  const bool protectiveExit = fillReason != FillReason::nextBarOpen;
+  if (protectiveExit) {
+    const bool isStop = fillReason == FillReason::stopOpenGap ||
+                        fillReason == FillReason::stopTouch;
+    orderId = isStop ? stopOrderId : targetOrderId;
+    orderRole = isStop ? results::ManualTradingOrderRole::stopLoss
+                       : results::ManualTradingOrderRole::takeProfit;
   }
   if (!orderId.has_value()) {
     return core::makeError(core::ErrorCode::schemaMismatch,
@@ -781,14 +762,15 @@ core::Result<void> ManualTradingSession::Impl::recordExecutionFill(
 }
 
 core::Result<void> ManualTradingSession::Impl::recordAdvance(
-    const engine::ManualTradingSnapshot &before,
     const engine::ManualTradingSnapshot &after) {
   const auto index = after.currentBarIndex;
   const auto &bar = bars[index];
   std::vector<results::ManualTradingRecord> records;
   if (!after.newFills.empty()) {
     const auto recorded =
-        recordExecutionFill(before, after.newFills.front(), index, records);
+        recordExecutionFill(after.protectiveFillReason.value_or(
+                                results::ManualTradingFillReason::nextBarOpen),
+                            after.newFills.front(), index, records);
     if (!recorded.ok()) {
       return recorded.error();
     }
@@ -849,13 +831,12 @@ core::Result<ManualTradingAccount> ManualTradingSession::advance() {
         core::ErrorCode::internal,
         "Manual Trading recording failed; execution is paused");
   }
-  const auto before = impl_->execution->snapshot();
   auto advanced = impl_->execution->advance();
   if (!advanced.ok()) {
     return advanced.error();
   }
   if (impl_->writer) {
-    const auto recorded = impl_->recordAdvance(before, advanced.value());
+    const auto recorded = impl_->recordAdvance(advanced.value());
     if (!recorded.ok()) {
       return recorded.error();
     }

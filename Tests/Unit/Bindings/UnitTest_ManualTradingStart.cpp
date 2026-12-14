@@ -178,6 +178,64 @@ TEST(ManualTradingStartTest, RandomDayIsDeterministicAndSamplesDistinctDays) {
   EXPECT_EQ(sampledDayIndexes, (std::set<std::size_t>{0U, 3U, 4U}));
 }
 
+TEST(ManualTradingStartTest, JournalsAnEngineStopAtAHalfNanodollarBoundary) {
+  TemporaryDirectory temporary;
+  const auto root = temporary.path();
+  ASSERT_TRUE(std::filesystem::create_directory(root / "Source"));
+  {
+    std::ofstream source{root / "Source" / "SYN.csv"};
+    source << "symbol,ts,open,high,low,close,volume,schemaName\n"
+              "SYN,2024-01-01 "
+              "00:00:00+00:00,4500001,4500002,4500000,4500001,1,ohlcv-1h\n"
+              "SYN,2024-01-01 "
+              "01:00:00+00:00,4500001,4500002,4500000,4500001,1,ohlcv-1h\n"
+              "SYN,2024-01-01 "
+              "02:00:00+00:00,4500000.000000005,4500002,4500000.000000005,"
+              "4500001,1,ohlcv-1h\n";
+    ASSERT_TRUE(source.good());
+  }
+  const auto built = bte::data::buildReleaseSnapshot({
+      .sourceDirectory = root / "Source",
+      .storeDirectory = root / "Data",
+      .symbols = {"SYN"},
+      .rowsPerSegment = 2,
+      .calendarHash = std::string(64, 'a'),
+      .splitManifestHash = std::string(64, 'b'),
+  });
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  const auto data = bte::bindings::loadManualTradingData(
+      {.dataStore = root / "Data",
+       .snapshotId = built.value().snapshotId,
+       .symbol = "SYN"});
+  ASSERT_TRUE(data.ok()) << data.error().message;
+  auto session = bte::bindings::ManualTradingSession::startRecorded(
+      data.value().bars, 0U, 10'000'000'000'000, root / "Results",
+      root / "Data", data.value().identity, "SYN",
+      bte::results::ManualTradingStartMode::selectedDate);
+  ASSERT_TRUE(session.ok()) << session.error().message;
+  ASSERT_TRUE(session.value()->buy(1).ok());
+  ASSERT_TRUE(session.value()->advance().ok());
+  ASSERT_TRUE(
+      session.value()->setProtection(4'500'000'000'000'004, std::nullopt).ok());
+  const auto exit = session.value()->advance();
+  ASSERT_TRUE(exit.ok()) << exit.error().message;
+  EXPECT_EQ(exit.value().positionShares, 0);
+  EXPECT_TRUE(exit.value().protectionFilled);
+  const auto draft = bte::bindings::openManualTradingSession(
+      root / "Results", root / "Data", session.value()->resultId());
+  ASSERT_TRUE(draft.ok()) << draft.error().message;
+  const auto &records = draft.value().opened.result.manualRecords;
+  const auto stop = std::ranges::find_if(records, [](const auto &record) {
+    const auto *fill =
+        std::get_if<bte::results::ManualTradingFillRecord>(&record.payload);
+    return fill != nullptr && fill->side == bte::results::OrderSide::sell;
+  });
+  ASSERT_NE(stop, records.end());
+  EXPECT_EQ(
+      std::get<bte::results::ManualTradingFillRecord>(stop->payload).reason,
+      bte::results::ManualTradingFillReason::stopOpenGap);
+}
+
 TEST(ManualTradingStartTest,
      RecordedSessionPersistsActionsOrdersFillsPortfolioAndTerminalState) {
   TemporaryDirectory temporary;
@@ -313,6 +371,14 @@ TEST(ManualTradingStartTest,
                order->role ==
                    bte::results::ManualTradingOrderRole::takeProfit &&
                order->status == bte::results::ManualTradingOrderStatus::filled;
+      }));
+  EXPECT_TRUE(
+      std::ranges::any_of(opened.value().manualRecords, [](const auto &record) {
+        const auto *fill =
+            std::get_if<bte::results::ManualTradingFillRecord>(&record.payload);
+        return fill != nullptr && fill->side == bte::results::OrderSide::sell &&
+               fill->reason ==
+                   bte::results::ManualTradingFillReason::targetTouch;
       }));
   using OrderRecord = bte::results::ManualTradingOrderRecord;
   using OrderStatus = bte::results::ManualTradingOrderStatus;

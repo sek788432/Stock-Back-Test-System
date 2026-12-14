@@ -1532,8 +1532,8 @@ struct ManualTradingExecution::Impl final {
   bool protectionAmbiguityWarning = false;
   bool lastOrderRejectedInsufficientCash = false;
   [[nodiscard]] core::Result<void> realizeSale(const BacktestFill &fill);
-  [[nodiscard]] core::Result<bool> applyProtection(const core::Bar &bar,
-                                                   std::size_t nextIndex);
+  [[nodiscard]] core::Result<std::optional<results::ManualTradingFillReason>>
+  applyProtection(const core::Bar &bar, std::size_t nextIndex);
   [[nodiscard]] core::Result<bool> applyMarketOrder(const core::Bar &bar);
   [[nodiscard]] core::Result<void> enforceTargetPrice(BacktestFill &fill,
                                                       std::int64_t level);
@@ -1760,11 +1760,12 @@ ManualTradingExecution::Impl::enforceTargetPrice(BacktestFill &fill,
   return {};
 }
 
-core::Result<bool>
+core::Result<std::optional<results::ManualTradingFillReason>>
 ManualTradingExecution::Impl::applyProtection(const core::Bar &bar,
                                               const std::size_t nextIndex) {
+  using FillReason = results::ManualTradingFillReason;
   if (account.positionShares <= 0 || nextIndex < protectionActivationBar) {
-    return false;
+    return std::optional<FillReason>{};
   }
   const auto open = checkedPriceNanodollars(bar.open);
   const auto high = checkedPriceNanodollars(bar.high);
@@ -1779,7 +1780,7 @@ ManualTradingExecution::Impl::applyProtection(const core::Bar &bar,
   const auto targetTouched =
       target > 0 && std::max(open.value(), high.value()) >= target;
   if (!stopTouched && !targetTouched) {
-    return false;
+    return std::optional<FillReason>{};
   }
   protectionAmbiguityWarning = stopTouched && targetTouched &&
                                open.value() > stop && open.value() < target;
@@ -1820,7 +1821,11 @@ ManualTradingExecution::Impl::applyProtection(const core::Bar &bar,
   stopLossNanodollars.reset();
   takeProfitNanodollars.reset();
   pendingOrder.reset();
-  return true;
+  const auto stopReason =
+      open.value() <= stop ? FillReason::stopOpenGap : FillReason::stopTouch;
+  const auto targetReason = open.value() >= target ? FillReason::targetOpenGap
+                                                   : FillReason::targetTouch;
+  return std::optional{stopTouched ? stopReason : targetReason};
 }
 
 core::Result<bool>
@@ -1918,7 +1923,7 @@ core::Result<ManualTradingSnapshot> ManualTradingExecution::advance() {
     impl_->terminalReason = "DataExhausted";
   }
   auto state = snapshot();
-  state.protectionFilled = protection.value();
+  state.protectiveFillReason = protection.value();
   state.newFills.assign(impl_->account.fills.begin() +
                             static_cast<std::ptrdiff_t>(previousFillCount),
                         impl_->account.fills.end());

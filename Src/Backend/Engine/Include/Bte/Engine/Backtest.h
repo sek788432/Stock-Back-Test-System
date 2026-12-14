@@ -189,7 +189,8 @@ struct ManualTradingSnapshot final {
   std::int64_t unrealizedPnlMicrodollars = 0;
   std::optional<std::int64_t> activeStopLossNanodollars;
   std::optional<std::int64_t> activeTakeProfitNanodollars;
-  bool protectionFilled = false;
+  std::optional<results::ManualTradingFillReason> protectiveFillReason =
+      std::nullopt;
   bool protectionAmbiguityWarning = false;
   std::int64_t queuedQuantityShares = 0;
   std::int64_t reservedCashMicrodollars = 0;
