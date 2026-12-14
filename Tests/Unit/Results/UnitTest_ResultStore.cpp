@@ -3078,6 +3078,36 @@ TEST_F(ResultStoreFixture, schemaFourAppendFaultsPreserveLedgerAndRequestId) {
   EXPECT_EQ(opened.value().manualRecords.back(), retried);
 }
 
+TEST_F(ResultStoreFixture, schemaFourPreservesFailedAndCanceledTerminalStates) {
+  using namespace bte::results;
+  const auto store =
+      ResultStore::open(root_ / "ManualTerminalStates", root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  for (const auto &[status, terminal] :
+       {std::pair{RunStatus::canceled, ManualTradingTerminalReason::canceled},
+        std::pair{RunStatus::failed, ManualTradingTerminalReason::failed}}) {
+    auto ledger = manualTradingRecords();
+    std::get<ManualTradingTerminalRecord>(ledger.back().payload).reason =
+        terminal;
+    const auto writer = store.value()->begin(manualTradingDescriptor());
+    ASSERT_TRUE(writer.ok()) << writer.error().message;
+    ASSERT_TRUE(writer.value()->appendManualRecords("ledger", ledger).ok());
+    const auto invalid = writer.value()->finalizeDraft(
+        RunStatus::completed,
+        {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
+        "Mismatched status");
+    EXPECT_FALSE(invalid.ok());
+    const auto saved = writer.value()->finalizeAndPromote(
+        status, {}, status == RunStatus::canceled ? "Canceled" : "Failed");
+    ASSERT_TRUE(saved.ok()) << saved.error().message;
+    const auto opened = store.value()->openResult(saved.value().resultId);
+    ASSERT_TRUE(opened.ok()) << opened.error().message;
+    EXPECT_EQ(opened.value().status, status);
+    EXPECT_EQ(opened.value().manualRecords, ledger);
+    EXPECT_FALSE(opened.value().summary.finalEquityMicrodollars.has_value());
+  }
+}
+
 TEST_F(ResultStoreFixture, schemaFourRejectsCorruptSavedLedgers) {
   using namespace bte::results;
   struct Mutation final {
