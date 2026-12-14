@@ -15,6 +15,7 @@
 
 #include <QAction>
 #include <QByteArray>
+#include <QChartView>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateEdit>
@@ -24,6 +25,7 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLineSeries>
 #include <QLockFile>
 #include <QMenu>
 #include <QMenuBar>
@@ -529,10 +531,39 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   step->click();
   QVERIFY(close->isEnabled());
   QCOMPARE(orders->item(0, 4)->text(), QString{"Filled"});
-  stop->setValue(95.0);
-  target->setValue(104.0);
+  stop->setValue(99.3);
+  target->setValue(100.7);
   protect->click();
   QVERIFY(status->text().startsWith("Protection accepted"));
+  stop->setValue(101.0);
+  protect->click();
+  QVERIFY(status->text().startsWith("Protection rejected"));
+  QCOMPARE(stop->value(), 99.3);
+
+  manual.resize(1250, 850);
+  manual.show();
+  QCoreApplication::processEvents();
+  auto *price = manual.findChild<QChartView *>("replayChartView");
+  QVERIFY(price != nullptr);
+  const auto dragProtection = [price](const char *id, int deltaY) {
+    auto *line = price->chart()->findChild<QLineSeries *>(id);
+    QVERIFY(line != nullptr);
+    QCOMPARE(line->count(), 2);
+    const auto &points = line->points();
+    const auto center = (points.front() + points.back()) / 2.0;
+    const auto mapped = price->chart()->mapToPosition(center, line);
+    const auto source = price->mapFromScene(price->chart()->mapToScene(mapped));
+    const auto destination = source + QPoint{0, deltaY};
+    QTest::mousePress(price->viewport(), Qt::LeftButton, {}, source);
+    QTest::mouseMove(price->viewport(), destination);
+    QTest::mouseRelease(price->viewport(), Qt::LeftButton, {}, destination);
+  };
+  dragProtection("manualTradingStopLossLine", -15);
+  QVERIFY(stop->value() > 99.3 && stop->value() < 100.0);
+  dragProtection("manualTradingTakeProfitLine", 15);
+  QVERIFY(target->value() < 100.7 && target->value() > 100.0);
+  QCOMPARE(manual.findChild<QPushButton *>("manualTradingPlayButton")->text(),
+           QString{"Play"});
   close->click();
   step->click();
   QCOMPARE(orders->rowCount(), 2);
