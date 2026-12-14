@@ -769,6 +769,9 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(status->text().contains("2024-01-01T20:00:00Z"));
   for (auto *action : actions) {
     action->setChecked(false);
+    action->setChecked(true);
+    QVERIFY(action->isChecked());
+    action->setChecked(false);
   }
   buy->click();
   QCOMPARE(orders->rowCount(), 2);
@@ -890,6 +893,91 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
     QVERIFY(liveAccount->text().startsWith(previousAccount));
     QVERIFY(liveAccount->text().contains("Recording failed."));
   }
+
+  bte::frontend::ManualTradingTab practice{
+      {}, dataStore, snapshot.value().snapshotId};
+  practice.setSymbolModel(symbols.model());
+  auto *symbol = practice.findChild<QComboBox *>("manualTradingSymbolCombo");
+  auto *practiceStart =
+      practice.findChild<QPushButton *>("manualTradingSelectDateButton");
+  auto *practiceStep =
+      practice.findChild<QPushButton *>("manualTradingStepButton");
+  auto *practicePlay =
+      practice.findChild<QPushButton *>("manualTradingPlayButton");
+  auto *practiceSave =
+      practice.findChild<QPushButton *>("manualTradingSaveSessionButton");
+  auto *practiceStatus =
+      practice.findChild<QLabel *>("manualTradingStatusLabel");
+  QVERIFY(symbol && practiceStart && practiceStep && practicePlay &&
+          practiceSave && practiceStatus);
+  symbol->setEditText("");
+  practiceStart->click();
+  QVERIFY(practiceStatus->text().startsWith("Select a stock"));
+  QVERIFY(!practiceStep->isEnabled());
+  practice.setSelectedSymbol("OTHER");
+  practice.setSelectedSymbol("SYN");
+  practiceStart->click();
+  QVERIFY(bte::test::waitUntil(
+      [practiceStep] { return practiceStep->isEnabled(); }));
+  practicePlay->click();
+  QCOMPARE(practicePlay->text(), QString{"Pause"});
+  practicePlay->click();
+  QCOMPARE(practicePlay->text(), QString{"Play"});
+  for (int bar = 0; bar < 24 && practiceStep->isEnabled(); ++bar) {
+    practiceStep->click();
+  }
+  QVERIFY(!practiceStep->isEnabled());
+  QVERIFY(!practiceSave->isEnabled());
+  QVERIFY(practiceStatus->text().startsWith("Session reached the end"));
+
+  const auto shutdownStore = root / "ShutdownFailure";
+  bte::frontend::ManualTradingTab shutdown{shutdownStore, dataStore,
+                                           snapshot.value().snapshotId};
+  shutdown.setSymbolModel(symbols.model());
+  shutdown.setSelectedSymbol("SYN");
+  auto *shutdownStart =
+      shutdown.findChild<QPushButton *>("manualTradingSelectDateButton");
+  auto *shutdownStep =
+      shutdown.findChild<QPushButton *>("manualTradingStepButton");
+  QVERIFY(shutdownStart && shutdownStep);
+  shutdownStart->click();
+  QVERIFY(bte::test::waitUntil(
+      [shutdownStep] { return shutdownStep->isEnabled(); }));
+  QString discardError;
+  QTimer respond;
+  QObject::connect(&respond, &QTimer::timeout, &shutdown, [&] {
+    auto *dialog =
+        qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    if (dialog == nullptr) {
+      return;
+    }
+    if (dialog->icon() == QMessageBox::Critical) {
+      discardError = dialog->text();
+    }
+    for (auto *candidate : dialog->buttons()) {
+      if (dialog->buttonRole(candidate) == QMessageBox::DestructiveRole) {
+        candidate->click();
+        return;
+      }
+    }
+    dialog->accept();
+  });
+  respond.start(10);
+  bte::results::testing::failNext(
+      bte::results::testing::FailurePoint::draftDiscardRemoval);
+  const auto firstClose = shutdown.prepareForShutdown();
+  bte::results::testing::clearFailure();
+  respond.stop();
+  QVERIFY(!firstClose);
+  QVERIFY2(discardError.contains("Unable to discard Result draft"),
+           qPrintable(discardError));
+  respond.start();
+  QVERIFY(shutdown.prepareForShutdown());
+  respond.stop();
+  const auto empty =
+      bte::bindings::listManualTradingSessions(shutdownStore, dataStore);
+  QVERIFY(empty.ok());
+  QVERIFY(empty.value().empty());
 }
 
 void MainWindowTest::
