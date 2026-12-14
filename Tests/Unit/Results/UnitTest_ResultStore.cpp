@@ -3029,6 +3029,112 @@ TEST_F(ResultStoreFixture,
   EXPECT_EQ(reopened.value().result.manualRecords, ledger);
 }
 
+TEST_F(ResultStoreFixture, schemaFourAppendFaultsPreserveLedgerAndRequestId) {
+  using namespace bte::results;
+  using bte::results::testing::FailurePoint;
+  const auto ledger = manualTradingRecords();
+  const auto store =
+      ResultStore::open(root_ / "SchemaFourAppendFaults", root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  const auto writer = store.value()->begin(manualTradingDescriptor());
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+  ASSERT_TRUE(
+      writer.value()->appendManualRecords("initial", {ledger.front()}).ok());
+
+  const std::array faultCounts{
+      std::pair{FailurePoint::recordTransaction, 1U},
+      std::pair{FailurePoint::sqlExecution, 2U},
+      std::pair{FailurePoint::statementPreparation, 3U},
+      std::pair{FailurePoint::textBinding, 5U},
+      std::pair{FailurePoint::integerBinding, 4U},
+      std::pair{FailurePoint::statementExecution, 2U}};
+  for (const auto &[point, count] : faultCounts) {
+    for (std::uint32_t occurrence = 0; occurrence < count; ++occurrence) {
+      SCOPED_TRACE(static_cast<int>(point));
+      SCOPED_TRACE(occurrence);
+      bte::results::testing::failAfter(point, occurrence);
+      const auto failed =
+          writer.value()->appendManualRecords("end-request", {ledger.back()});
+      const bool consumed = !bte::results::testing::failurePending();
+      bte::results::testing::clearFailure();
+      ASSERT_TRUE(consumed);
+      ASSERT_FALSE(failed.ok());
+    }
+  }
+  auto retried = ledger.back();
+  std::get<ManualTradingTerminalRecord>(retried.payload).reason =
+      ManualTradingTerminalReason::dataExhausted;
+  ASSERT_TRUE(
+      writer.value()->appendManualRecords("end-request", {retried}).ok());
+  const auto finalized = writer.value()->finalizeAndPromote(
+      RunStatus::completed,
+      {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
+      "DataExhausted");
+  ASSERT_TRUE(finalized.ok()) << finalized.error().message;
+  const auto opened = store.value()->openResult(finalized.value().resultId);
+  ASSERT_TRUE(opened.ok()) << opened.error().message;
+  ASSERT_EQ(opened.value().manualRecords.size(), 2U);
+  EXPECT_EQ(opened.value().manualRecords.front(), ledger.front());
+  EXPECT_EQ(opened.value().manualRecords.back(), retried);
+}
+
+TEST_F(ResultStoreFixture, schemaFourRejectsCorruptSavedLedgers) {
+  using namespace bte::results;
+  struct Mutation final {
+    std::string sql;
+    std::string expected;
+  };
+  const std::array mutations{
+      Mutation{"DELETE FROM manual_session", "descriptor is missing"},
+      Mutation{"UPDATE manual_session SET canonical_json='{}'",
+               "descriptor is invalid"},
+      Mutation{"DROP TABLE manual_records", "record schema is unavailable"},
+      Mutation{"UPDATE manual_records SET sequence=-1 WHERE sequence=0",
+               "record sequence is invalid"},
+      Mutation{"UPDATE manual_records SET timestamp_ms=0 WHERE sequence=0",
+               "record 0 is invalid"},
+      Mutation{
+          "UPDATE manual_records SET record_type='warning' WHERE sequence=0",
+          "record type index is invalid"},
+      Mutation{"DELETE FROM manual_records", "initial checkpoint is missing"},
+      Mutation{
+          "UPDATE manual_records SET canonical_json=replace(canonical_json,"
+          "'\"cashMicrodollars\":\"100000000\"',"
+          "'\"cashMicrodollars\":\"99999999\"') WHERE sequence=0",
+          "initial checkpoint is invalid"},
+      Mutation{"DELETE FROM manual_records WHERE sequence=1",
+               "no terminal checkpoint"},
+      Mutation{
+          "UPDATE manual_records SET canonical_json=replace(canonical_json,"
+          "'UserEnded','Interrupted') WHERE sequence=1",
+          "terminal status is inconsistent"},
+  };
+  for (std::size_t index = 0; index < mutations.size(); ++index) {
+    const auto &mutation = mutations[index];
+    SCOPED_TRACE(mutation.sql);
+    const auto directory = root_ / ("ManualTamper-" + std::to_string(index));
+    const auto store = ResultStore::open(directory, root_ / "Data");
+    ASSERT_TRUE(store.ok()) << store.error().message;
+    auto writer = store.value()->begin(manualTradingDescriptor());
+    ASSERT_TRUE(writer.ok()) << writer.error().message;
+    ASSERT_TRUE(writer.value()
+                    ->appendManualRecords("ledger", manualTradingRecords())
+                    .ok());
+    const auto saved = writer.value()->finalizeAndPromote(
+        RunStatus::completed,
+        {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
+        "UserEnded");
+    ASSERT_TRUE(saved.ok()) << saved.error().message;
+    const auto &id = saved.value().resultId;
+    executeSql(directory / "Results" / (id + ".bteresult"), mutation.sql);
+    const auto opened = store.value()->openResult(id);
+    ASSERT_FALSE(opened.ok());
+    EXPECT_EQ(opened.error().code, bte::core::ErrorCode::schemaMismatch);
+    EXPECT_NE(opened.error().message.find(mutation.expected), std::string::npos)
+        << opened.error().message;
+  }
+}
+
 TEST_F(ResultStoreFixture, schemaFourRecoveryAddsInterruptedTerminalRecord) {
   const auto directory = root_ / "SchemaFourRecovery";
   std::string resultId;
