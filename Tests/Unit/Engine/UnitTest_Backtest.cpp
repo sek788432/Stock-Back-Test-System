@@ -208,6 +208,55 @@ TEST(ManualTradingExecutionTest,
             bte::results::RunStatus::completed);
 }
 
+TEST(ManualTradingExecutionTest, RejectsInvalidStartWithoutCreatingSession) {
+  using bte::core::ErrorCode;
+  using bte::engine::ManualTradingExecution;
+  const auto first = makeBar(1, 100.0, 100.0);
+  const auto second = makeBar(2, 100.0, 100.0);
+  auto malformed = second;
+  malformed.high = 1.0;
+  for (const auto &result :
+       {ManualTradingExecution::start({}, 0U, 1),
+        ManualTradingExecution::start({first}, 1U, 1),
+        ManualTradingExecution::start({first}, 0U, 0),
+        ManualTradingExecution::start({first, first}, 0U, 1),
+        ManualTradingExecution::start({first, malformed}, 0U, 1)}) {
+    ASSERT_FALSE(result.ok());
+    EXPECT_EQ(result.error().code, ErrorCode::invalidArgument);
+  }
+  const auto finalBar = ManualTradingExecution::start({first, second}, 1U, 1);
+  ASSERT_TRUE(finalBar.ok());
+  const auto order = finalBar.value()->buy(1);
+  ASSERT_FALSE(order.ok());
+  EXPECT_EQ(order.error().code, ErrorCode::dataUnavailable);
+  EXPECT_EQ(finalBar.value()->snapshot().account.cashMicrodollars, 1);
+}
+
+TEST(ManualTradingExecutionTest, RejectedCommandsPreserveWorkingOrderAndCash) {
+  using bte::core::ErrorCode;
+  auto session = bte::engine::ManualTradingExecution::start(
+      {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 100.0)}, 0U, 100'010'000);
+  ASSERT_TRUE(session.ok());
+  auto &execution = *session.value();
+  EXPECT_FALSE(execution.cancelWorkingOrder().ok());
+  EXPECT_FALSE(execution.closePosition().ok());
+  EXPECT_FALSE(execution.setProtection(90'000'000'000, std::nullopt).ok());
+  EXPECT_FALSE(execution.buyByCashPercent(1).ok());
+  const auto unaffordable = execution.buy(2);
+  ASSERT_FALSE(unaffordable.ok());
+  EXPECT_EQ(unaffordable.error().code, ErrorCode::insufficientCash);
+  ASSERT_TRUE(execution.buyByCashPercent(10'000).ok());
+  EXPECT_FALSE(execution.buy(1).ok());
+  EXPECT_FALSE(execution.closePosition().ok());
+  const auto applied = execution.advance();
+  ASSERT_TRUE(applied.ok());
+  ASSERT_EQ(applied.value().newFills.size(), 1U);
+  EXPECT_EQ(applied.value().account.positionShares, 1);
+  EXPECT_EQ(applied.value().account.cashMicrodollars, 0);
+  EXPECT_FALSE(execution.buy(1).ok());
+  EXPECT_FALSE(execution.advance().ok());
+}
+
 TEST(ManualTradingExecutionTest,
      ProtectiveStopWinsWhenStopAndTargetTouchTheSameBar) {
   auto execution = bte::engine::ManualTradingExecution::start(

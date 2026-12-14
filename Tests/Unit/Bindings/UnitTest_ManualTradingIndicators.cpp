@@ -84,11 +84,29 @@ TEST(ManualTradingIndicatorsTest,
 }
 
 TEST(ManualTradingIndicatorsTest, RejectsInvalidSeedAndStaleBars) {
-  const auto bars = makeBars(4);
+  auto bars = makeBars(4);
+  EXPECT_FALSE(bte::bindings::ManualTradingIndicators::start({}, 0U).ok());
   EXPECT_FALSE(bte::bindings::ManualTradingIndicators::start(bars, 4U).ok());
+  EXPECT_FALSE(
+      bte::bindings::ManualTradingIndicators::start(bars, 2U, 0U).ok());
   auto session = bte::bindings::ManualTradingIndicators::start(bars, 2U);
   ASSERT_TRUE(session.ok());
   EXPECT_FALSE(session.value()->advance(bars[2]).ok());
+  const auto unknown = session.value()->enable(
+      static_cast<bte::bindings::ManualIndicatorId>(255));
+  ASSERT_FALSE(unknown.ok());
+  EXPECT_EQ(unknown.error().code, bte::core::ErrorCode::invalidArgument);
+  auto invalid = bars[3];
+  invalid.high = invalid.low - 1.0;
+  EXPECT_FALSE(session.value()->advance(invalid).ok());
+  EXPECT_TRUE(session.value()->advance(bars[3]).ok());
+
+  bars[2].ts = bars[1].ts;
+  const auto repeated = bte::bindings::ManualTradingIndicators::start(bars, 2U);
+  ASSERT_FALSE(repeated.ok());
+  EXPECT_EQ(repeated.error().code, bte::core::ErrorCode::invalidArgument);
+  bars[2] = invalid;
+  EXPECT_FALSE(bte::bindings::ManualTradingIndicators::start(bars, 2U).ok());
 }
 
 TEST(ManualTradingIndicatorsTest,

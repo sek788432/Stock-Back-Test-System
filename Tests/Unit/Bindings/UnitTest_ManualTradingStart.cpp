@@ -99,6 +99,28 @@ TEST(ManualTradingStartTest,
   EXPECT_EQ(loaded.error().code, bte::core::ErrorCode::invalidArgument);
 }
 
+TEST(ManualTradingStartTest, InMemorySessionCannotPublishOrDiscard) {
+  using bte::bindings::ManualTradingSession;
+  const auto invalid = ManualTradingSession::start({}, 0U, 1);
+  ASSERT_FALSE(invalid.ok());
+  EXPECT_EQ(invalid.error().code, bte::core::ErrorCode::invalidArgument);
+  auto session = ManualTradingSession::start(unequalDayBars(), 0U, 100'000'000);
+  ASSERT_TRUE(session.ok());
+  EXPECT_TRUE(session.value()->resultId().empty());
+  EXPECT_FALSE(session.value()->save().ok());
+  EXPECT_FALSE(session.value()->discard().ok());
+  ASSERT_TRUE(session.value()->buy(1).ok());
+  ASSERT_TRUE(session.value()->cancelWorkingOrder().ok());
+  ASSERT_TRUE(session.value()->buyByCashPercent(5'000).ok());
+  ASSERT_TRUE(session.value()->advance().ok());
+  ASSERT_TRUE(session.value()->setProtection(9'000'000'000, std::nullopt).ok());
+  ASSERT_TRUE(session.value()->closePosition().ok());
+  ASSERT_TRUE(session.value()->advance().ok());
+  EXPECT_EQ(session.value()->snapshot().positionShares, 0);
+  ASSERT_TRUE(session.value()->end().ok());
+  EXPECT_TRUE(session.value()->snapshot().isEnded);
+}
+
 TEST(ManualTradingStartTest, RandomDayIsDeterministicAndSamplesDistinctDays) {
   const auto &bars = unequalDayBars();
   const auto first = bte::bindings::chooseRandomManualTradingDay(bars, 13U);
@@ -165,6 +187,28 @@ TEST(ManualTradingStartTest,
          .close = static_cast<double>(bar.closeNanodollars) / 1'000'000'000.0,
          .volume = static_cast<double>(bar.volumeMicroshares) / 1'000'000.0});
   }
+  using bte::bindings::ManualTradingSession;
+  using bte::core::ErrorCode;
+  constexpr auto startMode = bte::results::ManualTradingStartMode::selectedDate;
+  const auto invalidSymbol = ManualTradingSession::startRecorded(
+      bars, 0U, 100'000'000, root / "Results", root / "Data",
+      selection.value().identity, "", startMode);
+  ASSERT_FALSE(invalidSymbol.ok());
+  EXPECT_EQ(invalidSymbol.error().code, ErrorCode::invalidArgument);
+  EXPECT_FALSE(std::filesystem::exists(root / "Results"));
+  EXPECT_FALSE(ManualTradingSession::startRecorded(
+                   bars, 0U, 0, root / "Results", root / "Data",
+                   selection.value().identity, "SYN", startMode)
+                   .ok());
+  EXPECT_FALSE(ManualTradingSession::startRecorded(
+                   bars, 0U, 100'000'000, root / "Source" / "SYN.csv",
+                   root / "Data", selection.value().identity, "SYN", startMode)
+                   .ok());
+  const auto missingSymbol = bte::bindings::loadManualTradingData(
+      {.dataStore = root / "Data",
+       .snapshotId = built.value().snapshotId,
+       .symbol = "MISSING"});
+  EXPECT_FALSE(missingSymbol.ok());
   auto session = bte::bindings::ManualTradingSession::startRecorded(
       bars, 0U, 100'000'000, root / "Results", root / "Data",
       selection.value().identity, "SYN",
