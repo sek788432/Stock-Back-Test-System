@@ -2329,6 +2329,7 @@ void BacktestTab::startBacktest(bindings::BacktestConfiguration configuration,
                     "is using the execution slot"));
     return;
   }
+  resetBacktestView();
   if (runState_->runFromStrategy) {
     runState_->strategyRunStarted = true;
   }
@@ -2380,7 +2381,6 @@ void BacktestTab::handleBacktestRequested(const BacktestRunner &runner) {
     }
   }
 
-  resetBacktestView();
   auto configuration = backtestConfigurationFromWidgets();
   configuration.pythonStrategy = std::move(pythonStrategy);
   if (strategyCombo->currentIndex() == 1) {
