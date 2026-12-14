@@ -173,6 +173,9 @@ TEST(ManualTradingResultCodecTest, RejectsInvalidCanonicalIdentity) {
   EXPECT_FALSE(
       detail::parseManualTradingRecord(record.sequence, record.timestamp, "{")
           .ok());
+  EXPECT_FALSE(detail::parseManualTradingRecord(
+                   record.sequence, record.timestamp, " " + encoded.value())
+                   .ok());
   record.sequence += 1;
   EXPECT_FALSE(detail::serializeManualTradingRecord(record).ok());
   record.sequence = 0;
@@ -204,6 +207,9 @@ TEST(ManualTradingResultCodecTest, RejectsInvalidCanonicalIdentity) {
   const auto parsed = bte::core::parseCanonicalJson(encodedDescriptor.value());
   ASSERT_TRUE(parsed.ok());
   EXPECT_FALSE(detail::parseManualTradingDescriptor("{").ok());
+  EXPECT_FALSE(
+      detail::parseManualTradingDescriptor(" " + encodedDescriptor.value())
+          .ok());
   for (const auto *field : {"startMode", "initialCapitalMicrodollars",
                             "resolvedStartBarIndex", "modeVersion"}) {
     SCOPED_TRACE(field);
@@ -213,6 +219,18 @@ TEST(ManualTradingResultCodecTest, RejectsInvalidCanonicalIdentity) {
     ASSERT_TRUE(malformed.ok());
     EXPECT_FALSE(detail::parseManualTradingDescriptor(malformed.value()).ok());
   }
+  for (const auto &index : {nlohmann::json(-1), nlohmann::json(1.25)}) {
+    auto bad = parsed.value();
+    bad["resolvedStartBarIndex"] = index;
+    const auto malformed = bte::core::serializeCanonicalJson(bad);
+    ASSERT_TRUE(malformed.ok());
+    EXPECT_FALSE(detail::parseManualTradingDescriptor(malformed.value()).ok());
+  }
+  auto futureVersion = parsed.value();
+  futureVersion["modeVersion"] = 2U;
+  const auto newer = bte::core::serializeCanonicalJson(futureVersion);
+  ASSERT_TRUE(newer.ok());
+  EXPECT_FALSE(detail::parseManualTradingDescriptor(newer.value()).ok());
 }
 
 } // namespace

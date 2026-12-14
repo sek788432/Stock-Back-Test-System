@@ -3290,6 +3290,40 @@ TEST_F(ResultStoreFixture, schemaFourDraftReportsMissingAndCorruptInputs) {
   EXPECT_TRUE(std::filesystem::exists(path));
 }
 
+TEST_F(ResultStoreFixture,
+       schemaFourBeginRollsBackManualSessionMetadataFaults) {
+  using namespace bte::results;
+  using bte::results::testing::FailurePoint;
+  const auto directory = root_ / "ManualDescriptorFaults";
+  const auto store = ResultStore::open(directory, root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  const auto descriptor = manualTradingDescriptor();
+  const std::array faultCounts{
+      std::pair{FailurePoint::statementPreparation, 6U},
+      std::pair{FailurePoint::textBinding, 15U},
+      std::pair{FailurePoint::statementExecution, 6U}};
+  for (const auto &[point, count] : faultCounts) {
+    for (std::uint32_t attempt = 0; attempt < count; ++attempt) {
+      SCOPED_TRACE(static_cast<int>(point));
+      SCOPED_TRACE(attempt);
+      bte::results::testing::failAfter(point, attempt);
+      const auto writer = store.value()->begin(descriptor);
+      const bool consumed = !bte::results::testing::failurePending();
+      bte::results::testing::clearFailure();
+      ASSERT_TRUE(consumed);
+      ASSERT_FALSE(writer.ok());
+    }
+  }
+  const auto drafts = store.value()->listDrafts();
+  ASSERT_TRUE(drafts.ok()) << drafts.error().message;
+  EXPECT_TRUE(drafts.value().empty());
+  const auto retried = store.value()->begin(descriptor);
+  ASSERT_TRUE(retried.ok()) << retried.error().message;
+  EXPECT_TRUE(retried.value()
+                  ->appendManualRecords("ledger", manualTradingRecords())
+                  .ok());
+}
+
 TEST_F(ResultStoreFixture, schemaFourInterruptedRecoveryRetriesSqlFailures) {
   using namespace bte::results;
   using bte::results::testing::FailurePoint;

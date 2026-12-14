@@ -84,11 +84,15 @@ TEST(ManualTradingStartTest, RequestedDateAndRandomDayRejectMissingFutureBar) {
   const auto resolved = bte::bindings::resolveManualTradingDate(
       unequalDayBars(), bte::core::Timestamp{requested});
   const auto empty = bte::bindings::chooseRandomManualTradingDay({}, 7U);
+  const auto emptyDate = bte::bindings::resolveManualTradingDate(
+      {}, bte::core::Timestamp{requested});
   const std::vector<bte::core::Bar> oneBar{unequalDayBars().front()};
   const auto single = bte::bindings::chooseRandomManualTradingDay(oneBar, 7U);
 
   EXPECT_FALSE(resolved.ok());
   EXPECT_FALSE(empty.ok());
+  ASSERT_FALSE(emptyDate.ok());
+  EXPECT_EQ(emptyDate.error().code, bte::core::ErrorCode::dataUnavailable);
   EXPECT_FALSE(single.ok());
   EXPECT_EQ(empty.error().code, bte::core::ErrorCode::dataUnavailable);
 }
@@ -462,6 +466,32 @@ TEST(ManualTradingStartTest,
 
   using bte::results::testing::FailurePoint;
   const auto faultStore = root / "Faults";
+  for (const bool exhaust : {false, true}) {
+    const auto started = ManualTradingSession::startRecorded(
+        bars, 0U, 100'000'000, faultStore, root / "Data",
+        selection.value().identity, "SYN", startMode);
+    ASSERT_TRUE(started.ok()) << started.error().message;
+    auto &trading = *started.value();
+    if (exhaust) {
+      ASSERT_TRUE(trading.advance().ok());
+    }
+    bte::results::testing::failNext(FailurePoint::hashFinalization);
+    const auto failed = exhaust ? trading.advance() : trading.end();
+    bte::results::testing::clearFailure();
+    ASSERT_FALSE(failed.ok());
+    EXPECT_TRUE(trading.snapshot().isEnded);
+    EXPECT_EQ(trading.snapshot().terminalReason,
+              exhaust ? "DataExhausted" : "UserEnded");
+    EXPECT_FALSE(trading.advance().ok());
+    EXPECT_FALSE(trading.end().ok());
+    bte::results::testing::failNext(FailurePoint::hashFinalization);
+    const auto saveFailed = trading.save();
+    bte::results::testing::clearFailure();
+    EXPECT_FALSE(saveFailed.ok());
+    const auto retried = trading.save();
+    ASSERT_TRUE(retried.ok()) << retried.error().message;
+    EXPECT_EQ(retried.value().resultId, trading.resultId());
+  }
   bte::results::testing::failNext(FailurePoint::recordTransaction);
   const auto failedStart = ManualTradingSession::startRecorded(
       bars, 0U, 100'000'000, faultStore, root / "Data",

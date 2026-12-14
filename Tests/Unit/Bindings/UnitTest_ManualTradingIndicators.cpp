@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -107,6 +108,34 @@ TEST(ManualTradingIndicatorsTest, RejectsInvalidSeedAndStaleBars) {
   EXPECT_EQ(repeated.error().code, bte::core::ErrorCode::invalidArgument);
   bars[2] = invalid;
   EXPECT_FALSE(bte::bindings::ManualTradingIndicators::start(bars, 2U).ok());
+}
+
+TEST(ManualTradingIndicatorsTest, RejectsAnUnrepresentableIndicatorOutput) {
+  using bte::bindings::ManualIndicatorId;
+  auto bars = makeBars(20);
+  constexpr auto huge = std::numeric_limits<double>::max();
+  for (std::size_t index = 10; index < bars.size(); ++index) {
+    auto &bar = bars[index];
+    bar.open = huge;
+    bar.high = huge;
+    bar.low = huge;
+    bar.close = huge;
+  }
+  auto seeded = bte::bindings::ManualTradingIndicators::start(bars, 19U);
+  ASSERT_TRUE(seeded.ok());
+  const auto failed = seeded.value()->enable(ManualIndicatorId::bollinger20);
+  ASSERT_FALSE(failed.ok());
+  EXPECT_EQ(failed.error().code, bte::core::ErrorCode::invalidArgument);
+  EXPECT_TRUE(seeded.value()->enable(ManualIndicatorId::sma20).ok());
+
+  auto streaming = bte::bindings::ManualTradingIndicators::start(bars, 18U);
+  ASSERT_TRUE(streaming.ok());
+  const auto warmed = streaming.value()->enable(ManualIndicatorId::bollinger20);
+  ASSERT_TRUE(warmed.ok());
+  EXPECT_TRUE(warmed.value().empty());
+  const auto advanced = streaming.value()->advance(bars.back());
+  ASSERT_FALSE(advanced.ok());
+  EXPECT_EQ(advanced.error().code, bte::core::ErrorCode::invalidArgument);
 }
 
 TEST(ManualTradingIndicatorsTest,
