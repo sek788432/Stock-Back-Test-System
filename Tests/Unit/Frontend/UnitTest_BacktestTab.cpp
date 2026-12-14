@@ -1887,8 +1887,8 @@ void BacktestTabTest::backtestAndVerificationActionsRejectOverlap() {
 
   const auto slot = std::make_shared<bte::frontend::ExecutionSlot>();
   tab.setExecutionSlot(slot);
-  const QObject manualTradingOwner;
-  QVERIFY(slot->tryAcquire(&manualTradingOwner));
+  const QObject tradingOwner;
+  QVERIFY(slot->tryAcquire(&tradingOwner));
   QVERIFY(verify->isEnabled());
   verify->click();
   QVERIFY(status->text().startsWith("Cannot verify"));
@@ -1899,7 +1899,7 @@ void BacktestTabTest::backtestAndVerificationActionsRejectOverlap() {
   QVERIFY(status->text().contains("execution slot"));
   QVERIFY(run->isEnabled());
   QCOMPARE(backtestCalls.load(), 0);
-  slot->release(&manualTradingOwner);
+  slot->release(&tradingOwner);
 
   QTest::mouseClick(run, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil(
@@ -1912,10 +1912,10 @@ void BacktestTabTest::backtestAndVerificationActionsRejectOverlap() {
   QCOMPARE(backtestCalls.load(), 1);
 
   allowBacktestToFinish.store(true);
-  QVERIFY(bte::test::waitUntil(
-      [&] { return slot->tryAcquire(&manualTradingOwner); }));
+  QVERIFY(
+      bte::test::waitUntil([&] { return slot->tryAcquire(&tradingOwner); }));
   QVERIFY(run->isEnabled());
-  slot->release(&manualTradingOwner);
+  slot->release(&tradingOwner);
 }
 
 void BacktestTabTest::pythonBacktestRequiresConsentBeforeStarting() {
@@ -2132,9 +2132,9 @@ void BacktestTabTest::
     return calls.load() == 1 && progress.load() == 2 && run->isEnabled() &&
            status->text().contains("verified across 3 fresh runs");
   }));
-  const QObject manualTradingOwner;
-  QVERIFY(slot->tryAcquire(&manualTradingOwner));
-  slot->release(&manualTradingOwner);
+  const QObject tradingOwner;
+  QVERIFY(slot->tryAcquire(&tradingOwner));
+  slot->release(&tradingOwner);
 }
 
 void BacktestTabTest::reproducibilityVerificationCanBeCanceled() {

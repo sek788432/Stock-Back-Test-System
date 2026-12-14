@@ -584,10 +584,10 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   volume_->setColor(QColor{70, 145, 181, 150});
   stopLossLine_->setName(tr("Stop Loss"));
   stopLossLine_->setPen(QPen{QColor{244, 63, 94}, 2.0, Qt::DashLine});
-  stopLossLine_->setObjectName("manualTradingStopLossLine");
+  stopLossLine_->setObjectName("tradingStopLossLine");
   takeProfitLine_->setName(tr("Take Profit"));
   takeProfitLine_->setPen(QPen{QColor{52, 211, 153}, 2.0, Qt::DashLine});
-  takeProfitLine_->setObjectName("manualTradingTakeProfitLine");
+  takeProfitLine_->setObjectName("tradingTakeProfitLine");
   buyMarkers_->setObjectName("replayBuyMarkers");
   buyMarkers_->setName(tr("Buy ▲"));
   buyMarkers_->setColor(QColor{52, 211, 153});
@@ -860,10 +860,9 @@ void QtChartsCandlestickView::setIndicatorSeries(
                   QSettings settings;
                   for (auto index = 0; index < sizes.size(); ++index) {
                     const auto *widget = chartStackSplitter_->widget(index);
-                    settings.setValue(
-                        QString{"ManualTrading/ChartPaneSizes/%1"}.arg(
-                            widget->objectName()),
-                        sizes.at(index));
+                    settings.setValue(QString{"Trading/ChartPaneSizes/%1"}.arg(
+                                          widget->objectName()),
+                                      sizes.at(index));
                   }
                 });
         chartStackLayout_->addWidget(chartStackSplitter_, 1);
@@ -886,7 +885,7 @@ void QtChartsCandlestickView::setIndicatorSeries(
       paneChart->addAxis(paneAxisY, Qt::AlignLeft);
       auto *paneView = std::make_unique<QChartView>(paneChart, this).release();
       paneView->setObjectName(
-          QString{"manualTradingIndicatorPane%1"}.arg(paneChart->title()));
+          QString{"tradingIndicatorPane%1"}.arg(paneChart->title()));
       paneView->setMinimumHeight(110);
       paneView->setRenderHint(QPainter::Antialiasing);
       paneView->setStyleSheet("background-color: #06121d; border: 0;");
@@ -905,9 +904,8 @@ void QtChartsCandlestickView::setIndicatorSeries(
       bool hasSavedSize = false;
       for (auto index = 0; index < sizes.size(); ++index) {
         const auto *widget = chartStackSplitter_->widget(index);
-        const auto saved =
-            settings.value(QString{"ManualTrading/ChartPaneSizes/%1"}.arg(
-                widget->objectName()));
+        const auto saved = settings.value(
+            QString{"Trading/ChartPaneSizes/%1"}.arg(widget->objectName()));
         if (saved.isValid()) {
           sizes[index] = saved.toInt();
           hasSavedSize = true;

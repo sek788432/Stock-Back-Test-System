@@ -198,10 +198,9 @@ void QtChartsCandlestickViewTest::
   QCoreApplication::processEvents();
 
   auto *price = chartViewport(view);
-  auto *stop =
-      price->chart()->findChild<QLineSeries *>("manualTradingStopLossLine");
+  auto *stop = price->chart()->findChild<QLineSeries *>("tradingStopLossLine");
   auto *target =
-      price->chart()->findChild<QLineSeries *>("manualTradingTakeProfitLine");
+      price->chart()->findChild<QLineSeries *>("tradingTakeProfitLine");
   QVERIFY(stop != nullptr);
   QVERIFY(target != nullptr);
   QVERIFY(!stop->isVisible());
@@ -269,7 +268,7 @@ void QtChartsCandlestickViewTest::
   view.setReachedBarCount(bars.size());
   view.setIndicatorSeries("macd", "MACD", "MACD",
                           std::array{QPointF{0.0, 1.0}});
-  auto *pane = view.findChild<QChartView *>("manualTradingIndicatorPaneMACD");
+  auto *pane = view.findChild<QChartView *>("tradingIndicatorPaneMACD");
   QVERIFY(pane != nullptr);
   auto *x =
       qobject_cast<QValueAxis *>(pane->chart()->axes(Qt::Horizontal).front());
@@ -303,7 +302,7 @@ void QtChartsCandlestickViewTest::oscillatorPaneResizeRestoresSavedRatio() {
     return view.findChild<QSplitter *>("replayChartPaneSplitter");
   };
   QSettings settings;
-  const QString group{"ManualTrading/ChartPaneSizes"};
+  const QString group{"Trading/ChartPaneSizes"};
   settings.beginGroup(group);
   const auto previousKeys = settings.allKeys();
   QMap<QString, QVariant> previousValues;
@@ -349,8 +348,7 @@ void QtChartsCandlestickViewTest::
   QCoreApplication::processEvents();
 
   auto *price = chartViewport(view);
-  auto *stop =
-      price->chart()->findChild<QLineSeries *>("manualTradingStopLossLine");
+  auto *stop = price->chart()->findChild<QLineSeries *>("tradingStopLossLine");
   QVERIFY(stop != nullptr);
   QSignalSpy dragStarted{
       &view, &bte::frontend::QtChartsCandlestickView::protectionDragStarted};

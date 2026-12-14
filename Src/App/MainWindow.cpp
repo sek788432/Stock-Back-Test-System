@@ -3,10 +3,10 @@
 
 #include "Bte/Frontend/BacktestTab.h"
 #include "Bte/Frontend/ExecutionSlot.h"
-#include "Bte/Frontend/ManualTradingTab.h"
 #include "Bte/Frontend/ReplayTab.h"
 #include "Bte/Frontend/ResultsTab.h"
 #include "Bte/Frontend/StrategyTab.h"
+#include "Bte/Frontend/TradingTab.h"
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -186,22 +186,20 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   auto *results = std::make_unique<frontend::ResultsTab>(tabs_).release();
   const auto appData =
       QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-  auto *manualTrading =
-      std::make_unique<frontend::ManualTradingTab>(
+  auto *trading =
+      std::make_unique<frontend::TradingTab>(
           qEnvironmentVariable("BTE_RESULT_STORE", appData + "/Results")
               .toStdString(),
           qEnvironmentVariable("BTE_DATA_STORE", appData + "/Data")
               .toStdString(),
           qEnvironmentVariable("BTE_DATA_SNAPSHOT_ID").toStdString(), tabs_)
           .release();
-  manualTrading->setExecutionSlot(executionSlot);
-  manualTrading->setSymbolModel(backtestSymbol->model());
-  manualTrading->setSelectedSymbol(backtestSymbol->currentText());
-  QObject::connect(backtestSymbol, &QComboBox::currentTextChanged,
-                   manualTrading,
-                   &frontend::ManualTradingTab::setSelectedSymbol);
-  const auto manualTradingIndex =
-      tabs_->addTab(manualTrading, tr("Manual Trading"));
+  trading->setExecutionSlot(executionSlot);
+  trading->setSymbolModel(backtestSymbol->model());
+  trading->setSelectedSymbol(backtestSymbol->currentText());
+  QObject::connect(backtestSymbol, &QComboBox::currentTextChanged, trading,
+                   &frontend::TradingTab::setSelectedSymbol);
+  const auto tradingIndex = tabs_->addTab(trading, tr("Trading"));
   const auto resultsIndex = tabs_->addTab(results, tr("Results"));
   auto *replay = std::make_unique<frontend::ReplayTab>(tabs_).release();
   const auto replayIndex = tabs_->addTab(replay, tr("Replay"));
@@ -227,12 +225,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
                      replay->openResult(resultId);
                      tabs_->setCurrentIndex(replayIndex);
                    });
-  QObject::connect(
-      results, &frontend::ResultsTab::openManualTradingSession, this,
-      [this, manualTrading, manualTradingIndex](const QString &resultId) {
-        manualTrading->openSavedSession(resultId);
-        tabs_->setCurrentIndex(manualTradingIndex);
-      });
+  QObject::connect(results, &frontend::ResultsTab::openTradingSession, this,
+                   [this, trading, tradingIndex](const QString &resultId) {
+                     trading->openSavedSession(resultId);
+                     tabs_->setCurrentIndex(tradingIndex);
+                   });
   QObject::connect(results, &frontend::ResultsTab::resultMovedToTrash, replay,
                    &frontend::ReplayTab::closeResultIfId);
   QObject::connect(tabs_, &QTabWidget::currentChanged, results,
@@ -250,10 +247,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 
 void MainWindow::closeEvent(QCloseEvent *event) {
   for (auto index = 0; index < tabs_->count(); ++index) {
-    auto *const manualTradingTab =
-        qobject_cast<frontend::ManualTradingTab *>(tabs_->widget(index));
-    if (manualTradingTab != nullptr &&
-        !manualTradingTab->prepareForShutdown()) {
+    auto *const tradingTab =
+        qobject_cast<frontend::TradingTab *>(tabs_->widget(index));
+    if (tradingTab != nullptr && !tradingTab->prepareForShutdown()) {
       event->ignore();
       return;
     }

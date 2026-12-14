@@ -86,7 +86,7 @@ an engine redesign.
 
 **Current decision.** The project-owned C++ engine alone owns chronology,
 orders, fills, portfolio accounting, margin, metrics, and durable results for
-Backtest and discretionary Manual Trading. Manual Trading is a paced execution
+Backtest and discretionary Simulated Trading. Simulated Trading is a paced execution
 mode of that engine, not a second implementation in Frontend or Replay.
 Selectable Conditions compile to a typed C++ plan; Python Script Strategies run
 as trusted local code in an isolated worker and submit commands to the same
@@ -239,9 +239,9 @@ data.
 [`DataLayer.md`](../Specs/DataLayer.md), and
 [`EngineReplayPnL.md`](../Specs/EngineReplayPnL.md).
 
-## Manual Trading execution and result identity
+## Simulated Trading execution and result identity
 
-**Current decision.** Historical Manual Trading advances the same C++ Engine
+**Current decision.** Historical Simulated Trading advances the same C++ Engine
 execution and fixed-point accounting used by Backtest. It records its own
 ordered user actions, versioned orders, protective-order groups, fills,
 portfolio checkpoints, terminal reason, and immutable source references in a
@@ -249,9 +249,9 @@ new major `.bteresult` schema. Released schema 2 and schema 3 records, readers,
 and canonical hashes remain unchanged. The chart is a masked projection of the
 committed execution prefix. Blind-mode reveal consent and presentation
 preferences are outside canonical identity. A single app-wide execution slot
-serializes Manual Trading and Backtest.
+serializes Simulated Trading and Backtest.
 
-**Why.** Manual orders and amendments need durable identities, activation
+**Why.** Simulated orders and amendments need durable identities, activation
 positions, replace/cancel links, and account checkpoints that existing result
 schemas do not encode. Recording only screenshots or UI state would not
 reproduce or audit fills. Reusing Engine keeps market chronology, protection

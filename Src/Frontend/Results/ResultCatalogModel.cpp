@@ -55,7 +55,7 @@ bool sameEntry(const bindings::ResultCatalogEntry &left,
 
 QString displayName(const bindings::ResultCatalogEntry &entry) {
   if (entry.strategyId == "manual-trading") {
-    return ResultCatalogModel::tr("Manual Trading Session");
+    return ResultCatalogModel::tr("Simulated Trading Session");
   }
   return entry.displayName.empty() ? QString::fromStdString(entry.resultId)
                                    : QString::fromStdString(entry.displayName);

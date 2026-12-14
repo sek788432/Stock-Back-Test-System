@@ -169,7 +169,7 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
-struct ManualTradingAccountState final {
+struct TradingAccountState final {
   std::int64_t initialCapitalMicrodollars = 0;
   std::int64_t cashMicrodollars = 0;
   std::int64_t marketValueMicrodollars = 0;
@@ -181,16 +181,15 @@ struct ManualTradingAccountState final {
   results::RunStatus status = results::RunStatus::running;
 };
 
-struct ManualTradingSnapshot final {
-  ManualTradingAccountState account;
+struct TradingSnapshot final {
+  TradingAccountState account;
   std::vector<BacktestFill> newFills;
   std::size_t currentBarIndex = 0;
   std::int64_t realizedPnlMicrodollars = 0;
   std::int64_t unrealizedPnlMicrodollars = 0;
   std::optional<std::int64_t> activeStopLossNanodollars;
   std::optional<std::int64_t> activeTakeProfitNanodollars;
-  std::optional<results::ManualTradingFillReason> protectiveFillReason =
-      std::nullopt;
+  std::optional<results::TradingFillReason> protectiveFillReason = std::nullopt;
   bool protectionAmbiguityWarning = false;
   std::int64_t queuedQuantityShares = 0;
   std::int64_t reservedCashMicrodollars = 0;
@@ -202,19 +201,19 @@ struct ManualTradingSnapshot final {
 
 /// Advances a whole-share long-only practice account through actual bars.
 /// Orders accepted at a reached bar close are eligible at the next open.
-class ManualTradingExecution final {
+class TradingExecution final {
 private:
   struct Impl;
 
 public:
-  explicit ManualTradingExecution(std::unique_ptr<Impl> impl);
-  ~ManualTradingExecution();
-  ManualTradingExecution(const ManualTradingExecution &) = delete;
-  ManualTradingExecution &operator=(const ManualTradingExecution &) = delete;
-  ManualTradingExecution(ManualTradingExecution &&) = delete;
-  ManualTradingExecution &operator=(ManualTradingExecution &&) = delete;
+  explicit TradingExecution(std::unique_ptr<Impl> impl);
+  ~TradingExecution();
+  TradingExecution(const TradingExecution &) = delete;
+  TradingExecution &operator=(const TradingExecution &) = delete;
+  TradingExecution(TradingExecution &&) = delete;
+  TradingExecution &operator=(TradingExecution &&) = delete;
 
-  [[nodiscard]] static core::Result<std::unique_ptr<ManualTradingExecution>>
+  [[nodiscard]] static core::Result<std::unique_ptr<TradingExecution>>
   start(std::vector<core::Bar> bars, std::size_t startBarIndex,
         std::int64_t initialCapitalMicrodollars);
   [[nodiscard]] core::Result<void> buy(std::int64_t quantityShares);
@@ -225,9 +224,9 @@ public:
   [[nodiscard]] core::Result<void>
   setProtection(std::optional<std::int64_t> stopLossNanodollars,
                 std::optional<std::int64_t> takeProfitNanodollars);
-  [[nodiscard]] core::Result<ManualTradingSnapshot> advance();
-  [[nodiscard]] core::Result<ManualTradingSnapshot> end();
-  [[nodiscard]] ManualTradingSnapshot snapshot() const;
+  [[nodiscard]] core::Result<TradingSnapshot> advance();
+  [[nodiscard]] core::Result<TradingSnapshot> end();
+  [[nodiscard]] TradingSnapshot snapshot() const;
 
 private:
   std::unique_ptr<Impl> impl_;

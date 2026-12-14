@@ -750,10 +750,10 @@ ResultReplay::open(const std::filesystem::path &resultStore,
   }
   auto resultAndData = std::move(opened).value();
   const auto &result = resultAndData.result;
-  if (result.schemaVersion == 4 || result.manualTrading.has_value()) {
+  if (result.schemaVersion == 4 || result.trading.has_value()) {
     return core::makeError(
         core::ErrorCode::schemaMismatch,
-        "Manual Trading sessions require the protected session review");
+        "Simulated Trading sessions require the protected session review");
   }
   if (result.descriptor.universe.size() != 1) {
     return core::makeError(core::ErrorCode::schemaMismatch,

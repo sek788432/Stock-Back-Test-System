@@ -42,7 +42,7 @@ gtest_discover_tests(bte_data_tests DISCOVERY_TIMEOUT 30)
 add_executable(
   bte_results_tests
   Unit/Results/UnitTest_ResultStore.cpp
-  Unit/Results/UnitTest_ManualTradingResultCodec.cpp)
+  Unit/Results/UnitTest_TradingResultCodec.cpp)
 
 target_link_libraries(
   bte_results_tests
@@ -115,22 +115,22 @@ target_include_directories(
 gtest_discover_tests(bte_engine_tests DISCOVERY_TIMEOUT 30)
 
 add_executable(
-  bte_manual_trading_tests
-  Unit/Bindings/UnitTest_ManualTradingIndicators.cpp)
+  bte_trading_tests
+  Unit/Bindings/UnitTest_TradingIndicators.cpp)
 
 target_link_libraries(
-  bte_manual_trading_tests
+  bte_trading_tests
   PRIVATE
     bte::bindings
     GTest::gtest_main)
 
 target_include_directories(
-  bte_manual_trading_tests
+  bte_trading_tests
   BEFORE
   PRIVATE
     "${googletest_SOURCE_DIR}/googletest/include")
 
-gtest_discover_tests(bte_manual_trading_tests DISCOVERY_TIMEOUT 30)
+gtest_discover_tests(bte_trading_tests DISCOVERY_TIMEOUT 30)
 
 add_executable(
   bte_python_strategy_tests
@@ -644,23 +644,23 @@ if(BTE_BUILD_QT_APP)
   endif()
 
   add_executable(
-    bte_manual_trading_start_tests
-    Unit/Bindings/UnitTest_ManualTradingStart.cpp)
+    bte_trading_start_tests
+    Unit/Bindings/UnitTest_TradingStart.cpp)
 
   target_link_libraries(
-    bte_manual_trading_start_tests
+    bte_trading_start_tests
     PRIVATE
       bte::bindings
       GTest::gtest_main)
 
   target_include_directories(
-    bte_manual_trading_start_tests
+    bte_trading_start_tests
     BEFORE
     PRIVATE
       "${googletest_SOURCE_DIR}/googletest/include"
       "${PROJECT_SOURCE_DIR}/Src/Backend/Results/Private")
 
-  gtest_discover_tests(bte_manual_trading_start_tests DISCOVERY_TIMEOUT 30)
+  gtest_discover_tests(bte_trading_start_tests DISCOVERY_TIMEOUT 30)
 
   add_test(
     NAME bte_backtest_vm_tests

@@ -1,4 +1,4 @@
-#include "Bte/Bindings/ManualTradingIndicators.h"
+#include "Bte/Bindings/TradingIndicators.h"
 
 #include "Bte/Indicators/StreamingIndicator.h"
 
@@ -16,84 +16,84 @@ using indicators::IndicatorKind;
 using indicators::IndicatorOutput;
 
 struct OutputDefinition final {
-  ManualIndicatorOutput output = ManualIndicatorOutput::value;
+  TradingIndicatorOutput output = TradingIndicatorOutput::value;
   IndicatorDefinition definition;
 };
 
 core::Result<std::vector<OutputDefinition>>
-outputsFor(const ManualIndicatorId indicatorId) {
+outputsFor(const TradingIndicatorId indicatorId) {
   switch (indicatorId) {
-  case ManualIndicatorId::sma20:
+  case TradingIndicatorId::sma20:
     return std::vector<OutputDefinition>{
-        {ManualIndicatorOutput::value,
+        {TradingIndicatorOutput::value,
          {.kind = IndicatorKind::sma, .period = 20}}};
-  case ManualIndicatorId::sma50:
+  case TradingIndicatorId::sma50:
     return std::vector<OutputDefinition>{
-        {ManualIndicatorOutput::value,
+        {TradingIndicatorOutput::value,
          {.kind = IndicatorKind::sma, .period = 50}}};
-  case ManualIndicatorId::ema20:
+  case TradingIndicatorId::ema20:
     return std::vector<OutputDefinition>{
-        {ManualIndicatorOutput::value,
+        {TradingIndicatorOutput::value,
          {.kind = IndicatorKind::ema, .period = 20}}};
-  case ManualIndicatorId::bollinger20:
+  case TradingIndicatorId::bollinger20:
     return std::vector<OutputDefinition>{
-        {ManualIndicatorOutput::upper,
+        {TradingIndicatorOutput::upper,
          {.kind = IndicatorKind::bollingerBands,
           .period = 20,
           .output = IndicatorOutput::upper}},
-        {ManualIndicatorOutput::middle,
+        {TradingIndicatorOutput::middle,
          {.kind = IndicatorKind::bollingerBands,
           .period = 20,
           .output = IndicatorOutput::middle}},
-        {ManualIndicatorOutput::lower,
+        {TradingIndicatorOutput::lower,
          {.kind = IndicatorKind::bollingerBands,
           .period = 20,
           .output = IndicatorOutput::lower}}};
-  case ManualIndicatorId::macd:
+  case TradingIndicatorId::macd:
     return std::vector<OutputDefinition>{
-        {ManualIndicatorOutput::value,
+        {TradingIndicatorOutput::value,
          {.kind = IndicatorKind::macd,
           .period = 12,
           .secondaryPeriod = 26,
           .signalPeriod = 9,
           .output = IndicatorOutput::value}},
-        {ManualIndicatorOutput::signal,
+        {TradingIndicatorOutput::signal,
          {.kind = IndicatorKind::macd,
           .period = 12,
           .secondaryPeriod = 26,
           .signalPeriod = 9,
           .output = IndicatorOutput::signal}},
-        {ManualIndicatorOutput::histogram,
+        {TradingIndicatorOutput::histogram,
          {.kind = IndicatorKind::macd,
           .period = 12,
           .secondaryPeriod = 26,
           .signalPeriod = 9,
           .output = IndicatorOutput::histogram}}};
-  case ManualIndicatorId::rsi14:
+  case TradingIndicatorId::rsi14:
     return std::vector<OutputDefinition>{
-        {ManualIndicatorOutput::value,
+        {TradingIndicatorOutput::value,
          {.kind = IndicatorKind::rsi, .period = 14}}};
-  case ManualIndicatorId::stochastic14:
+  case TradingIndicatorId::stochastic14:
     return std::vector<OutputDefinition>{
-        {ManualIndicatorOutput::percentK,
+        {TradingIndicatorOutput::percentK,
          {.kind = IndicatorKind::stochastic,
           .period = 14,
           .output = IndicatorOutput::percentK}},
-        {ManualIndicatorOutput::percentD,
+        {TradingIndicatorOutput::percentD,
          {.kind = IndicatorKind::stochastic,
           .period = 14,
           .signalPeriod = 3,
           .output = IndicatorOutput::percentD}}};
   }
   return core::makeError(core::ErrorCode::invalidArgument,
-                         "Manual Trading indicator is unknown");
+                         "Simulated Trading indicator is unknown");
 }
 
 } // namespace
 
-struct ManualTradingIndicators::Impl final {
+struct TradingIndicators::Impl final {
   struct Stream final {
-    ManualIndicatorOutput output = ManualIndicatorOutput::value;
+    TradingIndicatorOutput output = TradingIndicatorOutput::value;
     indicators::StreamingIndicator indicator;
   };
   struct Group final {
@@ -101,23 +101,23 @@ struct ManualTradingIndicators::Impl final {
   };
 
   std::vector<core::Bar> reachedHistory;
-  std::unordered_map<ManualIndicatorId, Group> groups;
+  std::unordered_map<TradingIndicatorId, Group> groups;
   core::Timestamp latestTimestamp;
 };
 
-ManualTradingIndicators::ManualTradingIndicators(std::unique_ptr<Impl> impl)
+TradingIndicators::TradingIndicators(std::unique_ptr<Impl> impl)
     : impl_{std::move(impl)} {}
 
-ManualTradingIndicators::~ManualTradingIndicators() = default;
+TradingIndicators::~TradingIndicators() = default;
 
-core::Result<std::unique_ptr<ManualTradingIndicators>>
-ManualTradingIndicators::start(const std::span<const core::Bar> history,
-                               const std::size_t startBarIndex,
-                               const std::size_t maximumSeedBars) {
+core::Result<std::unique_ptr<TradingIndicators>>
+TradingIndicators::start(const std::span<const core::Bar> history,
+                         const std::size_t startBarIndex,
+                         const std::size_t maximumSeedBars) {
   if (history.empty() || startBarIndex >= history.size() ||
       maximumSeedBars == 0U) {
     return core::makeError(core::ErrorCode::invalidArgument,
-                           "Manual Trading indicator seed range is invalid");
+                           "Simulated Trading indicator seed range is invalid");
   }
   const auto first =
       startBarIndex > maximumSeedBars ? startBarIndex - maximumSeedBars : 0U;
@@ -130,18 +130,18 @@ ManualTradingIndicators::start(const std::span<const core::Bar> history,
         (index > 0U && impl->reachedHistory[index - 1U].ts >=
                            impl->reachedHistory[index].ts)) {
       return core::makeError(core::ErrorCode::invalidArgument,
-                             "Manual Trading indicator seed is invalid");
+                             "Simulated Trading indicator seed is invalid");
     }
   }
   impl->latestTimestamp = history[startBarIndex].ts;
-  return std::make_unique<ManualTradingIndicators>(std::move(impl));
+  return std::make_unique<TradingIndicators>(std::move(impl));
 }
 
-core::Result<std::vector<ManualIndicatorPoint>>
-ManualTradingIndicators::enable(const ManualIndicatorId indicatorId) {
+core::Result<std::vector<TradingIndicatorPoint>>
+TradingIndicators::enable(const TradingIndicatorId indicatorId) {
   if (impl_->groups.contains(indicatorId)) {
     return core::makeError(core::ErrorCode::invalidArgument,
-                           "Manual Trading indicator is already enabled");
+                           "Simulated Trading indicator is already enabled");
   }
   auto definitions = outputsFor(indicatorId);
   if (!definitions.ok()) {
@@ -158,7 +158,7 @@ ManualTradingIndicators::enable(const ManualIndicatorId indicatorId) {
     group.streams.push_back({.output = definition.output,
                              .indicator = std::move(indicator).value()});
   }
-  std::vector<ManualIndicatorPoint> points;
+  std::vector<TradingIndicatorPoint> points;
   for (const auto &bar : impl_->reachedHistory) {
     for (auto &stream : group.streams) {
       auto value = stream.indicator.update(bar);
@@ -177,15 +177,16 @@ ManualTradingIndicators::enable(const ManualIndicatorId indicatorId) {
   return points;
 }
 
-core::Result<std::vector<ManualIndicatorPoint>>
-ManualTradingIndicators::advance(const core::Bar &bar) {
+core::Result<std::vector<TradingIndicatorPoint>>
+TradingIndicators::advance(const core::Bar &bar) {
   if (!bar.isValid() || bar.ts <= impl_->latestTimestamp) {
-    return core::makeError(core::ErrorCode::invalidArgument,
-                           "Manual Trading indicator bar is invalid or stale");
+    return core::makeError(
+        core::ErrorCode::invalidArgument,
+        "Simulated Trading indicator bar is invalid or stale");
   }
   impl_->reachedHistory.push_back(bar);
   impl_->latestTimestamp = bar.ts;
-  std::vector<ManualIndicatorPoint> points;
+  std::vector<TradingIndicatorPoint> points;
   for (auto &[indicatorId, group] : impl_->groups) {
     for (auto &stream : group.streams) {
       auto value = stream.indicator.update(bar);
@@ -203,7 +204,7 @@ ManualTradingIndicators::advance(const core::Bar &bar) {
   return points;
 }
 
-void ManualTradingIndicators::disable(const ManualIndicatorId indicatorId) {
+void TradingIndicators::disable(const TradingIndicatorId indicatorId) {
   impl_->groups.erase(indicatorId);
 }
 

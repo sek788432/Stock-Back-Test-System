@@ -187,17 +187,18 @@ void ResultsTabTest::catalogModelHandlesRunningUnavailableAndInvalidEntries() {
                .headerData(static_cast<int>(ResultCatalogModel::Column::count),
                            Qt::Horizontal, Qt::DisplayRole)
                .isValid());
-  const auto manualIndex =
+  const auto tradingIndex =
       model.index(3, static_cast<int>(ResultCatalogModel::Column::name));
-  QCOMPARE(model.data(manualIndex).toString(),
-           QString{"Manual Trading Session"});
+  QCOMPARE(model.data(tradingIndex).toString(),
+           QString{"Simulated Trading Session"});
   QCOMPARE(
-      model.data(manualIndex, ResultCatalogModel::runRangeStartUtcMillisRole)
+      model.data(tradingIndex, ResultCatalogModel::runRangeStartUtcMillisRole)
           .toLongLong(),
       0LL);
-  QCOMPARE(model.data(manualIndex, ResultCatalogModel::runRangeEndUtcMillisRole)
-               .toLongLong(),
-           0LL);
+  QCOMPARE(
+      model.data(tradingIndex, ResultCatalogModel::runRangeEndUtcMillisRole)
+          .toLongLong(),
+      0LL);
 
   auto proxy = ResultCatalogProxyModel{};
   proxy.setSourceModel(&model);

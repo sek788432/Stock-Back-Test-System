@@ -3,7 +3,7 @@
 > **Status:** Partially implemented. The current application contains the
 > Script editor and first-milestone Python authoring workflow, the limited
 > starter and Selectable Conditions Backtest workflows, Python Validate/Run/
-> Cancel/Verify controls, Manual Trading start-day playback, Results management,
+> Cancel/Verify controls, Simulated Trading start-day playback, Results management,
 > and Replay. Python execution is
 > implemented behind the managed-runtime contract. The optional macOS Apple
 > Silicon build bundles the pinned profile; the default developer build omits
@@ -69,7 +69,7 @@ run the same Strategy draft save guard as closing the window.
 │ Help                                                                  │
 ├───────────────────────────────────────────────────────────────────────┤
 │ ┌─ Tabs ──────────────────────────────────────────────────────────┐   │
-│ │ [Script] [Backtest] [Manual Trading] [Results] [Replay]   │   │
+│ │ [Script] [Backtest] [Trading] [Results] [Replay]   │   │
 │ ├─────────────────────────────────────────────────────────────────┤   │
 │ │                                                                 │   │
 │ │                  (active tab content)                           │   │
@@ -370,9 +370,9 @@ the toolbar.
 
 ---
 
-### 2.5 Manual Trading tab — recorded simulation and blind practice
+### 2.5 Trading tab — recorded simulation and blind practice
 
-The current shell contains **Manual Trading**. Its symbol picker shares the
+The **Trading** tab is titled **Simulated Trading**. Its symbol picker shares the
 verified symbol model with Backtest, supports case-insensitive filtering, and
 remains disabled until the snapshot symbol list is available. It asynchronously
 loads the selected symbol's immutable `ohlcv-1h` snapshot, resolves
@@ -415,7 +415,7 @@ committed checkpoint. Ambiguous journal-write failures freeze trading and offer
 recovery on the next app launch. Closing an active recorded session prompts the
 user to keep editing, end and save, or end and discard.
 Backtest runs and reproducibility verification share one app-wide execution
-slot with Manual Trading sessions; a second Engine operation is rejected until
+slot with Simulated Trading sessions; a second Engine operation is rejected until
 the current run or session releases the slot.
 
 Blind dates remain hidden in playback, accessible chart summaries, axes,
@@ -423,7 +423,7 @@ trade-marker tooltips, account history, Results rows, and generic Replay routes.
 The chart, tables, and status use relative day/bar labels.
 Revealing a terminal blind session requires confirmation; reveal preference is
 presentation metadata outside the canonical Result hash. Generic Replay rejects
-Manual Trading results and routes them to the read-only Sessions review.
+Simulated Trading results and routes them to the read-only Sessions review.
 
 ## 3. View-model seam
 

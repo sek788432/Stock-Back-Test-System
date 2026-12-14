@@ -352,12 +352,12 @@ protected:
     return value;
   }
 
-  [[nodiscard]] bte::results::RunDescriptor manualTradingDescriptor() const {
+  [[nodiscard]] bte::results::RunDescriptor tradingDescriptor() const {
     auto value = descriptor();
     value.schemaVersion = 4;
     value.strategyId = "manual-trading";
-    value.manualTrading = bte::results::ManualTradingDescriptor{
-        .startMode = bte::results::ManualTradingStartMode::selectedDate,
+    value.trading = bte::results::TradingDescriptor{
+        .startMode = bte::results::TradingStartMode::selectedDate,
         .resolvedStartBarIndex = 0,
         .resolvedStartTimestamp = timestamp("2024-01-01 23:00:00+00:00"),
         .initialCapitalMicrodollars = value.initialCapitalMicrodollars,
@@ -368,32 +368,30 @@ protected:
     return value;
   }
 
-  [[nodiscard]] std::vector<bte::results::ManualTradingRecord>
-  manualTradingRecords() const {
+  [[nodiscard]] std::vector<bte::results::TradingRecord>
+  tradingRecords() const {
     using namespace bte::results;
     const auto time = timestamp("2024-01-01 23:00:00+00:00");
     return {
         {.sequence = 0,
          .timestamp = time,
          .payload =
-             ManualTradingPortfolioRecord{.sourceBarIndex = 0,
-                                          .cashMicrodollars = 100'000'000,
-                                          .positionShares = 0,
-                                          .openBasisMicrodollars = 0,
-                                          .markPriceNanodollars =
-                                              100'000'000'000,
-                                          .marketValueMicrodollars = 0,
-                                          .equityMicrodollars = 100'000'000,
-                                          .realizedPnlMicrodollars = 0,
-                                          .unrealizedPnlMicrodollars = 0,
-                                          .totalPnlMicrodollars = 0,
-                                          .returnPartsPerBillion = 0}},
+             TradingPortfolioRecord{.sourceBarIndex = 0,
+                                    .cashMicrodollars = 100'000'000,
+                                    .positionShares = 0,
+                                    .openBasisMicrodollars = 0,
+                                    .markPriceNanodollars = 100'000'000'000,
+                                    .marketValueMicrodollars = 0,
+                                    .equityMicrodollars = 100'000'000,
+                                    .realizedPnlMicrodollars = 0,
+                                    .unrealizedPnlMicrodollars = 0,
+                                    .totalPnlMicrodollars = 0,
+                                    .returnPartsPerBillion = 0}},
         {.sequence = 1,
          .timestamp = time,
          .payload =
-             ManualTradingTerminalRecord{
-                 .reason = ManualTradingTerminalReason::userEnded,
-                 .finalBarIndex = 0}},
+             TradingTerminalRecord{.reason = TradingTerminalReason::userEnded,
+                                   .finalBarIndex = 0}},
     };
   }
 
@@ -2924,30 +2922,29 @@ TEST_F(ResultStoreFixture,
 }
 
 TEST_F(ResultStoreFixture,
-       schemaFourPersistsTypedManualTradingLedgerAndCanonicalHash) {
-  const auto value = manualTradingDescriptor();
+       schemaFourPersistsTypedTradingLedgerAndCanonicalHash) {
+  const auto value = tradingDescriptor();
   auto store =
       bte::results::ResultStore::open(root_ / "SchemaFour", root_ / "Data");
   ASSERT_TRUE(store.ok()) << store.error().message;
   auto writer = store.value()->begin(value);
   ASSERT_TRUE(writer.ok()) << writer.error().message;
-  const auto ledger = manualTradingRecords();
-  const std::vector<bte::results::ManualTradingRecord> checkpoint{
-      ledger.front()};
+  const auto ledger = tradingRecords();
+  const std::vector<bte::results::TradingRecord> checkpoint{ledger.front()};
   ASSERT_TRUE(
-      writer.value()->appendManualRecords("checkpoint-0", checkpoint).ok());
+      writer.value()->appendTradingRecords("checkpoint-0", checkpoint).ok());
   ASSERT_TRUE(
-      writer.value()->appendManualRecords("checkpoint-0", checkpoint).ok());
+      writer.value()->appendTradingRecords("checkpoint-0", checkpoint).ok());
   auto reusedRequest = checkpoint;
-  std::get<bte::results::ManualTradingPortfolioRecord>(
-      reusedRequest.front().payload)
+  std::get<bte::results::TradingPortfolioRecord>(reusedRequest.front().payload)
       .cashMicrodollars++;
   EXPECT_FALSE(
-      writer.value()->appendManualRecords("checkpoint-0", reusedRequest).ok());
+      writer.value()->appendTradingRecords("checkpoint-0", reusedRequest).ok());
   const auto rejectedGenericAppend = writer.value()->append(records());
   EXPECT_FALSE(rejectedGenericAppend.ok());
-  const std::vector<bte::results::ManualTradingRecord> terminal{ledger.back()};
-  ASSERT_TRUE(writer.value()->appendManualRecords("terminal-1", terminal).ok());
+  const std::vector<bte::results::TradingRecord> terminal{ledger.back()};
+  ASSERT_TRUE(
+      writer.value()->appendTradingRecords("terminal-1", terminal).ok());
   const auto summary = bte::results::FinalSummary{
       .finalEquityMicrodollars = 100'000'000,
       .pnlMicrodollars = 0,
@@ -2960,8 +2957,8 @@ TEST_F(ResultStoreFixture,
   ASSERT_TRUE(opened.ok()) << opened.error().message;
   EXPECT_EQ(opened.value().schemaVersion, 4);
   EXPECT_EQ(opened.value().descriptor, value);
-  EXPECT_EQ(opened.value().manualTrading, value.manualTrading);
-  EXPECT_EQ(opened.value().manualRecords, ledger);
+  EXPECT_EQ(opened.value().trading, value.trading);
+  EXPECT_EQ(opened.value().tradingRecords, ledger);
   EXPECT_TRUE(opened.value().capabilities.trades);
   EXPECT_EQ(opened.value().summary, summary);
 }
@@ -2971,52 +2968,54 @@ TEST_F(ResultStoreFixture,
   auto store = bte::results::ResultStore::open(root_ / "SchemaFourRules",
                                                root_ / "Data");
   ASSERT_TRUE(store.ok()) << store.error().message;
-  auto wrongSchema = manualTradingDescriptor();
-  wrongSchema.manualTrading.reset();
-  auto wrongCapital = manualTradingDescriptor();
-  ++wrongCapital.manualTrading->initialCapitalMicrodollars;
-  auto wrongStart = manualTradingDescriptor();
-  wrongStart.manualTrading->resolvedStartTimestamp = wrongStart.range.end;
-  auto wrongStrategy = manualTradingDescriptor();
+  auto wrongSchema = tradingDescriptor();
+  wrongSchema.trading.reset();
+  auto wrongCapital = tradingDescriptor();
+  ++wrongCapital.trading->initialCapitalMicrodollars;
+  auto wrongStart = tradingDescriptor();
+  wrongStart.trading->resolvedStartTimestamp = wrongStart.range.end;
+  auto wrongStrategy = tradingDescriptor();
   wrongStrategy.strategyId = "another-strategy";
-  auto wrongPolicy = manualTradingDescriptor();
-  wrongPolicy.manualTrading->numericPolicy = "unsupported";
+  auto wrongPolicy = tradingDescriptor();
+  wrongPolicy.trading->numericPolicy = "unsupported";
   for (const auto &invalid :
        {wrongSchema, wrongCapital, wrongStart, wrongStrategy, wrongPolicy}) {
     const auto rejected = store.value()->begin(invalid);
     ASSERT_FALSE(rejected.ok());
     EXPECT_EQ(rejected.error().code, bte::core::ErrorCode::invalidArgument);
   }
-  auto writer = store.value()->begin(manualTradingDescriptor());
+  auto writer = store.value()->begin(tradingDescriptor());
   ASSERT_TRUE(writer.ok()) << writer.error().message;
-  const auto ledger = manualTradingRecords();
+  const auto ledger = tradingRecords();
   auto wrongSequence = ledger.front();
   wrongSequence.sequence = 1;
   auto wrongBalance = ledger.front();
-  std::get<bte::results::ManualTradingPortfolioRecord>(wrongBalance.payload)
+  std::get<bte::results::TradingPortfolioRecord>(wrongBalance.payload)
       .cashMicrodollars--;
   auto wrongPayload = ledger.back();
   wrongPayload.sequence = 0;
   for (const auto &invalid : {wrongSequence, wrongBalance, wrongPayload}) {
     const auto rejected =
-        writer.value()->appendManualRecords("checkpoint", {invalid});
+        writer.value()->appendTradingRecords("checkpoint", {invalid});
     ASSERT_FALSE(rejected.ok());
     EXPECT_EQ(rejected.error().code, bte::core::ErrorCode::invalidArgument);
   }
-  EXPECT_FALSE(writer.value()->appendManualRecords("bad request", ledger).ok());
-  ASSERT_TRUE(
-      writer.value()->appendManualRecords("checkpoint", {ledger.front()}).ok());
+  EXPECT_FALSE(
+      writer.value()->appendTradingRecords("bad request", ledger).ok());
+  ASSERT_TRUE(writer.value()
+                  ->appendTradingRecords("checkpoint", {ledger.front()})
+                  .ok());
   const auto missingTerminal = writer.value()->finalizeDraft(
       bte::results::RunStatus::completed,
       {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
       "User ended session");
   EXPECT_FALSE(missingTerminal.ok());
   ASSERT_TRUE(
-      writer.value()->appendManualRecords("terminal", {ledger.back()}).ok());
+      writer.value()->appendTradingRecords("terminal", {ledger.back()}).ok());
   auto afterTerminal = ledger.front();
   afterTerminal.sequence = 2;
   EXPECT_FALSE(writer.value()
-                   ->appendManualRecords("after-terminal", {afterTerminal})
+                   ->appendTradingRecords("after-terminal", {afterTerminal})
                    .ok());
   const auto finalized = writer.value()->finalizeDraft(
       bte::results::RunStatus::completed,
@@ -3026,20 +3025,20 @@ TEST_F(ResultStoreFixture,
   const auto reopened =
       store.value()->openDraftWithData(finalized.value().resultId);
   ASSERT_TRUE(reopened.ok()) << reopened.error().message;
-  EXPECT_EQ(reopened.value().result.manualRecords, ledger);
+  EXPECT_EQ(reopened.value().result.tradingRecords, ledger);
 }
 
 TEST_F(ResultStoreFixture, schemaFourAppendFaultsPreserveLedgerAndRequestId) {
   using namespace bte::results;
   using bte::results::testing::FailurePoint;
-  const auto ledger = manualTradingRecords();
+  const auto ledger = tradingRecords();
   const auto store =
       ResultStore::open(root_ / "SchemaFourAppendFaults", root_ / "Data");
   ASSERT_TRUE(store.ok()) << store.error().message;
-  const auto writer = store.value()->begin(manualTradingDescriptor());
+  const auto writer = store.value()->begin(tradingDescriptor());
   ASSERT_TRUE(writer.ok()) << writer.error().message;
   ASSERT_TRUE(
-      writer.value()->appendManualRecords("initial", {ledger.front()}).ok());
+      writer.value()->appendTradingRecords("initial", {ledger.front()}).ok());
 
   const std::array faultCounts{
       std::pair{FailurePoint::recordTransaction, 1U},
@@ -3054,7 +3053,7 @@ TEST_F(ResultStoreFixture, schemaFourAppendFaultsPreserveLedgerAndRequestId) {
       SCOPED_TRACE(occurrence);
       bte::results::testing::failAfter(point, occurrence);
       const auto failed =
-          writer.value()->appendManualRecords("end-request", {ledger.back()});
+          writer.value()->appendTradingRecords("end-request", {ledger.back()});
       const bool consumed = !bte::results::testing::failurePending();
       bte::results::testing::clearFailure();
       ASSERT_TRUE(consumed);
@@ -3062,10 +3061,10 @@ TEST_F(ResultStoreFixture, schemaFourAppendFaultsPreserveLedgerAndRequestId) {
     }
   }
   auto retried = ledger.back();
-  std::get<ManualTradingTerminalRecord>(retried.payload).reason =
-      ManualTradingTerminalReason::dataExhausted;
+  std::get<TradingTerminalRecord>(retried.payload).reason =
+      TradingTerminalReason::dataExhausted;
   ASSERT_TRUE(
-      writer.value()->appendManualRecords("end-request", {retried}).ok());
+      writer.value()->appendTradingRecords("end-request", {retried}).ok());
   const auto finalized = writer.value()->finalizeAndPromote(
       RunStatus::completed,
       {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
@@ -3073,25 +3072,24 @@ TEST_F(ResultStoreFixture, schemaFourAppendFaultsPreserveLedgerAndRequestId) {
   ASSERT_TRUE(finalized.ok()) << finalized.error().message;
   const auto opened = store.value()->openResult(finalized.value().resultId);
   ASSERT_TRUE(opened.ok()) << opened.error().message;
-  ASSERT_EQ(opened.value().manualRecords.size(), 2U);
-  EXPECT_EQ(opened.value().manualRecords.front(), ledger.front());
-  EXPECT_EQ(opened.value().manualRecords.back(), retried);
+  ASSERT_EQ(opened.value().tradingRecords.size(), 2U);
+  EXPECT_EQ(opened.value().tradingRecords.front(), ledger.front());
+  EXPECT_EQ(opened.value().tradingRecords.back(), retried);
 }
 
 TEST_F(ResultStoreFixture, schemaFourPreservesFailedAndCanceledTerminalStates) {
   using namespace bte::results;
   const auto store =
-      ResultStore::open(root_ / "ManualTerminalStates", root_ / "Data");
+      ResultStore::open(root_ / "TradingTerminalStates", root_ / "Data");
   ASSERT_TRUE(store.ok()) << store.error().message;
   for (const auto &[status, terminal] :
-       {std::pair{RunStatus::canceled, ManualTradingTerminalReason::canceled},
-        std::pair{RunStatus::failed, ManualTradingTerminalReason::failed}}) {
-    auto ledger = manualTradingRecords();
-    std::get<ManualTradingTerminalRecord>(ledger.back().payload).reason =
-        terminal;
-    const auto writer = store.value()->begin(manualTradingDescriptor());
+       {std::pair{RunStatus::canceled, TradingTerminalReason::canceled},
+        std::pair{RunStatus::failed, TradingTerminalReason::failed}}) {
+    auto ledger = tradingRecords();
+    std::get<TradingTerminalRecord>(ledger.back().payload).reason = terminal;
+    const auto writer = store.value()->begin(tradingDescriptor());
     ASSERT_TRUE(writer.ok()) << writer.error().message;
-    ASSERT_TRUE(writer.value()->appendManualRecords("ledger", ledger).ok());
+    ASSERT_TRUE(writer.value()->appendTradingRecords("ledger", ledger).ok());
     const auto invalid = writer.value()->finalizeDraft(
         RunStatus::completed,
         {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
@@ -3103,7 +3101,7 @@ TEST_F(ResultStoreFixture, schemaFourPreservesFailedAndCanceledTerminalStates) {
     const auto opened = store.value()->openResult(saved.value().resultId);
     ASSERT_TRUE(opened.ok()) << opened.error().message;
     EXPECT_EQ(opened.value().status, status);
-    EXPECT_EQ(opened.value().manualRecords, ledger);
+    EXPECT_EQ(opened.value().tradingRecords, ledger);
     EXPECT_FALSE(opened.value().summary.finalEquityMicrodollars.has_value());
   }
 }
@@ -3142,14 +3140,13 @@ TEST_F(ResultStoreFixture, schemaFourRejectsCorruptSavedLedgers) {
   for (std::size_t index = 0; index < mutations.size(); ++index) {
     const auto &mutation = mutations[index];
     SCOPED_TRACE(mutation.sql);
-    const auto directory = root_ / ("ManualTamper-" + std::to_string(index));
+    const auto directory = root_ / ("TradingTamper-" + std::to_string(index));
     const auto store = ResultStore::open(directory, root_ / "Data");
     ASSERT_TRUE(store.ok()) << store.error().message;
-    auto writer = store.value()->begin(manualTradingDescriptor());
+    auto writer = store.value()->begin(tradingDescriptor());
     ASSERT_TRUE(writer.ok()) << writer.error().message;
-    ASSERT_TRUE(writer.value()
-                    ->appendManualRecords("ledger", manualTradingRecords())
-                    .ok());
+    ASSERT_TRUE(
+        writer.value()->appendTradingRecords("ledger", tradingRecords()).ok());
     const auto saved = writer.value()->finalizeAndPromote(
         RunStatus::completed,
         {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
@@ -3171,13 +3168,13 @@ TEST_F(ResultStoreFixture, schemaFourRecoveryAddsInterruptedTerminalRecord) {
   {
     auto store = bte::results::ResultStore::open(directory, root_ / "Data");
     ASSERT_TRUE(store.ok()) << store.error().message;
-    auto writer = store.value()->begin(manualTradingDescriptor());
+    auto writer = store.value()->begin(tradingDescriptor());
     ASSERT_TRUE(writer.ok()) << writer.error().message;
     resultId = writer.value()->resultId();
-    ASSERT_TRUE(writer.value()
-                    ->appendManualRecords("checkpoint",
-                                          {manualTradingRecords().front()})
-                    .ok());
+    ASSERT_TRUE(
+        writer.value()
+            ->appendTradingRecords("checkpoint", {tradingRecords().front()})
+            .ok());
   }
 
   auto recovered = bte::results::ResultStore::open(directory, root_ / "Data");
@@ -3195,32 +3192,33 @@ TEST_F(ResultStoreFixture, schemaFourRecoveryAddsInterruptedTerminalRecord) {
   ASSERT_TRUE(recoveredDraft.ok()) << recoveredDraft.error().message;
   EXPECT_EQ(recoveredDraft.value().result.status,
             bte::results::RunStatus::interrupted);
-  ASSERT_EQ(recoveredDraft.value().result.manualRecords.size(), 2U);
+  ASSERT_EQ(recoveredDraft.value().result.tradingRecords.size(), 2U);
   ASSERT_TRUE(recovered.value()->publishDraft(resultId).ok());
   const auto opened = recovered.value()->openResult(resultId);
   ASSERT_TRUE(opened.ok()) << opened.error().message;
-  ASSERT_EQ(opened.value().manualRecords.size(), 2U);
-  EXPECT_TRUE(std::holds_alternative<bte::results::ManualTradingTerminalRecord>(
-      opened.value().manualRecords.back().payload));
-  EXPECT_EQ(std::get<bte::results::ManualTradingTerminalRecord>(
-                opened.value().manualRecords.back().payload)
+  ASSERT_EQ(opened.value().tradingRecords.size(), 2U);
+  EXPECT_TRUE(std::holds_alternative<bte::results::TradingTerminalRecord>(
+      opened.value().tradingRecords.back().payload));
+  EXPECT_EQ(std::get<bte::results::TradingTerminalRecord>(
+                opened.value().tradingRecords.back().payload)
                 .reason,
-            bte::results::ManualTradingTerminalReason::interrupted);
+            bte::results::TradingTerminalReason::interrupted);
 }
 
 TEST_F(ResultStoreFixture, schemaFourRecoversTerminalTailBeforeFinalization) {
   using namespace bte::results;
   const auto directory = root_ / "SchemaFourTerminalRecovery";
   std::string id;
-  const auto ledger = manualTradingRecords();
+  const auto ledger = tradingRecords();
   {
     const auto store = ResultStore::open(directory, root_ / "Data");
     ASSERT_TRUE(store.ok()) << store.error().message;
-    const auto writer = store.value()->begin(manualTradingDescriptor());
+    const auto writer = store.value()->begin(tradingDescriptor());
     ASSERT_TRUE(writer.ok()) << writer.error().message;
     id = writer.value()->resultId();
-    ASSERT_TRUE(
-        writer.value()->appendManualRecords("committed-terminal", ledger).ok());
+    ASSERT_TRUE(writer.value()
+                    ->appendTradingRecords("committed-terminal", ledger)
+                    .ok());
     bte::results::testing::failNext(
         bte::results::testing::FailurePoint::hashFinalization);
     const auto failed = writer.value()->finalizeDraft(
@@ -3237,12 +3235,11 @@ TEST_F(ResultStoreFixture, schemaFourRecoversTerminalTailBeforeFinalization) {
   const auto draft = store.value()->openDraftWithData(id);
   ASSERT_TRUE(draft.ok()) << draft.error().message;
   EXPECT_EQ(draft.value().result.status, RunStatus::interrupted);
-  const auto &recovered = draft.value().result.manualRecords;
+  const auto &recovered = draft.value().result.tradingRecords;
   ASSERT_EQ(recovered.size(), 2U);
   EXPECT_EQ(recovered.front(), ledger.front());
-  EXPECT_EQ(
-      std::get<ManualTradingTerminalRecord>(recovered.back().payload).reason,
-      ManualTradingTerminalReason::interrupted);
+  EXPECT_EQ(std::get<TradingTerminalRecord>(recovered.back().payload).reason,
+            TradingTerminalReason::interrupted);
   const auto saved = store.value()->publishDraft(id);
   ASSERT_TRUE(saved.ok()) << saved.error().message;
   EXPECT_EQ(saved.value().resultId, id);
@@ -3251,7 +3248,7 @@ TEST_F(ResultStoreFixture, schemaFourRecoversTerminalTailBeforeFinalization) {
 TEST_F(ResultStoreFixture, schemaFourDraftReportsMissingAndCorruptInputs) {
   using namespace bte::results;
   using bte::core::ErrorCode;
-  const auto directory = root_ / "ManualDraftInputFailures";
+  const auto directory = root_ / "TradingDraftInputFailures";
   const auto store = ResultStore::open(directory, root_ / "Data");
   ASSERT_TRUE(store.ok()) << store.error().message;
   const auto invalidId = store.value()->openDraftWithData("../invalid");
@@ -3261,10 +3258,10 @@ TEST_F(ResultStoreFixture, schemaFourDraftReportsMissingAndCorruptInputs) {
   ASSERT_FALSE(missing.ok());
   EXPECT_EQ(missing.error().code, ErrorCode::notFound);
 
-  const auto writer = store.value()->begin(manualTradingDescriptor());
+  const auto writer = store.value()->begin(tradingDescriptor());
   ASSERT_TRUE(writer.ok()) << writer.error().message;
-  const auto ledger = manualTradingRecords();
-  ASSERT_TRUE(writer.value()->appendManualRecords("ledger", ledger).ok());
+  const auto ledger = tradingRecords();
+  ASSERT_TRUE(writer.value()->appendTradingRecords("ledger", ledger).ok());
   const auto saved = writer.value()->finalizeDraft(
       RunStatus::completed,
       {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
@@ -3282,7 +3279,7 @@ TEST_F(ResultStoreFixture, schemaFourDraftReportsMissingAndCorruptInputs) {
   EXPECT_EQ(missingData.error().code, ErrorCode::dataSnapshotUnavailable);
   const auto retried = store.value()->openDraftWithData(id);
   ASSERT_TRUE(retried.ok()) << retried.error().message;
-  EXPECT_EQ(retried.value().result.manualRecords, ledger);
+  EXPECT_EQ(retried.value().result.tradingRecords, ledger);
   executeSql(path, "UPDATE manual_session SET canonical_json='{}'");
   const auto corrupt = store.value()->openDraftWithData(id);
   ASSERT_FALSE(corrupt.ok());
@@ -3291,13 +3288,13 @@ TEST_F(ResultStoreFixture, schemaFourDraftReportsMissingAndCorruptInputs) {
 }
 
 TEST_F(ResultStoreFixture,
-       schemaFourBeginRollsBackManualSessionMetadataFaults) {
+       schemaFourBeginRollsBackTradingSessionMetadataFaults) {
   using namespace bte::results;
   using bte::results::testing::FailurePoint;
-  const auto directory = root_ / "ManualDescriptorFaults";
+  const auto directory = root_ / "TradingDescriptorFaults";
   const auto store = ResultStore::open(directory, root_ / "Data");
   ASSERT_TRUE(store.ok()) << store.error().message;
-  const auto descriptor = manualTradingDescriptor();
+  const auto descriptor = tradingDescriptor();
   const std::array faultCounts{
       std::pair{FailurePoint::statementPreparation, 6U},
       std::pair{FailurePoint::textBinding, 15U},
@@ -3319,15 +3316,14 @@ TEST_F(ResultStoreFixture,
   EXPECT_TRUE(drafts.value().empty());
   const auto retried = store.value()->begin(descriptor);
   ASSERT_TRUE(retried.ok()) << retried.error().message;
-  EXPECT_TRUE(retried.value()
-                  ->appendManualRecords("ledger", manualTradingRecords())
-                  .ok());
+  EXPECT_TRUE(
+      retried.value()->appendTradingRecords("ledger", tradingRecords()).ok());
 }
 
 TEST_F(ResultStoreFixture, schemaFourInterruptedRecoveryRetriesSqlFailures) {
   using namespace bte::results;
   using bte::results::testing::FailurePoint;
-  const auto records = manualTradingRecords();
+  const auto records = tradingRecords();
   const std::array faultCounts{
       std::pair{FailurePoint::databaseOpen, 4U},
       std::pair{FailurePoint::sqlExecution, 6U},
@@ -3340,16 +3336,16 @@ TEST_F(ResultStoreFixture, schemaFourInterruptedRecoveryRetriesSqlFailures) {
       const auto label = std::to_string(static_cast<int>(point)) + "-" +
                          std::to_string(occurrence);
       SCOPED_TRACE(label);
-      const auto directory = root_ / ("ManualRecovery-" + label);
+      const auto directory = root_ / ("TradingRecovery-" + label);
       std::string resultId;
       {
         const auto store = ResultStore::open(directory, root_ / "Data");
         ASSERT_TRUE(store.ok()) << store.error().message;
-        const auto writer = store.value()->begin(manualTradingDescriptor());
+        const auto writer = store.value()->begin(tradingDescriptor());
         ASSERT_TRUE(writer.ok()) << writer.error().message;
         resultId = writer.value()->resultId();
         ASSERT_TRUE(
-            writer.value()->appendManualRecords("ledger", records).ok());
+            writer.value()->appendTradingRecords("ledger", records).ok());
       }
       bte::results::testing::failAfter(point, occurrence);
       const auto recovered = ResultStore::open(directory, root_ / "Data");
@@ -3366,8 +3362,8 @@ TEST_F(ResultStoreFixture, schemaFourInterruptedRecoveryRetriesSqlFailures) {
       const auto draft = retried.value()->openDraftWithData(resultId);
       ASSERT_TRUE(draft.ok()) << draft.error().message;
       EXPECT_EQ(draft.value().result.status, RunStatus::interrupted);
-      ASSERT_EQ(draft.value().result.manualRecords.size(), 2U);
-      EXPECT_EQ(draft.value().result.manualRecords.front(), records.front());
+      ASSERT_EQ(draft.value().result.tradingRecords.size(), 2U);
+      EXPECT_EQ(draft.value().result.tradingRecords.front(), records.front());
     }
   }
 }
@@ -3380,22 +3376,22 @@ TEST_F(ResultStoreFixture,
   {
     auto store = ResultStore::open(directory, root_ / "Data");
     ASSERT_TRUE(store.ok()) << store.error().message;
-    auto writer = store.value()->begin(manualTradingDescriptor());
+    auto writer = store.value()->begin(tradingDescriptor());
     ASSERT_TRUE(writer.ok()) << writer.error().message;
     resultId = writer.value()->resultId();
-    auto records = manualTradingRecords();
+    auto records = tradingRecords();
     ASSERT_TRUE(writer.value()
-                    ->appendManualRecords("checkpoint", {records.front()})
+                    ->appendTradingRecords("checkpoint", {records.front()})
                     .ok());
-    const ManualTradingRecord acceptedAction{
+    const TradingRecord acceptedAction{
         .sequence = 1,
         .timestamp = records.front().timestamp,
         .payload =
-            ManualTradingActionRecord{
+            TradingActionRecord{
                 .actionOrdinal = 0,
                 .sourceBarIndex = 0,
                 .effectiveBarIndex = 1,
-                .kind = ManualTradingActionKind::buyShares,
+                .kind = TradingActionKind::buyShares,
                 .orderId = "pending-buy",
                 .side = OrderSide::buy,
                 .quantityShares = 5,
@@ -3404,7 +3400,7 @@ TEST_F(ResultStoreFixture,
             },
     };
     ASSERT_TRUE(writer.value()
-                    ->appendManualRecords("accepted-action", {acceptedAction})
+                    ->appendTradingRecords("accepted-action", {acceptedAction})
                     .ok());
   }
 
@@ -3413,18 +3409,17 @@ TEST_F(ResultStoreFixture,
   EXPECT_TRUE(recovered.value()->recoveryNotices().empty());
   const auto draft = recovered.value()->openDraftWithData(resultId);
   ASSERT_TRUE(draft.ok()) << draft.error().message;
-  const auto &ledger = draft.value().result.manualRecords;
+  const auto &ledger = draft.value().result.tradingRecords;
   ASSERT_EQ(ledger.size(), 4U);
+  EXPECT_TRUE(std::holds_alternative<TradingActionRecord>(ledger[1].payload));
   EXPECT_TRUE(
-      std::holds_alternative<ManualTradingActionRecord>(ledger[1].payload));
-  EXPECT_TRUE(
-      std::holds_alternative<ManualTradingPortfolioRecord>(ledger[2].payload));
-  EXPECT_EQ(std::get<ManualTradingPortfolioRecord>(ledger[2].payload),
-            std::get<ManualTradingPortfolioRecord>(ledger[0].payload));
-  ASSERT_TRUE(std::holds_alternative<ManualTradingTerminalRecord>(
-      ledger.back().payload));
-  EXPECT_EQ(std::get<ManualTradingTerminalRecord>(ledger.back().payload).reason,
-            ManualTradingTerminalReason::interrupted);
+      std::holds_alternative<TradingPortfolioRecord>(ledger[2].payload));
+  EXPECT_EQ(std::get<TradingPortfolioRecord>(ledger[2].payload),
+            std::get<TradingPortfolioRecord>(ledger[0].payload));
+  ASSERT_TRUE(
+      std::holds_alternative<TradingTerminalRecord>(ledger.back().payload));
+  EXPECT_EQ(std::get<TradingTerminalRecord>(ledger.back().payload).reason,
+            TradingTerminalReason::interrupted);
 }
 
 TEST_F(ResultStoreFixture,

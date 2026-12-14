@@ -26,7 +26,7 @@ public:
 
 signals:
   void openResultInReplay(const QString &resultId);
-  void openManualTradingSession(const QString &resultId);
+  void openTradingSession(const QString &resultId);
   void resultMovedToTrash(const QString &resultId);
 
 private:

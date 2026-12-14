@@ -4,7 +4,7 @@
 
 namespace bte::frontend {
 
-// Serializes Engine execution shared by Backtest and Manual Trading.
+// Serializes Engine execution shared by Backtest and Simulated Trading.
 class ExecutionSlot final {
 public:
   [[nodiscard]] bool tryAcquire(const void *owner) {

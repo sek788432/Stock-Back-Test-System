@@ -27,12 +27,12 @@ canonical identity.
   canonical.
 - Apply the completed-bar protocol to the implemented single-symbol starter
   and selectable Engine paths. Do not claim general multi-symbol execution.
-- Do not add Manual Trading records to schema 2/3. Schema 4 adds the separate
-  typed Manual Trading event stream and follows the same lease, pin-before-
+- Do not add Simulated Trading records to schema 2/3. Schema 4 adds the separate
+  typed Simulated Trading event stream and follows the same lease, pin-before-
   visibility, transactional commit and committed-prefix recovery guarantees
   specified in §10 of this document.
 - No resume-from-crash execution, official session calendar or provider
-  integration is introduced by the Manual Trading schema.
+  integration is introduced by the Simulated Trading schema.
 - Preserve legacy unleased Staging and report it. Do not auto-delete, move,
   quarantine, finalize or release its references.
 - Concurrent supported processes must all use this protocol. It cannot prevent
@@ -366,14 +366,14 @@ application use covers Save, Save & Replay, relaunch, Results lifecycle, and
 long-range Hourly/Daily presentation. Automated fault tests cover recovery and
 preservation paths.
 
-## 10. Manual Trading schema 4
+## 10. Simulated Trading schema 4
 
 **Status:** Implemented limited slice; automated and manual acceptance evidence
-is recorded in §9 and the Manual Trading implementation commits. The supported
+is recorded in §9 and the Simulated Trading implementation commits. The supported
 scope and exclusions are listed in the product spec. Multi-symbol, short-sale,
 and non-hourly execution remain outside this implementation.
 
-Manual Trading uses Result schema 4. Schemas 2 and 3 retain their current
+Simulated Trading uses Result schema 4. Schemas 2 and 3 retain their current
 tables, validators, canonical hash frames, saved files, and migration behavior.
 Schema 4 is not inferred from a schema-2/3 artifact and those schemas are never
 rewritten in place.
@@ -479,9 +479,9 @@ committed prefix and never starts Engine.
 
 ### 10.3 Review routing and blind presentation
 
-Schema 4 routes to Manual Trading's read-only Sessions review. Generic Backtest
-Replay rejects schema 4 before rendering. Shared Results rows may show a Manual
-Trading type label, but blind rows do not expose absolute timestamps, raw event
+Schema 4 routes to Simulated Trading's read-only Sessions review. Generic Backtest
+Replay rejects schema 4 before rendering. Shared Results rows may show a
+Simulated Trading type label, but blind rows do not expose absolute timestamps, raw event
 JSON, source ranges, or unmasked tooltips. Review constructs candles only from
 the committed prefix and pinned spans.
 

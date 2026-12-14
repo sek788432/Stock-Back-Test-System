@@ -111,14 +111,14 @@ struct ResultCapabilities {
   bool operator==(const ResultCapabilities &) const = default;
 };
 
-enum class ManualTradingStartMode : std::uint8_t {
+enum class TradingStartMode : std::uint8_t {
   selectedDate,
   randomDayBlind,
 };
 
-struct ManualTradingDescriptor final {
+struct TradingDescriptor final {
   std::uint32_t modeVersion = 1;
-  ManualTradingStartMode startMode = ManualTradingStartMode::selectedDate;
+  TradingStartMode startMode = TradingStartMode::selectedDate;
   std::uint64_t resolvedStartBarIndex = 0;
   core::Timestamp resolvedStartTimestamp;
   std::int64_t initialCapitalMicrodollars = 0;
@@ -126,10 +126,10 @@ struct ManualTradingDescriptor final {
   std::string pricePolicy = "retail-zero-fee-1bp-adverse";
   std::string numericPolicy = "fixed-point-v1";
 
-  bool operator==(const ManualTradingDescriptor &) const = default;
+  bool operator==(const TradingDescriptor &) const = default;
 };
 
-enum class ManualTradingActionKind : std::uint8_t {
+enum class TradingActionKind : std::uint8_t {
   buyShares,
   buyCashPercent,
   cancelOrder,
@@ -139,11 +139,11 @@ enum class ManualTradingActionKind : std::uint8_t {
   endSession,
 };
 
-struct ManualTradingActionRecord final {
+struct TradingActionRecord final {
   std::uint64_t actionOrdinal = 0;
   std::uint64_t sourceBarIndex = 0;
   std::uint64_t effectiveBarIndex = 0;
-  ManualTradingActionKind kind = ManualTradingActionKind::buyShares;
+  TradingActionKind kind = TradingActionKind::buyShares;
   std::optional<std::string> orderId;
   std::optional<OrderSide> side;
   std::optional<std::int64_t> quantityShares;
@@ -151,41 +151,41 @@ struct ManualTradingActionRecord final {
   std::optional<std::int64_t> stopLossNanodollars;
   std::optional<std::int64_t> takeProfitNanodollars;
 
-  bool operator==(const ManualTradingActionRecord &) const = default;
+  bool operator==(const TradingActionRecord &) const = default;
 };
 
-enum class ManualTradingOrderRole : std::uint8_t {
+enum class TradingOrderRole : std::uint8_t {
   entry,
   discretionaryExit,
   stopLoss,
   takeProfit,
 };
 
-enum class ManualTradingOrderType : std::uint8_t { market, stop, limit };
-enum class ManualTradingOrderStatus : std::uint8_t {
+enum class TradingOrderType : std::uint8_t { market, stop, limit };
+enum class TradingOrderStatus : std::uint8_t {
   working,
   filled,
   canceled,
   rejected,
 };
 
-struct ManualTradingOrderRecord final {
+struct TradingOrderRecord final {
   std::string orderId;
   std::uint64_t revision = 0;
   std::optional<std::string> ocoGroupId = std::nullopt;
   std::optional<std::string> replacesOrderId;
-  ManualTradingOrderRole role = ManualTradingOrderRole::entry;
+  TradingOrderRole role = TradingOrderRole::entry;
   OrderSide side = OrderSide::none;
-  ManualTradingOrderType type = ManualTradingOrderType::market;
+  TradingOrderType type = TradingOrderType::market;
   std::optional<std::int64_t> quantityShares;
   std::uint64_t activationBarIndex = 0;
-  ManualTradingOrderStatus status = ManualTradingOrderStatus::working;
+  TradingOrderStatus status = TradingOrderStatus::working;
   std::optional<std::string> reason;
 
-  bool operator==(const ManualTradingOrderRecord &) const = default;
+  bool operator==(const TradingOrderRecord &) const = default;
 };
 
-enum class ManualTradingFillReason : std::uint8_t {
+enum class TradingFillReason : std::uint8_t {
   nextBarOpen,
   stopOpenGap,
   stopTouch,
@@ -193,7 +193,7 @@ enum class ManualTradingFillReason : std::uint8_t {
   targetTouch,
 };
 
-struct ManualTradingFillRecord final {
+struct TradingFillRecord final {
   std::string fillId;
   std::string orderId;
   std::uint64_t sourceBarIndex = 0;
@@ -203,12 +203,12 @@ struct ManualTradingFillRecord final {
   std::int64_t notionalMicrodollars = 0;
   std::int64_t feeMicrodollars = 0;
   std::int64_t slippageMicrodollars = 0;
-  ManualTradingFillReason reason = ManualTradingFillReason::nextBarOpen;
+  TradingFillReason reason = TradingFillReason::nextBarOpen;
 
-  bool operator==(const ManualTradingFillRecord &) const = default;
+  bool operator==(const TradingFillRecord &) const = default;
 };
 
-struct ManualTradingPortfolioRecord final {
+struct TradingPortfolioRecord final {
   std::uint64_t sourceBarIndex = 0;
   std::int64_t cashMicrodollars = 0;
   std::int64_t positionShares = 0;
@@ -221,18 +221,18 @@ struct ManualTradingPortfolioRecord final {
   std::int64_t totalPnlMicrodollars = 0;
   std::int64_t returnPartsPerBillion = 0;
 
-  bool operator==(const ManualTradingPortfolioRecord &) const = default;
+  bool operator==(const TradingPortfolioRecord &) const = default;
 };
 
-struct ManualTradingWarningRecord final {
+struct TradingWarningRecord final {
   std::uint64_t sourceBarIndex = 0;
   std::string code;
   std::string text;
 
-  bool operator==(const ManualTradingWarningRecord &) const = default;
+  bool operator==(const TradingWarningRecord &) const = default;
 };
 
-enum class ManualTradingTerminalReason : std::uint8_t {
+enum class TradingTerminalReason : std::uint8_t {
   userEnded,
   dataExhausted,
   interrupted,
@@ -240,24 +240,24 @@ enum class ManualTradingTerminalReason : std::uint8_t {
   failed,
 };
 
-struct ManualTradingTerminalRecord final {
-  ManualTradingTerminalReason reason = ManualTradingTerminalReason::failed;
+struct TradingTerminalRecord final {
+  TradingTerminalReason reason = TradingTerminalReason::failed;
   std::uint64_t finalBarIndex = 0;
 
-  bool operator==(const ManualTradingTerminalRecord &) const = default;
+  bool operator==(const TradingTerminalRecord &) const = default;
 };
 
-using ManualTradingRecordPayload =
-    std::variant<ManualTradingActionRecord, ManualTradingOrderRecord,
-                 ManualTradingFillRecord, ManualTradingPortfolioRecord,
-                 ManualTradingWarningRecord, ManualTradingTerminalRecord>;
+using TradingRecordPayload =
+    std::variant<TradingActionRecord, TradingOrderRecord, TradingFillRecord,
+                 TradingPortfolioRecord, TradingWarningRecord,
+                 TradingTerminalRecord>;
 
-struct ManualTradingRecord final {
+struct TradingRecord final {
   std::uint64_t sequence = 0;
   core::Timestamp timestamp;
-  ManualTradingRecordPayload payload;
+  TradingRecordPayload payload;
 
-  bool operator==(const ManualTradingRecord &) const = default;
+  bool operator==(const TradingRecord &) const = default;
 };
 
 struct RunDescriptor {
@@ -269,7 +269,7 @@ struct RunDescriptor {
   std::string strategyHash;
   data::DataSelectionIdentity dataSelection;
   ResultProvenance provenance{};
-  std::optional<ManualTradingDescriptor> manualTrading = std::nullopt;
+  std::optional<TradingDescriptor> trading = std::nullopt;
 
   bool operator==(const RunDescriptor &) const = default;
 };
@@ -345,8 +345,8 @@ struct OpenedResult {
   FinalSummary summary;
   ResultCapabilities capabilities;
   std::optional<MigrationSourceIdentity> migratedFrom;
-  std::optional<ManualTradingDescriptor> manualTrading = std::nullopt;
-  std::vector<ManualTradingRecord> manualRecords;
+  std::optional<TradingDescriptor> trading = std::nullopt;
+  std::vector<TradingRecord> tradingRecords;
 };
 
 struct OpenedResultWithData {
@@ -387,8 +387,8 @@ public:
   [[nodiscard]] core::Result<void>
   append(const std::vector<CanonicalRecord> &records);
   [[nodiscard]] core::Result<void>
-  appendManualRecords(const std::string &requestId,
-                      const std::vector<ManualTradingRecord> &records);
+  appendTradingRecords(const std::string &requestId,
+                       const std::vector<TradingRecord> &records);
   [[nodiscard]] core::Result<FinalizedResult>
   finalizeDraft(RunStatus status, const FinalSummary &summary,
                 const std::string &terminalReason = {});

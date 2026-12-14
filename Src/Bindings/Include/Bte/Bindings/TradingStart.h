@@ -18,18 +18,18 @@
 
 namespace bte::bindings {
 
-struct ManualTradingData final {
+struct TradingData final {
   std::vector<core::Bar> bars;
   data::DataSelectionIdentity identity;
 };
 
-struct ManualTradingStart final {
+struct TradingStart final {
   std::size_t barIndex = 0;
   std::int64_t utcDayOffset = 0;
-  bool operator==(const ManualTradingStart &) const = default;
+  bool operator==(const TradingStart &) const = default;
 };
 
-struct ManualTradingFill final {
+struct TradingFill final {
   core::Timestamp timestamp;
   bool isBuy = false;
   std::int64_t quantityShares = 0;
@@ -37,7 +37,7 @@ struct ManualTradingFill final {
   std::int64_t amountMicrodollars = 0;
 };
 
-struct ManualTradingAccount final {
+struct TradingAccount final {
   std::int64_t cashMicrodollars = 0;
   std::int64_t equityMicrodollars = 0;
   std::int64_t positionShares = 0;
@@ -60,41 +60,41 @@ struct ManualTradingAccount final {
   std::size_t currentBarIndex = 0;
   bool lastOrderRejectedInsufficientCash = false;
   bool hasNextBar = false;
-  std::vector<ManualTradingFill> fills;
+  std::vector<TradingFill> fills;
 };
 
-struct ManualTradingSavedSession final {
+struct TradingSavedSession final {
   results::ResultSummary summary;
   bool isDraft = false;
 };
 
-struct ManualTradingSessionReview final {
+struct TradingSessionReview final {
   results::OpenedResultWithData opened;
   bool isDraft = false;
 };
 
-class ManualTradingSession final {
+class TradingSession final {
 private:
   struct Impl;
 
 public:
-  explicit ManualTradingSession(std::unique_ptr<Impl> impl);
-  ~ManualTradingSession();
-  ManualTradingSession(const ManualTradingSession &) = delete;
-  ManualTradingSession &operator=(const ManualTradingSession &) = delete;
-  ManualTradingSession(ManualTradingSession &&) = delete;
-  ManualTradingSession &operator=(ManualTradingSession &&) = delete;
+  explicit TradingSession(std::unique_ptr<Impl> impl);
+  ~TradingSession();
+  TradingSession(const TradingSession &) = delete;
+  TradingSession &operator=(const TradingSession &) = delete;
+  TradingSession(TradingSession &&) = delete;
+  TradingSession &operator=(TradingSession &&) = delete;
 
-  [[nodiscard]] static core::Result<std::unique_ptr<ManualTradingSession>>
+  [[nodiscard]] static core::Result<std::unique_ptr<TradingSession>>
   start(std::vector<core::Bar> bars, std::size_t startBarIndex,
         std::int64_t initialCapitalMicrodollars);
-  [[nodiscard]] static core::Result<std::unique_ptr<ManualTradingSession>>
+  [[nodiscard]] static core::Result<std::unique_ptr<TradingSession>>
   startRecorded(std::vector<core::Bar> bars, std::size_t startBarIndex,
                 std::int64_t initialCapitalMicrodollars,
                 const std::filesystem::path &resultStore,
                 const std::filesystem::path &dataStore,
                 const data::DataSelectionIdentity &identity, std::string symbol,
-                results::ManualTradingStartMode startMode);
+                results::TradingStartMode startMode);
   [[nodiscard]] core::Result<void> buy(std::int64_t quantityShares);
   [[nodiscard]] core::Result<void>
   buyByCashPercent(std::int32_t percentBasisPoints);
@@ -103,55 +103,54 @@ public:
   [[nodiscard]] core::Result<void>
   setProtection(std::optional<std::int64_t> stopLossNanodollars,
                 std::optional<std::int64_t> takeProfitNanodollars);
-  [[nodiscard]] core::Result<ManualTradingAccount> advance();
-  [[nodiscard]] core::Result<ManualTradingAccount> end();
+  [[nodiscard]] core::Result<TradingAccount> advance();
+  [[nodiscard]] core::Result<TradingAccount> end();
   [[nodiscard]] core::Result<results::FinalizedResult> save();
   [[nodiscard]] core::Result<void> discard();
   [[nodiscard]] const std::string &resultId() const noexcept;
-  [[nodiscard]] ManualTradingAccount snapshot() const;
+  [[nodiscard]] TradingAccount snapshot() const;
   [[nodiscard]] bool persistenceFailed() const noexcept;
 
 private:
   std::unique_ptr<Impl> impl_;
 };
 
-struct ManualTradingDataRequest final {
+struct TradingDataRequest final {
   std::filesystem::path dataStore;
   std::string snapshotId;
   std::string symbol;
 };
 
-[[nodiscard]] core::Result<ManualTradingData>
-loadManualTradingData(const ManualTradingDataRequest &request,
-                      const core::CancellationToken &cancellation = {});
+[[nodiscard]] core::Result<TradingData>
+loadTradingData(const TradingDataRequest &request,
+                const core::CancellationToken &cancellation = {});
 
-[[nodiscard]] core::Result<std::vector<ManualTradingSavedSession>>
-listManualTradingSessions(const std::filesystem::path &resultStore,
-                          const std::filesystem::path &dataStore,
-                          const core::CancellationToken &cancellation = {});
+[[nodiscard]] core::Result<std::vector<TradingSavedSession>>
+listTradingSessions(const std::filesystem::path &resultStore,
+                    const std::filesystem::path &dataStore,
+                    const core::CancellationToken &cancellation = {});
 
-[[nodiscard]] core::Result<ManualTradingSessionReview>
-openManualTradingSession(const std::filesystem::path &resultStore,
-                         const std::filesystem::path &dataStore,
-                         const std::string &resultId,
-                         const core::CancellationToken &cancellation = {});
+[[nodiscard]] core::Result<TradingSessionReview>
+openTradingSession(const std::filesystem::path &resultStore,
+                   const std::filesystem::path &dataStore,
+                   const std::string &resultId,
+                   const core::CancellationToken &cancellation = {});
 
 [[nodiscard]] core::Result<results::FinalizedResult>
-publishManualTradingDraft(const std::filesystem::path &resultStore,
-                          const std::filesystem::path &dataStore,
-                          const std::string &resultId);
+publishTradingDraft(const std::filesystem::path &resultStore,
+                    const std::filesystem::path &dataStore,
+                    const std::string &resultId);
 
 [[nodiscard]] core::Result<void>
-discardManualTradingDraft(const std::filesystem::path &resultStore,
-                          const std::filesystem::path &dataStore,
-                          const std::string &resultId);
+discardTradingDraft(const std::filesystem::path &resultStore,
+                    const std::filesystem::path &dataStore,
+                    const std::string &resultId);
 
-[[nodiscard]] core::Result<ManualTradingStart>
-resolveManualTradingDate(std::span<const core::Bar> bars,
-                         core::Timestamp requestedUtcDate);
+[[nodiscard]] core::Result<TradingStart>
+resolveTradingDate(std::span<const core::Bar> bars,
+                   core::Timestamp requestedUtcDate);
 
-[[nodiscard]] core::Result<ManualTradingStart>
-chooseRandomManualTradingDay(std::span<const core::Bar> bars,
-                             std::uint64_t seed);
+[[nodiscard]] core::Result<TradingStart>
+chooseRandomTradingDay(std::span<const core::Bar> bars, std::uint64_t seed);
 
 } // namespace bte::bindings

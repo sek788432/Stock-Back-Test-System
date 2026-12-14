@@ -1,4 +1,4 @@
-#include "Bte/Bindings/ManualTradingIndicators.h"
+#include "Bte/Bindings/TradingIndicators.h"
 
 #include <gtest/gtest.h>
 
@@ -34,14 +34,14 @@ std::vector<bte::core::Bar> makeBars(const int count) {
 
 } // namespace
 
-TEST(ManualTradingIndicatorsTest,
+TEST(TradingIndicatorsTest,
      LateOverlayUsesFixedSeedAndStreamsOnlyTheNextReachedBar) {
   const auto bars = makeBars(40);
-  auto session = bte::bindings::ManualTradingIndicators::start(bars, 25U, 22U);
+  auto session = bte::bindings::TradingIndicators::start(bars, 25U, 22U);
   ASSERT_TRUE(session.ok()) << session.error().message;
 
   const auto seeded =
-      session.value()->enable(bte::bindings::ManualIndicatorId::sma20);
+      session.value()->enable(bte::bindings::TradingIndicatorId::sma20);
   ASSERT_TRUE(seeded.ok()) << seeded.error().message;
   ASSERT_EQ(seeded.value().size(), 4U);
   EXPECT_EQ(seeded.value().front().timestamp, bars[22].ts);
@@ -56,19 +56,19 @@ TEST(ManualTradingIndicatorsTest,
   EXPECT_DOUBLE_EQ(next.value().front().value, 10.0 + 16.5);
 }
 
-TEST(ManualTradingIndicatorsTest,
+TEST(TradingIndicatorsTest,
      MultiOutputIndicatorsKeepOneOutputPointPerLineAndCanBeRebuilt) {
   const auto bars = makeBars(60);
-  auto session = bte::bindings::ManualTradingIndicators::start(bars, 59U, 60U);
+  auto session = bte::bindings::TradingIndicators::start(bars, 59U, 60U);
   ASSERT_TRUE(session.ok());
 
   const auto macd =
-      session.value()->enable(bte::bindings::ManualIndicatorId::macd);
+      session.value()->enable(bte::bindings::TradingIndicatorId::macd);
   ASSERT_TRUE(macd.ok());
   ASSERT_FALSE(macd.value().empty());
-  for (const auto output : {bte::bindings::ManualIndicatorOutput::value,
-                            bte::bindings::ManualIndicatorOutput::signal,
-                            bte::bindings::ManualIndicatorOutput::histogram}) {
+  for (const auto output : {bte::bindings::TradingIndicatorOutput::value,
+                            bte::bindings::TradingIndicatorOutput::signal,
+                            bte::bindings::TradingIndicatorOutput::histogram}) {
     EXPECT_GT(std::ranges::count_if(macd.value(),
                                     [output](const auto &point) {
                                       return point.output == output;
@@ -76,25 +76,24 @@ TEST(ManualTradingIndicatorsTest,
               0);
   }
   EXPECT_FALSE(
-      session.value()->enable(bte::bindings::ManualIndicatorId::macd).ok());
-  session.value()->disable(bte::bindings::ManualIndicatorId::macd);
+      session.value()->enable(bte::bindings::TradingIndicatorId::macd).ok());
+  session.value()->disable(bte::bindings::TradingIndicatorId::macd);
   const auto rebuilt =
-      session.value()->enable(bte::bindings::ManualIndicatorId::macd);
+      session.value()->enable(bte::bindings::TradingIndicatorId::macd);
   ASSERT_TRUE(rebuilt.ok());
   EXPECT_EQ(rebuilt.value(), macd.value());
 }
 
-TEST(ManualTradingIndicatorsTest, RejectsInvalidSeedAndStaleBars) {
+TEST(TradingIndicatorsTest, RejectsInvalidSeedAndStaleBars) {
   auto bars = makeBars(4);
-  EXPECT_FALSE(bte::bindings::ManualTradingIndicators::start({}, 0U).ok());
-  EXPECT_FALSE(bte::bindings::ManualTradingIndicators::start(bars, 4U).ok());
-  EXPECT_FALSE(
-      bte::bindings::ManualTradingIndicators::start(bars, 2U, 0U).ok());
-  auto session = bte::bindings::ManualTradingIndicators::start(bars, 2U);
+  EXPECT_FALSE(bte::bindings::TradingIndicators::start({}, 0U).ok());
+  EXPECT_FALSE(bte::bindings::TradingIndicators::start(bars, 4U).ok());
+  EXPECT_FALSE(bte::bindings::TradingIndicators::start(bars, 2U, 0U).ok());
+  auto session = bte::bindings::TradingIndicators::start(bars, 2U);
   ASSERT_TRUE(session.ok());
   EXPECT_FALSE(session.value()->advance(bars[2]).ok());
   const auto unknown = session.value()->enable(
-      static_cast<bte::bindings::ManualIndicatorId>(255));
+      static_cast<bte::bindings::TradingIndicatorId>(255));
   ASSERT_FALSE(unknown.ok());
   EXPECT_EQ(unknown.error().code, bte::core::ErrorCode::invalidArgument);
   auto invalid = bars[3];
@@ -103,15 +102,15 @@ TEST(ManualTradingIndicatorsTest, RejectsInvalidSeedAndStaleBars) {
   EXPECT_TRUE(session.value()->advance(bars[3]).ok());
 
   bars[2].ts = bars[1].ts;
-  const auto repeated = bte::bindings::ManualTradingIndicators::start(bars, 2U);
+  const auto repeated = bte::bindings::TradingIndicators::start(bars, 2U);
   ASSERT_FALSE(repeated.ok());
   EXPECT_EQ(repeated.error().code, bte::core::ErrorCode::invalidArgument);
   bars[2] = invalid;
-  EXPECT_FALSE(bte::bindings::ManualTradingIndicators::start(bars, 2U).ok());
+  EXPECT_FALSE(bte::bindings::TradingIndicators::start(bars, 2U).ok());
 }
 
-TEST(ManualTradingIndicatorsTest, RejectsAnUnrepresentableIndicatorOutput) {
-  using bte::bindings::ManualIndicatorId;
+TEST(TradingIndicatorsTest, RejectsAnUnrepresentableIndicatorOutput) {
+  using bte::bindings::TradingIndicatorId;
   auto bars = makeBars(20);
   constexpr auto huge = std::numeric_limits<double>::max();
   for (std::size_t index = 10; index < bars.size(); ++index) {
@@ -121,16 +120,17 @@ TEST(ManualTradingIndicatorsTest, RejectsAnUnrepresentableIndicatorOutput) {
     bar.low = huge;
     bar.close = huge;
   }
-  auto seeded = bte::bindings::ManualTradingIndicators::start(bars, 19U);
+  auto seeded = bte::bindings::TradingIndicators::start(bars, 19U);
   ASSERT_TRUE(seeded.ok());
-  const auto failed = seeded.value()->enable(ManualIndicatorId::bollinger20);
+  const auto failed = seeded.value()->enable(TradingIndicatorId::bollinger20);
   ASSERT_FALSE(failed.ok());
   EXPECT_EQ(failed.error().code, bte::core::ErrorCode::invalidArgument);
-  EXPECT_TRUE(seeded.value()->enable(ManualIndicatorId::sma20).ok());
+  EXPECT_TRUE(seeded.value()->enable(TradingIndicatorId::sma20).ok());
 
-  auto streaming = bte::bindings::ManualTradingIndicators::start(bars, 18U);
+  auto streaming = bte::bindings::TradingIndicators::start(bars, 18U);
   ASSERT_TRUE(streaming.ok());
-  const auto warmed = streaming.value()->enable(ManualIndicatorId::bollinger20);
+  const auto warmed =
+      streaming.value()->enable(TradingIndicatorId::bollinger20);
   ASSERT_TRUE(warmed.ok());
   EXPECT_TRUE(warmed.value().empty());
   const auto advanced = streaming.value()->advance(bars.back());
@@ -138,18 +138,17 @@ TEST(ManualTradingIndicatorsTest, RejectsAnUnrepresentableIndicatorOutput) {
   EXPECT_EQ(advanced.error().code, bte::core::ErrorCode::invalidArgument);
 }
 
-TEST(ManualTradingIndicatorsTest,
-     EnabledOverlaysAndOscillatorsTrackReachedBar) {
-  using bte::bindings::ManualIndicatorId;
-  using bte::bindings::ManualIndicatorOutput;
+TEST(TradingIndicatorsTest, EnabledOverlaysAndOscillatorsTrackReachedBar) {
+  using bte::bindings::TradingIndicatorId;
+  using bte::bindings::TradingIndicatorOutput;
 
   const auto bars = makeBars(61);
-  auto session = bte::bindings::ManualTradingIndicators::start(bars, 59U);
+  auto session = bte::bindings::TradingIndicators::start(bars, 59U);
   ASSERT_TRUE(session.ok());
   for (const auto indicator :
-       {ManualIndicatorId::sma50, ManualIndicatorId::ema20,
-        ManualIndicatorId::bollinger20, ManualIndicatorId::rsi14,
-        ManualIndicatorId::stochastic14}) {
+       {TradingIndicatorId::sma50, TradingIndicatorId::ema20,
+        TradingIndicatorId::bollinger20, TradingIndicatorId::rsi14,
+        TradingIndicatorId::stochastic14}) {
     const auto seeded = session.value()->enable(indicator);
     ASSERT_TRUE(seeded.ok());
     ASSERT_FALSE(seeded.value().empty());
@@ -159,8 +158,8 @@ TEST(ManualTradingIndicatorsTest,
   const auto frame = session.value()->advance(bars[60]);
   ASSERT_TRUE(frame.ok());
   ASSERT_EQ(frame.value().size(), 8U);
-  const auto check = [&](ManualIndicatorId indicator,
-                         ManualIndicatorOutput output, double expected) {
+  const auto check = [&](TradingIndicatorId indicator,
+                         TradingIndicatorOutput output, double expected) {
     const auto point =
         std::ranges::find_if(frame.value(), [&](const auto &item) {
           return item.id == indicator && item.output == output;
@@ -169,17 +168,17 @@ TEST(ManualTradingIndicatorsTest,
     EXPECT_EQ(point->timestamp, bars[60].ts);
     EXPECT_NEAR(point->value, expected, 1e-9);
   };
-  check(ManualIndicatorId::sma50, ManualIndicatorOutput::value, 45.5);
-  check(ManualIndicatorId::ema20, ManualIndicatorOutput::value, 60.5);
+  check(TradingIndicatorId::sma50, TradingIndicatorOutput::value, 45.5);
+  check(TradingIndicatorId::ema20, TradingIndicatorOutput::value, 60.5);
   const double deviation = 2.0 * std::sqrt(33.25);
-  check(ManualIndicatorId::bollinger20, ManualIndicatorOutput::upper,
+  check(TradingIndicatorId::bollinger20, TradingIndicatorOutput::upper,
         60.5 + deviation);
-  check(ManualIndicatorId::bollinger20, ManualIndicatorOutput::middle, 60.5);
-  check(ManualIndicatorId::bollinger20, ManualIndicatorOutput::lower,
+  check(TradingIndicatorId::bollinger20, TradingIndicatorOutput::middle, 60.5);
+  check(TradingIndicatorId::bollinger20, TradingIndicatorOutput::lower,
         60.5 - deviation);
-  check(ManualIndicatorId::rsi14, ManualIndicatorOutput::value, 100.0);
-  check(ManualIndicatorId::stochastic14, ManualIndicatorOutput::percentK,
+  check(TradingIndicatorId::rsi14, TradingIndicatorOutput::value, 100.0);
+  check(TradingIndicatorId::stochastic14, TradingIndicatorOutput::percentK,
         100.0 * 14.0 / 15.0);
-  check(ManualIndicatorId::stochastic14, ManualIndicatorOutput::percentD,
+  check(TradingIndicatorId::stochastic14, TradingIndicatorOutput::percentD,
         100.0 * 14.0 / 15.0);
 }

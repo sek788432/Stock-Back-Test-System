@@ -1,14 +1,14 @@
 #include "MainWindow.h"
 
-#include "Bte/Bindings/ManualTradingStart.h"
 #include "Bte/Bindings/ResultReplay.h"
+#include "Bte/Bindings/TradingStart.h"
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Frontend/BacktestTab.h"
 #include "Bte/Frontend/ExecutionSlot.h"
-#include "Bte/Frontend/ManualTradingTab.h"
 #include "Bte/Frontend/ReplayTab.h"
 #include "Bte/Frontend/ResultsTab.h"
 #include "Bte/Frontend/StrategyTab.h"
+#include "Bte/Frontend/TradingTab.h"
 
 #include "ColorContrastTest.h"
 #include "ResultStoreTestHooks.h"
@@ -68,10 +68,10 @@ private slots:
   void backtestControlsStayClusteredInTallApplicationWindow();
   void strategyPrimaryActionMeetsContrastTargetsInsideAppShell();
   void exposesOnlyApprovedApplicationPages();
-  void manualTradingPageExposesStartAndPlaybackControls();
-  void manualTradingShowsProtectiveFillAndReopensBlindHistory();
-  void manualTradingRecoversCommittedCheckpointAfterWriteFailure();
-  void manualTradingWorkspaceKeepsChartDominantAtCompactDesktopSize();
+  void tradingPageExposesStartAndPlaybackControls();
+  void tradingShowsProtectiveFillAndReopensBlindHistory();
+  void tradingRecoversCommittedCheckpointAfterWriteFailure();
+  void tradingWorkspaceKeepsChartDominantAtCompactDesktopSize();
   void shellShowsOnlyActionableMenuAndNoStaticStatus();
   void applicationQuitUsesCloseGuard();
   void libraryPagesExplainCurrentDeliveryStatus();
@@ -361,9 +361,9 @@ void MainWindowTest::exposesOnlyApprovedApplicationPages() {
 
   const auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
   QVERIFY(tabs != nullptr);
-  const auto expectedTabs = std::array{QString{"Script"}, QString{"Backtest"},
-                                       QString{"Manual Trading"},
-                                       QString{"Results"}, QString{"Replay"}};
+  const auto expectedTabs =
+      std::array{QString{"Script"}, QString{"Backtest"}, QString{"Trading"},
+                 QString{"Results"}, QString{"Replay"}};
 
   QCOMPARE(tabs->count(), static_cast<int>(expectedTabs.size()));
   for (auto index = 0; index < tabs->count(); ++index) {
@@ -372,42 +372,45 @@ void MainWindowTest::exposesOnlyApprovedApplicationPages() {
   }
 }
 
-void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
+void MainWindowTest::tradingPageExposesStartAndPlaybackControls() {
   const bte::app::MainWindow window;
   const auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
   QVERIFY(tabs != nullptr);
-  auto *manual =
-      window.findChild<bte::frontend::ManualTradingTab *>("manualTradingTab");
-  QVERIFY(manual != nullptr);
-  QVERIFY(tabs->indexOf(manual) >= 0);
-  auto *manualSymbol =
-      manual->findChild<QComboBox *>("manualTradingSymbolCombo");
+  auto *tradingTab =
+      window.findChild<bte::frontend::TradingTab *>("tradingTab");
+  QVERIFY(tradingTab != nullptr);
+  QVERIFY(tabs->indexOf(tradingTab) >= 0);
+  const auto *title = tradingTab->findChild<QLabel *>("tradingPageTitle");
+  QVERIFY(title != nullptr);
+  QCOMPARE(title->text(), QString{"Simulated Trading"});
+  auto *tradingSymbol =
+      tradingTab->findChild<QComboBox *>("tradingSymbolCombo");
   auto *backtestSymbol = window.findChild<QComboBox *>("backtestSymbolCombo");
-  QVERIFY(manualSymbol != nullptr);
+  QVERIFY(tradingSymbol != nullptr);
   QVERIFY(backtestSymbol != nullptr);
-  QCOMPARE(manualSymbol->model(), backtestSymbol->model());
-  backtestSymbol->addItem("TEST_MANUAL_SYMBOL");
-  QVERIFY(manualSymbol->findText("TEST_MANUAL_SYMBOL") >= 0);
-  QVERIFY(manual->findChild<QDateEdit *>("manualTradingStartDateEdit") !=
+  QCOMPARE(tradingSymbol->model(), backtestSymbol->model());
+  backtestSymbol->addItem("TEST_TRADING_SYMBOL");
+  QVERIFY(tradingSymbol->findText("TEST_TRADING_SYMBOL") >= 0);
+  QVERIFY(tradingTab->findChild<QDateEdit *>("tradingStartDateEdit") !=
           nullptr);
-  QVERIFY(manual->findChild<QPushButton *>("manualTradingSelectDateButton") !=
+  QVERIFY(tradingTab->findChild<QPushButton *>("tradingSelectDateButton") !=
           nullptr);
-  QVERIFY(manual->findChild<QPushButton *>("manualTradingRandomDayButton") !=
+  QVERIFY(tradingTab->findChild<QPushButton *>("tradingRandomDayButton") !=
           nullptr);
-  QVERIFY(manual->findChild<QPushButton *>("manualTradingSessionsButton") !=
+  QVERIFY(tradingTab->findChild<QPushButton *>("tradingSessionsButton") !=
           nullptr);
-  QVERIFY(manual->findChild<QPushButton *>("manualTradingNewSessionButton") !=
+  QVERIFY(tradingTab->findChild<QPushButton *>("tradingNewSessionButton") !=
           nullptr);
-  QVERIFY(manual->findChild<QPushButton *>("manualTradingSaveSessionButton") !=
+  QVERIFY(tradingTab->findChild<QPushButton *>("tradingSaveSessionButton") !=
           nullptr);
-  QVERIFY(manual->findChild<QPushButton *>(
-              "manualTradingDiscardSessionButton") != nullptr);
-  QVERIFY(manual->findChild<QPushButton *>("manualTradingRevealDateButton") !=
+  QVERIFY(tradingTab->findChild<QPushButton *>("tradingDiscardSessionButton") !=
           nullptr);
-  QVERIFY(manual->findChild<QPushButton *>("manualTradingEndSessionButton") !=
+  QVERIFY(tradingTab->findChild<QPushButton *>("tradingRevealDateButton") !=
+          nullptr);
+  QVERIFY(tradingTab->findChild<QPushButton *>("tradingEndSessionButton") !=
           nullptr);
   const auto *indicators =
-      manual->findChild<QToolButton *>("manualTradingIndicatorsButton");
+      tradingTab->findChild<QToolButton *>("tradingIndicatorsButton");
   QVERIFY(indicators != nullptr);
   QVERIFY(indicators->menu() != nullptr);
   const auto indicatorActions = indicators->menu()->actions();
@@ -415,49 +418,44 @@ void MainWindowTest::manualTradingPageExposesStartAndPlaybackControls() {
   QVERIFY(
       std::all_of(indicatorActions.begin(), indicatorActions.end(),
                   [](const auto *action) { return action->isCheckable(); }));
-  QVERIFY(manual->findChild<QDoubleSpinBox *>("manualTradingCapitalSpinBox") !=
+  QVERIFY(tradingTab->findChild<QDoubleSpinBox *>("tradingCapitalSpinBox") !=
           nullptr);
-  QVERIFY(manual->findChild<QSpinBox *>("manualTradingQuantitySpinBox") !=
+  QVERIFY(tradingTab->findChild<QSpinBox *>("tradingQuantitySpinBox") !=
           nullptr);
-  QVERIFY(manual->findChild<QComboBox *>("manualTradingSizeModeCombo") !=
+  QVERIFY(tradingTab->findChild<QComboBox *>("tradingSizeModeCombo") !=
           nullptr);
-  QVERIFY(manual->findChild<QDoubleSpinBox *>(
-              "manualTradingCashPercentSpinBox") != nullptr);
-  QVERIFY(manual->findChild<QPushButton *>("manualTradingBuyButton") !=
+  QVERIFY(tradingTab->findChild<QDoubleSpinBox *>(
+              "tradingCashPercentSpinBox") != nullptr);
+  QVERIFY(tradingTab->findChild<QPushButton *>("tradingBuyButton") != nullptr);
+  QVERIFY(tradingTab->findChild<QPushButton *>("tradingCloseButton") !=
           nullptr);
-  QVERIFY(manual->findChild<QPushButton *>("manualTradingCloseButton") !=
+  QVERIFY(tradingTab->findChild<QPushButton *>("tradingCancelOrderButton") !=
           nullptr);
-  QVERIFY(manual->findChild<QPushButton *>("manualTradingCancelOrderButton") !=
+  QVERIFY(tradingTab->findChild<QDoubleSpinBox *>("tradingStopLossSpinBox") !=
           nullptr);
-  QVERIFY(manual->findChild<QDoubleSpinBox *>("manualTradingStopLossSpinBox") !=
+  QVERIFY(tradingTab->findChild<QDoubleSpinBox *>("tradingTakeProfitSpinBox") !=
           nullptr);
-  QVERIFY(manual->findChild<QDoubleSpinBox *>(
-              "manualTradingTakeProfitSpinBox") != nullptr);
-  QVERIFY(manual->findChild<QPushButton *>(
-              "manualTradingSetProtectionButton") != nullptr);
-  QVERIFY(manual->findChild<QLabel *>("manualTradingAccountSummary") !=
+  QVERIFY(tradingTab->findChild<QPushButton *>("tradingSetProtectionButton") !=
           nullptr);
-  QVERIFY(manual->findChild<QTabWidget *>("manualTradingHistoryTabs") !=
+  QVERIFY(tradingTab->findChild<QLabel *>("tradingAccountSummary") != nullptr);
+  QVERIFY(tradingTab->findChild<QTabWidget *>("tradingHistoryTabs") != nullptr);
+  QVERIFY(tradingTab->findChild<QTableWidget *>("tradingOrdersTable") !=
           nullptr);
-  QVERIFY(manual->findChild<QTableWidget *>("manualTradingOrdersTable") !=
+  QVERIFY(tradingTab->findChild<QTableWidget *>("tradingFillsTable") !=
           nullptr);
-  QVERIFY(manual->findChild<QTableWidget *>("manualTradingFillsTable") !=
+  QVERIFY(tradingTab->findChild<QTableWidget *>("tradingClosedTradesTable") !=
           nullptr);
-  QVERIFY(manual->findChild<QTableWidget *>("manualTradingClosedTradesTable") !=
+  QVERIFY(tradingTab->findChild<QTableWidget *>("tradingEquityCurveTable") !=
           nullptr);
-  QVERIFY(manual->findChild<QTableWidget *>("manualTradingEquityCurveTable") !=
-          nullptr);
-  const auto *play =
-      manual->findChild<QPushButton *>("manualTradingPlayButton");
-  const auto *step =
-      manual->findChild<QPushButton *>("manualTradingStepButton");
+  const auto *play = tradingTab->findChild<QPushButton *>("tradingPlayButton");
+  const auto *step = tradingTab->findChild<QPushButton *>("tradingStepButton");
   QVERIFY(play != nullptr);
   QVERIFY(step != nullptr);
   QVERIFY(!play->isEnabled());
   QVERIFY(!step->isEnabled());
 }
 
-void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
+void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   QTemporaryDir storage;
   QVERIFY(storage.isValid());
   const auto root = std::filesystem::path{storage.path().toStdString()};
@@ -488,36 +486,35 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   });
   QVERIFY(snapshot.ok());
   QComboBox symbols;
-  bte::frontend::ManualTradingTab manual{resultStore, dataStore,
-                                         snapshot.value().snapshotId};
+  bte::frontend::TradingTab tradingTab{resultStore, dataStore,
+                                       snapshot.value().snapshotId};
   const auto slot = std::make_shared<bte::frontend::ExecutionSlot>();
-  manual.setExecutionSlot(slot);
+  tradingTab.setExecutionSlot(slot);
   QVERIFY(!slot->tryAcquire(nullptr));
   QVERIFY(slot->tryAcquire(&symbols));
-  manual.setSymbolModel(symbols.model());
-  const auto button = [&manual](const char *name) {
-    return manual.findChild<QPushButton *>(name);
+  tradingTab.setSymbolModel(symbols.model());
+  const auto button = [&tradingTab](const char *name) {
+    return tradingTab.findChild<QPushButton *>(name);
   };
-  auto *start = button("manualTradingRandomDayButton");
-  auto *step = button("manualTradingStepButton");
-  auto *buy = button("manualTradingBuyButton");
-  auto *close = button("manualTradingCloseButton");
-  auto *protect = button("manualTradingSetProtectionButton");
-  auto *end = button("manualTradingEndSessionButton");
-  auto *save = button("manualTradingSaveSessionButton");
-  auto *stop =
-      manual.findChild<QDoubleSpinBox *>("manualTradingStopLossSpinBox");
+  auto *start = button("tradingRandomDayButton");
+  auto *step = button("tradingStepButton");
+  auto *buy = button("tradingBuyButton");
+  auto *close = button("tradingCloseButton");
+  auto *protect = button("tradingSetProtectionButton");
+  auto *end = button("tradingEndSessionButton");
+  auto *save = button("tradingSaveSessionButton");
+  auto *stop = tradingTab.findChild<QDoubleSpinBox *>("tradingStopLossSpinBox");
   auto *target =
-      manual.findChild<QDoubleSpinBox *>("manualTradingTakeProfitSpinBox");
-  auto *orders = manual.findChild<QTableWidget *>("manualTradingOrdersTable");
-  auto *status = manual.findChild<QLabel *>("manualTradingStatusLabel");
-  auto *summary = manual.findChild<QLabel *>("manualTradingAccountSummary");
+      tradingTab.findChild<QDoubleSpinBox *>("tradingTakeProfitSpinBox");
+  auto *orders = tradingTab.findChild<QTableWidget *>("tradingOrdersTable");
+  auto *status = tradingTab.findChild<QLabel *>("tradingStatusLabel");
+  auto *summary = tradingTab.findChild<QLabel *>("tradingAccountSummary");
   QVERIFY(start && step && buy && close && protect && end && save && stop &&
           target && orders && status && summary);
   QVERIFY(!start->isEnabled());
   QVERIFY(status->text().startsWith("Waiting for verified snapshot symbols"));
   symbols.addItem("SYN");
-  manual.setSelectedSymbol("SYN");
+  tradingTab.setSelectedSymbol("SYN");
   QVERIFY(start->isEnabled());
   QCOMPARE(status->text(), QString{"Choose a symbol and start date."});
   start->click();
@@ -544,10 +541,10 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(status->text().startsWith("Protection rejected"));
   QCOMPARE(stop->value(), 99.3);
 
-  manual.resize(1250, 850);
-  manual.show();
+  tradingTab.resize(1250, 850);
+  tradingTab.show();
   QCoreApplication::processEvents();
-  auto *price = manual.findChild<QChartView *>("replayChartView");
+  auto *price = tradingTab.findChild<QChartView *>("replayChartView");
   QVERIFY(price != nullptr);
   const auto dragProtection = [price](const char *id, double targetPrice) {
     auto *line = price->chart()->findChild<QLineSeries *>(id);
@@ -565,17 +562,17 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
     QTest::mouseMove(price->viewport(), destination);
     QTest::mouseRelease(price->viewport(), Qt::LeftButton, {}, destination);
   };
-  dragProtection("manualTradingStopLossLine", 99.5);
+  dragProtection("tradingStopLossLine", 99.5);
   QVERIFY(stop->value() > 99.3 && stop->value() < 100.0);
-  dragProtection("manualTradingTakeProfitLine", 100.5);
+  dragProtection("tradingTakeProfitLine", 100.5);
   QVERIFY(target->value() < 100.7 && target->value() > 100.0);
   const auto acceptedStop = stop->value();
   const auto acceptedTarget = target->value();
-  dragProtection("manualTradingStopLossLine", 100.2);
+  dragProtection("tradingStopLossLine", 100.2);
   QVERIFY(status->text().startsWith("Protection edit rejected"));
   QCOMPARE(stop->value(), acceptedStop);
   QCOMPARE(target->value(), acceptedTarget);
-  auto *remove = button("manualTradingRemoveProtectionButton");
+  auto *remove = button("tradingRemoveProtectionButton");
   QVERIFY(remove && remove->isEnabled());
   remove->click();
   QCOMPARE(status->text(), QString{"Protection removed."});
@@ -585,7 +582,7 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   target->setValue(acceptedTarget);
   protect->click();
   QVERIFY(status->text().startsWith("Protection accepted"));
-  QCOMPARE(manual.findChild<QPushButton *>("manualTradingPlayButton")->text(),
+  QCOMPARE(tradingTab.findChild<QPushButton *>("tradingPlayButton")->text(),
            QString{"Play"});
   close->click();
   step->click();
@@ -607,7 +604,7 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   save->click();
   QCOMPARE(status->text(), QString{"Session saved to Results."});
   const auto sessions =
-      bte::bindings::listManualTradingSessions(resultStore, dataStore);
+      bte::bindings::listTradingSessions(resultStore, dataStore);
   QVERIFY(sessions.ok());
   QCOMPARE(sessions.value().size(), 1U);
   QCOMPARE(sessions.value().front().summary.runRangeStartUtcMillis, 0);
@@ -629,8 +626,8 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
     QVERIFY(view->isEnabled() && open->isEnabled());
     view->click();
     QVERIFY(details->toPlainText().contains("protected read-only review"));
-    QSignalSpy protectedReview{
-        &results, &bte::frontend::ResultsTab::openManualTradingSession};
+    QSignalSpy protectedReview{&results,
+                               &bte::frontend::ResultsTab::openTradingSession};
     QSignalSpy genericReview{&results,
                              &bte::frontend::ResultsTab::openResultInReplay};
     open->click();
@@ -645,17 +642,16 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QCOMPARE(genericReplay.error().code, bte::core::ErrorCode::schemaMismatch);
   QVERIFY(genericReplay.error().message.find("protected session review") !=
           std::string::npos);
-  const auto revealKey = QString{"ManualTrading/RevealDate/"} + resultId;
+  const auto revealKey = QString{"Trading/RevealDate/"} + resultId;
   QSettings{}.remove(revealKey);
   QString savedType;
   QString availability;
-  QTimer::singleShot(0, &manual, [&] {
+  QTimer::singleShot(0, &tradingTab, [&] {
     auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
     if (dialog == nullptr) {
       return;
     }
-    auto *table =
-        dialog->findChild<QTableWidget *>("manualTradingSessionsTable");
+    auto *table = dialog->findChild<QTableWidget *>("tradingSessionsTable");
     if (table != nullptr && table->rowCount() == 1) {
       savedType = table->item(0, 2)->text();
       availability = table->item(0, 3)->text();
@@ -665,20 +661,20 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
       dialog->reject();
     }
   });
-  button("manualTradingSessionsButton")->click();
+  button("tradingSessionsButton")->click();
   QCOMPARE(savedType, QString{"Saved"});
   QCOMPARE(availability, QString{"Available"});
   QCOMPARE(status->text(),
            QString{"Blind session review · Read only · Dates are hidden"});
-  auto *reveal = button("manualTradingRevealDateButton");
+  auto *reveal = button("tradingRevealDateButton");
   QVERIFY(reveal->isEnabled());
   QVERIFY(!buy->isEnabled());
   for (int row = 0; row < orders->rowCount(); ++row) {
     QVERIFY(orders->item(row, 0)->text().startsWith("Day 0"));
   }
-  const auto answerReveal = [&manual,
+  const auto answerReveal = [&tradingTab,
                              reveal](QMessageBox::StandardButton choice) {
-    QTimer::singleShot(0, &manual, [choice] {
+    QTimer::singleShot(0, &tradingTab, [choice] {
       auto *dialog =
           qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
       if (dialog != nullptr) {
@@ -694,18 +690,18 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(QSettings{}.value(revealKey).toBool());
   QCOMPARE(status->text(),
            QString{"Blind session review · Read only · Date revealed"});
-  manual.openSavedSession(resultId);
+  tradingTab.openSavedSession(resultId);
   QVERIFY(orders->item(0, 0)->text().startsWith("2024-01-01"));
   QSettings{}.remove(revealKey);
 
-  button("manualTradingNewSessionButton")->click();
-  auto *selectedDate = button("manualTradingSelectDateButton");
-  auto *date = manual.findChild<QDateEdit *>("manualTradingStartDateEdit");
-  auto *mode = manual.findChild<QComboBox *>("manualTradingSizeModeCombo");
+  button("tradingNewSessionButton")->click();
+  auto *selectedDate = button("tradingSelectDateButton");
+  auto *date = tradingTab.findChild<QDateEdit *>("tradingStartDateEdit");
+  auto *mode = tradingTab.findChild<QComboBox *>("tradingSizeModeCombo");
   auto *percent =
-      manual.findChild<QDoubleSpinBox *>("manualTradingCashPercentSpinBox");
-  auto *cancel = button("manualTradingCancelOrderButton");
-  auto *discard = button("manualTradingDiscardSessionButton");
+      tradingTab.findChild<QDoubleSpinBox *>("tradingCashPercentSpinBox");
+  auto *cancel = button("tradingCancelOrderButton");
+  auto *discard = button("tradingDiscardSessionButton");
   QVERIFY(selectedDate && date && mode && percent && cancel && discard);
   QCOMPARE(orders->rowCount(), 0);
   date->setDate(QDate{2024, 1, 2});
@@ -715,12 +711,12 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(!step->isEnabled());
 
   date->setDate(QDate{2024, 1, 1});
-  manual.setSelectedSymbol("OTHER");
+  tradingTab.setSelectedSymbol("OTHER");
   selectedDate->click();
   QVERIFY(bte::test::waitUntil(
       [status] { return status->text().startsWith("Unable to load"); }));
   QVERIFY(!step->isEnabled());
-  manual.setSelectedSymbol("SYN");
+  tradingTab.setSelectedSymbol("SYN");
   selectedDate->click();
   QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
   QVERIFY(status->text().contains("2024-01-01T00:00:00Z"));
@@ -734,10 +730,10 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   step->click();
   QVERIFY(summary->text().contains("Position: 0 shares"));
 
-  auto *play = button("manualTradingPlayButton");
-  auto *speed = manual.findChild<QComboBox *>("manualTradingSpeedCombo");
+  auto *play = button("tradingPlayButton");
+  auto *speed = tradingTab.findChild<QComboBox *>("tradingSpeedCombo");
   auto *indicatorButton =
-      manual.findChild<QToolButton *>("manualTradingIndicatorsButton");
+      tradingTab.findChild<QToolButton *>("tradingIndicatorsButton");
   QVERIFY(play && speed && indicatorButton && indicatorButton->menu());
   const auto actions = indicatorButton->menu()->actions();
   QCOMPARE(actions.size(), 7);
@@ -746,7 +742,7 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
     action->setChecked(true);
     QVERIFY(action->isChecked());
   }
-  auto *rsi = manual.findChild<QWidget *>("manualTradingIndicatorPaneRSI");
+  auto *rsi = tradingTab.findChild<QWidget *>("tradingIndicatorPaneRSI");
   QVERIFY(rsi != nullptr);
   speed->setCurrentIndex(2);
   play->click();
@@ -757,7 +753,7 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
       [status, beforePlayback] { return status->text() != beforePlayback; }));
   actions.at(5)->setChecked(false);
   QCOMPARE(play->text(), QString{"Play"});
-  QVERIFY(manual.findChild<QWidget *>("manualTradingIndicatorPaneRSI") ==
+  QVERIFY(tradingTab.findChild<QWidget *>("tradingIndicatorPaneRSI") ==
           nullptr);
   actions.at(5)->setChecked(true);
   for (int bar = 0;
@@ -790,14 +786,14 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   discard->click();
   QCOMPARE(status->text(), QString{"Session discarded."});
   const auto remaining =
-      bte::bindings::listManualTradingSessions(resultStore, dataStore);
+      bte::bindings::listTradingSessions(resultStore, dataStore);
   QVERIFY(remaining.ok());
   QCOMPARE(remaining.value().size(), 1U);
   QCOMPARE(remaining.value().front().summary.resultId,
            sessions.value().front().summary.resultId);
 
-  const auto chooseShutdown = [&manual](const QString &choice) {
-    QTimer::singleShot(0, &manual, [choice] {
+  const auto chooseShutdown = [&tradingTab](const QString &choice) {
+    QTimer::singleShot(0, &tradingTab, [choice] {
       auto *dialog =
           qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
       if (dialog == nullptr) {
@@ -811,21 +807,21 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
       }
       dialog->reject();
     });
-    return manual.prepareForShutdown();
+    return tradingTab.prepareForShutdown();
   };
-  button("manualTradingNewSessionButton")->click();
+  button("tradingNewSessionButton")->click();
   selectedDate->click();
   QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
-  manual.openSavedSession(resultId);
+  tradingTab.openSavedSession(resultId);
   QVERIFY(status->text().startsWith("End the current session"));
   QVERIFY(step->isEnabled());
   QVERIFY(!chooseShutdown("Keep Editing"));
   QVERIFY(step->isEnabled());
   QVERIFY(!slot->tryAcquire(&symbols));
   QVERIFY(chooseShutdown("End and Save"));
-  QVERIFY(manual.prepareForShutdown());
+  QVERIFY(tradingTab.prepareForShutdown());
   const auto afterShutdown =
-      bte::bindings::listManualTradingSessions(resultStore, dataStore);
+      bte::bindings::listTradingSessions(resultStore, dataStore);
   QVERIFY(afterShutdown.ok());
   QCOMPARE(afterShutdown.value().size(), 2U);
   QVERIFY(std::ranges::none_of(
@@ -839,31 +835,30 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
     bool protection = false;
   };
   const std::array commands{
-      CommandFailure{"manualTradingBuyButton", "Buy rejected"},
-      CommandFailure{"manualTradingCancelOrderButton",
-                     "Order cancellation failed", false, true},
-      CommandFailure{"manualTradingCloseButton", "Close rejected", true},
-      CommandFailure{"manualTradingSetProtectionButton", "Protection rejected",
-                     true},
-      CommandFailure{"manualTradingRemoveProtectionButton",
-                     "Protection removal rejected", true, false, true},
-      CommandFailure{"manualTradingEndSessionButton", "Unable to end session",
+      CommandFailure{"tradingBuyButton", "Buy rejected"},
+      CommandFailure{"tradingCancelOrderButton", "Order cancellation failed",
                      false, true},
+      CommandFailure{"tradingCloseButton", "Close rejected", true},
+      CommandFailure{"tradingSetProtectionButton", "Protection rejected", true},
+      CommandFailure{"tradingRemoveProtectionButton",
+                     "Protection removal rejected", true, false, true},
+      CommandFailure{"tradingEndSessionButton", "Unable to end session", false,
+                     true},
   };
   for (const auto &command : commands) {
-    bte::frontend::ManualTradingTab live{root / command.button, dataStore,
-                                         snapshot.value().snapshotId};
+    bte::frontend::TradingTab live{root / command.button, dataStore,
+                                   snapshot.value().snapshotId};
     live.setSymbolModel(symbols.model());
     live.setSelectedSymbol("SYN");
     const auto find = [&live](const char *name) {
       return live.findChild<QPushButton *>(name);
     };
-    auto *liveStart = find("manualTradingSelectDateButton");
-    auto *liveStep = find("manualTradingStepButton");
-    auto *liveBuy = find("manualTradingBuyButton");
+    auto *liveStart = find("tradingSelectDateButton");
+    auto *liveStep = find("tradingStepButton");
+    auto *liveBuy = find("tradingBuyButton");
     auto *action = find(command.button);
-    auto *liveStatus = live.findChild<QLabel *>("manualTradingStatusLabel");
-    auto *liveAccount = live.findChild<QLabel *>("manualTradingAccountSummary");
+    auto *liveStatus = live.findChild<QLabel *>("tradingStatusLabel");
+    auto *liveAccount = live.findChild<QLabel *>("tradingAccountSummary");
     QVERIFY(liveStart && liveStep && liveBuy && action && liveStatus &&
             liveAccount);
     liveStart->click();
@@ -874,11 +869,11 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
     if (command.position) {
       liveStep->click();
       auto *liveStop =
-          live.findChild<QDoubleSpinBox *>("manualTradingStopLossSpinBox");
+          live.findChild<QDoubleSpinBox *>("tradingStopLossSpinBox");
       QVERIFY(liveStop != nullptr);
       liveStop->setValue(95.0);
       if (command.protection) {
-        find("manualTradingSetProtectionButton")->click();
+        find("tradingSetProtectionButton")->click();
       }
     }
     QVERIFY2(action->isEnabled(), command.button);
@@ -894,20 +889,17 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
     QVERIFY(liveAccount->text().contains("Recording failed."));
   }
 
-  bte::frontend::ManualTradingTab practice{
+  bte::frontend::TradingTab practice{
       {}, dataStore, snapshot.value().snapshotId};
   practice.setSymbolModel(symbols.model());
-  auto *symbol = practice.findChild<QComboBox *>("manualTradingSymbolCombo");
+  auto *symbol = practice.findChild<QComboBox *>("tradingSymbolCombo");
   auto *practiceStart =
-      practice.findChild<QPushButton *>("manualTradingSelectDateButton");
-  auto *practiceStep =
-      practice.findChild<QPushButton *>("manualTradingStepButton");
-  auto *practicePlay =
-      practice.findChild<QPushButton *>("manualTradingPlayButton");
+      practice.findChild<QPushButton *>("tradingSelectDateButton");
+  auto *practiceStep = practice.findChild<QPushButton *>("tradingStepButton");
+  auto *practicePlay = practice.findChild<QPushButton *>("tradingPlayButton");
   auto *practiceSave =
-      practice.findChild<QPushButton *>("manualTradingSaveSessionButton");
-  auto *practiceStatus =
-      practice.findChild<QLabel *>("manualTradingStatusLabel");
+      practice.findChild<QPushButton *>("tradingSaveSessionButton");
+  auto *practiceStatus = practice.findChild<QLabel *>("tradingStatusLabel");
   QVERIFY(symbol && practiceStart && practiceStep && practicePlay &&
           practiceSave && practiceStatus);
   symbol->setEditText("");
@@ -931,14 +923,13 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(practiceStatus->text().startsWith("Session reached the end"));
 
   const auto shutdownStore = root / "ShutdownFailure";
-  bte::frontend::ManualTradingTab shutdown{shutdownStore, dataStore,
-                                           snapshot.value().snapshotId};
+  bte::frontend::TradingTab shutdown{shutdownStore, dataStore,
+                                     snapshot.value().snapshotId};
   shutdown.setSymbolModel(symbols.model());
   shutdown.setSelectedSymbol("SYN");
   auto *shutdownStart =
-      shutdown.findChild<QPushButton *>("manualTradingSelectDateButton");
-  auto *shutdownStep =
-      shutdown.findChild<QPushButton *>("manualTradingStepButton");
+      shutdown.findChild<QPushButton *>("tradingSelectDateButton");
+  auto *shutdownStep = shutdown.findChild<QPushButton *>("tradingStepButton");
   QVERIFY(shutdownStart && shutdownStep);
   shutdownStart->click();
   QVERIFY(bte::test::waitUntil(
@@ -975,13 +966,12 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(shutdown.prepareForShutdown());
   respond.stop();
   const auto empty =
-      bte::bindings::listManualTradingSessions(shutdownStore, dataStore);
+      bte::bindings::listTradingSessions(shutdownStore, dataStore);
   QVERIFY(empty.ok());
   QVERIFY(empty.value().empty());
 }
 
-void MainWindowTest::
-    manualTradingRecoversCommittedCheckpointAfterWriteFailure() {
+void MainWindowTest::tradingRecoversCommittedCheckpointAfterWriteFailure() {
   using bte::results::testing::FailurePoint;
   QTemporaryDir storage;
   QVERIFY(storage.isValid());
@@ -1006,19 +996,17 @@ void MainWindowTest::
   QComboBox symbols;
   symbols.addItem("SYN");
   {
-    bte::frontend::ManualTradingTab live{root / "Results", root / "Data",
-                                         snapshot.value().snapshotId};
+    bte::frontend::TradingTab live{root / "Results", root / "Data",
+                                   snapshot.value().snapshotId};
     live.setSymbolModel(symbols.model());
     const auto slot = std::make_shared<bte::frontend::ExecutionSlot>();
     live.setExecutionSlot(slot);
-    auto *start =
-        live.findChild<QPushButton *>("manualTradingSelectDateButton");
-    auto *step = live.findChild<QPushButton *>("manualTradingStepButton");
-    auto *buy = live.findChild<QPushButton *>("manualTradingBuyButton");
-    auto *status = live.findChild<QLabel *>("manualTradingStatusLabel");
-    auto *account = live.findChild<QLabel *>("manualTradingAccountSummary");
-    auto *equity =
-        live.findChild<QTableWidget *>("manualTradingEquityCurveTable");
+    auto *start = live.findChild<QPushButton *>("tradingSelectDateButton");
+    auto *step = live.findChild<QPushButton *>("tradingStepButton");
+    auto *buy = live.findChild<QPushButton *>("tradingBuyButton");
+    auto *status = live.findChild<QLabel *>("tradingStatusLabel");
+    auto *account = live.findChild<QLabel *>("tradingAccountSummary");
+    auto *equity = live.findChild<QTableWidget *>("tradingEquityCurveTable");
     QVERIFY(start && step && buy && status && account && equity);
     bte::results::testing::failNext(FailurePoint::schemaCreation);
     start->click();
@@ -1062,26 +1050,24 @@ void MainWindowTest::
   }
 
   const auto sessions =
-      bte::bindings::listManualTradingSessions(root / "Results", root / "Data");
+      bte::bindings::listTradingSessions(root / "Results", root / "Data");
   QVERIFY(sessions.ok());
   QCOMPARE(sessions.value().size(), 1U);
   const auto &draft = sessions.value().front();
   QVERIFY(draft.isDraft);
   QCOMPARE(draft.summary.status, bte::results::RunStatus::interrupted);
   const auto id = QString::fromStdString(draft.summary.resultId);
-  bte::frontend::ManualTradingTab review{root / "Results", root / "Data",
-                                         snapshot.value().snapshotId};
+  bte::frontend::TradingTab review{root / "Results", root / "Data",
+                                   snapshot.value().snapshotId};
   review.setSymbolModel(symbols.model());
   review.openSavedSession(id);
-  auto *save =
-      review.findChild<QPushButton *>("manualTradingSaveSessionButton");
+  auto *save = review.findChild<QPushButton *>("tradingSaveSessionButton");
   auto *discard =
-      review.findChild<QPushButton *>("manualTradingDiscardSessionButton");
-  auto *startOver =
-      review.findChild<QPushButton *>("manualTradingNewSessionButton");
-  auto *orders = review.findChild<QTableWidget *>("manualTradingOrdersTable");
-  auto *fills = review.findChild<QTableWidget *>("manualTradingFillsTable");
-  auto *status = review.findChild<QLabel *>("manualTradingStatusLabel");
+      review.findChild<QPushButton *>("tradingDiscardSessionButton");
+  auto *startOver = review.findChild<QPushButton *>("tradingNewSessionButton");
+  auto *orders = review.findChild<QTableWidget *>("tradingOrdersTable");
+  auto *fills = review.findChild<QTableWidget *>("tradingFillsTable");
+  auto *status = review.findChild<QLabel *>("tradingStatusLabel");
   QVERIFY(save && discard && startOver && orders && fills && status);
   QCOMPARE(orders->rowCount(), 1);
   QCOMPARE(orders->item(0, 4)->text(), QString{"Working"});
@@ -1101,20 +1087,18 @@ void MainWindowTest::
   save->click();
   QCOMPARE(status->text(), QString{"Session saved to Results."});
   const auto published =
-      bte::bindings::listManualTradingSessions(root / "Results", root / "Data");
+      bte::bindings::listTradingSessions(root / "Results", root / "Data");
   QVERIFY(published.ok());
   QCOMPARE(published.value().size(), 1U);
   QVERIFY(!published.value().front().isDraft);
   QCOMPARE(published.value().front().summary.resultId, draft.summary.resultId);
 
   startOver->click();
-  auto *capital =
-      review.findChild<QDoubleSpinBox *>("manualTradingCapitalSpinBox");
-  auto *quantity = review.findChild<QSpinBox *>("manualTradingQuantitySpinBox");
-  auto *start =
-      review.findChild<QPushButton *>("manualTradingSelectDateButton");
-  auto *step = review.findChild<QPushButton *>("manualTradingStepButton");
-  auto *buy = review.findChild<QPushButton *>("manualTradingBuyButton");
+  auto *capital = review.findChild<QDoubleSpinBox *>("tradingCapitalSpinBox");
+  auto *quantity = review.findChild<QSpinBox *>("tradingQuantitySpinBox");
+  auto *start = review.findChild<QPushButton *>("tradingSelectDateButton");
+  auto *step = review.findChild<QPushButton *>("tradingStepButton");
+  auto *buy = review.findChild<QPushButton *>("tradingBuyButton");
   QVERIFY(capital && quantity && start && step && buy);
   capital->setValue(100.01);
   start->click();
@@ -1126,8 +1110,8 @@ void MainWindowTest::
   quantity->setValue(1);
   buy->click();
   QCOMPARE(orders->rowCount(), 1);
-  auto *play = review.findChild<QPushButton *>("manualTradingPlayButton");
-  auto *speed = review.findChild<QComboBox *>("manualTradingSpeedCombo");
+  auto *play = review.findChild<QPushButton *>("tradingPlayButton");
+  auto *speed = review.findChild<QComboBox *>("tradingSpeedCombo");
   QVERIFY(play && speed);
   speed->setCurrentIndex(2);
   play->click();
@@ -1145,7 +1129,7 @@ void MainWindowTest::
   startOver->click();
   QVERIFY(status->text().startsWith("Save or discard the finished session"));
   const auto allSessions =
-      bte::bindings::listManualTradingSessions(root / "Results", root / "Data");
+      bte::bindings::listTradingSessions(root / "Results", root / "Data");
   QVERIFY(allSessions.ok());
   const auto rejectedDraft = std::ranges::find_if(
       allSessions.value(), [](const auto &entry) { return entry.isDraft; });
@@ -1156,28 +1140,27 @@ void MainWindowTest::
   discard->click();
   QCOMPARE(status->text(), QString{"Session discarded."});
   const auto finalSessions =
-      bte::bindings::listManualTradingSessions(root / "Results", root / "Data");
+      bte::bindings::listTradingSessions(root / "Results", root / "Data");
   QVERIFY(finalSessions.ok());
   QCOMPARE(finalSessions.value().size(), 1U);
   QCOMPARE(finalSessions.value().front().summary.resultId,
            draft.summary.resultId);
 }
 
-void MainWindowTest::
-    manualTradingWorkspaceKeepsChartDominantAtCompactDesktopSize() {
-  bte::frontend::ManualTradingTab manual{{}, {}};
-  manual.resize(1024, 768);
-  manual.show();
+void MainWindowTest::tradingWorkspaceKeepsChartDominantAtCompactDesktopSize() {
+  bte::frontend::TradingTab tradingTab{{}, {}};
+  tradingTab.resize(1024, 768);
+  tradingTab.show();
   QCoreApplication::processEvents();
 
   auto *splitter =
-      manual.findChild<QSplitter *>("manualTradingWorkspaceSplitter");
+      tradingTab.findChild<QSplitter *>("tradingWorkspaceSplitter");
   QVERIFY(splitter != nullptr);
   QCOMPARE(splitter->orientation(), Qt::Vertical);
   QCOMPARE(splitter->sizes().size(), 2);
   QVERIFY(splitter->sizes().front() > splitter->sizes().back());
-  auto *chart = manual.findChild<QWidget *>("manualTradingChart");
-  auto *history = manual.findChild<QTabWidget *>("manualTradingHistoryTabs");
+  auto *chart = tradingTab.findChild<QWidget *>("tradingChart");
+  auto *history = tradingTab.findChild<QTabWidget *>("tradingHistoryTabs");
   QVERIFY(chart != nullptr);
   QVERIFY(history != nullptr);
   QVERIFY(chart->width() > history->width() / 2);
@@ -1538,12 +1521,12 @@ void MainWindowTest::resultNavigationSelectsReplayAndPassesExactId() {
   auto *backtest = window.findChild<bte::frontend::BacktestTab *>();
   auto *replay = window.findChild<bte::frontend::ReplayTab *>();
   auto *results = window.findChild<bte::frontend::ResultsTab *>();
-  auto *manual = window.findChild<bte::frontend::ManualTradingTab *>();
+  auto *tradingTab = window.findChild<bte::frontend::TradingTab *>();
   QVERIFY(tabs != nullptr);
   QVERIFY(backtest != nullptr);
   QVERIFY(replay != nullptr);
   QVERIFY(results != nullptr);
-  QVERIFY(manual != nullptr);
+  QVERIFY(tradingTab != nullptr);
 
   const QString resultId{"fedcba9876543210fedcba9876543210"};
   emit backtest->openResultInReplay(resultId);
@@ -1559,8 +1542,8 @@ void MainWindowTest::resultNavigationSelectsReplayAndPassesExactId() {
   QCOMPARE(selector->currentText(), resultId);
 
   tabs->setCurrentWidget(results);
-  emit results->openManualTradingSession(resultId);
-  QCOMPARE(tabs->currentWidget(), manual);
+  emit results->openTradingSession(resultId);
+  QCOMPARE(tabs->currentWidget(), tradingTab);
   QCOMPARE(selector->currentText(), resultId);
 }
 

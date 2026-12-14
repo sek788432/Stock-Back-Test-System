@@ -771,8 +771,8 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
     }
     const auto *selected = state_->selectedSummary();
     if (selected != nullptr && selected->strategyId == "manual-trading") {
-      state_->setDetailsText(tr("Manual Trading sessions use the protected "
-                                "read-only review in the Manual Trading tab."));
+      state_->setDetailsText(tr("Simulated Trading sessions use the protected "
+                                "read-only review in the Trading tab."));
       return;
     }
     state_->setDetailsText(tr("Loading result details…"));
@@ -825,7 +825,7 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
       const auto resultId = state_->selectedId();
       const auto *selected = state_->selectedSummary();
       if (selected != nullptr && selected->strategyId == "manual-trading") {
-        emit openManualTradingSession(resultId);
+        emit openTradingSession(resultId);
       } else {
         emit openResultInReplay(resultId);
       }

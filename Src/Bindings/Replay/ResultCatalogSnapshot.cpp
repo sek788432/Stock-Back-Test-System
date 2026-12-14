@@ -54,7 +54,7 @@ ResultCatalogSnapshot makeResultCatalogSnapshot(
   std::vector<ResultCatalogEntry> translatedEntries;
   translatedEntries.reserve(entries.size());
   for (auto &entry : entries) {
-    const bool manualTrading = entry.strategyId == "manual-trading";
+    const bool trading = entry.strategyId == "manual-trading";
     translatedEntries.push_back(ResultCatalogEntry{
         .resultId = std::move(entry.resultId),
         .displayName = std::move(entry.displayName),
@@ -66,9 +66,8 @@ ResultCatalogSnapshot makeResultCatalogSnapshot(
         .strategyId = std::move(entry.strategyId),
         .universe = std::move(entry.universe),
         .timeframe = std::move(entry.timeframe),
-        .runRangeStartUtcMillis =
-            manualTrading ? 0 : entry.runRangeStartUtcMillis,
-        .runRangeEndUtcMillis = manualTrading ? 0 : entry.runRangeEndUtcMillis,
+        .runRangeStartUtcMillis = trading ? 0 : entry.runRangeStartUtcMillis,
+        .runRangeEndUtcMillis = trading ? 0 : entry.runRangeEndUtcMillis,
     });
   }
 

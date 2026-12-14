@@ -104,8 +104,8 @@ void expectTask17OrdersFollowActualSignals(
   EXPECT_EQ(secondOrder->timestamp, request.bars[1].ts);
 }
 
-TEST(ManualTradingExecutionTest, MarketOrdersFillOnNextActualOpenAndTrackPnl) {
-  auto execution = bte::engine::ManualTradingExecution::start(
+TEST(TradingExecutionTest, MarketOrdersFillOnNextActualOpenAndTrackPnl) {
+  auto execution = bte::engine::TradingExecution::start(
       {makeBar(1, 100.0, 100.0), makeBar(2, 101.0, 105.0),
        makeBar(3, 110.0, 110.0)},
       0U, 1'000'000'000);
@@ -132,9 +132,9 @@ TEST(ManualTradingExecutionTest, MarketOrdersFillOnNextActualOpenAndTrackPnl) {
   EXPECT_EQ(exit.value().terminalReason, "DataExhausted");
 }
 
-TEST(ManualTradingExecutionTest,
+TEST(TradingExecutionTest,
      UnrepresentableClosingMarkRollsBackAnOtherwiseFillableOrder) {
-  auto execution = bte::engine::ManualTradingExecution::start(
+  auto execution = bte::engine::TradingExecution::start(
       {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 1.0e12)}, 0U, 500'000'000);
   ASSERT_TRUE(execution.ok());
   ASSERT_TRUE(execution.value()->buy(1).ok());
@@ -157,18 +157,17 @@ TEST(ManualTradingExecutionTest,
   EXPECT_FALSE(execution.value()->snapshot().hasWorkingOrder);
 }
 
-TEST(ManualTradingExecutionTest, RejectsUnrepresentablePriceOrReservation) {
-  using bte::engine::ManualTradingExecution;
+TEST(TradingExecutionTest, RejectsUnrepresentablePriceOrReservation) {
+  using bte::engine::TradingExecution;
   const auto huge = makeBar(1, 1.0e12, 1.0e12);
   const auto regular = makeBar(2, 100.0, 100.0);
-  const auto invalidStart =
-      ManualTradingExecution::start({huge, regular}, 0U, 1);
+  const auto invalidStart = TradingExecution::start({huge, regular}, 0U, 1);
   ASSERT_FALSE(invalidStart.ok());
   EXPECT_EQ(invalidStart.error().code, bte::core::ErrorCode::invalidArgument);
 
   for (const double price : {9'223'100'000.0, 9'000'000'000.0}) {
-    auto session = ManualTradingExecution::start(
-        {makeBar(1, price, price), regular}, 0U, 1'000'000'000);
+    auto session = TradingExecution::start({makeBar(1, price, price), regular},
+                                           0U, 1'000'000'000);
     ASSERT_TRUE(session.ok());
     auto &execution = *session.value();
     const auto rejected =
@@ -181,12 +180,12 @@ TEST(ManualTradingExecutionTest, RejectsUnrepresentablePriceOrReservation) {
   }
 }
 
-TEST(ManualTradingExecutionTest, InvalidExecutionBarLeavesWorkingOrderAndStop) {
-  using bte::engine::ManualTradingExecution;
+TEST(TradingExecutionTest, InvalidExecutionBarLeavesWorkingOrderAndStop) {
+  using bte::engine::TradingExecution;
   const auto first = makeBar(1, 100.0, 100.0);
   const auto second = makeBar(2, 100.0, 100.0);
   const auto huge = makeBar(3, 1.0e12, 1.0e12);
-  auto pending = ManualTradingExecution::start({first, huge}, 0U, 500'000'000);
+  auto pending = TradingExecution::start({first, huge}, 0U, 500'000'000);
   ASSERT_TRUE(pending.ok());
   ASSERT_TRUE(pending.value()->buy(1).ok());
   EXPECT_FALSE(pending.value()->advance().ok());
@@ -194,7 +193,7 @@ TEST(ManualTradingExecutionTest, InvalidExecutionBarLeavesWorkingOrderAndStop) {
   EXPECT_EQ(pending.value()->snapshot().currentBarIndex, 0U);
 
   auto protectedPosition =
-      ManualTradingExecution::start({first, second, huge}, 0U, 500'000'000);
+      TradingExecution::start({first, second, huge}, 0U, 500'000'000);
   ASSERT_TRUE(protectedPosition.ok());
   ASSERT_TRUE(protectedPosition.value()->buy(1).ok());
   ASSERT_TRUE(protectedPosition.value()->advance().ok());
@@ -210,10 +209,10 @@ TEST(ManualTradingExecutionTest, InvalidExecutionBarLeavesWorkingOrderAndStop) {
   EXPECT_EQ(account.activeStopLossNanodollars, 95'000'000'000);
 }
 
-TEST(ManualTradingExecutionTest, EquityOverflowRollsBackTheFill) {
+TEST(TradingExecutionTest, EquityOverflowRollsBackTheFill) {
   constexpr auto capital =
       std::numeric_limits<std::int64_t>::max() - 100'000'000;
-  auto session = bte::engine::ManualTradingExecution::start(
+  auto session = bte::engine::TradingExecution::start(
       {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 1000.0)}, 0U, capital);
   ASSERT_TRUE(session.ok());
   ASSERT_TRUE(session.value()->buy(1).ok());
@@ -228,15 +227,15 @@ TEST(ManualTradingExecutionTest, EquityOverflowRollsBackTheFill) {
   EXPECT_TRUE(checkpoint.hasWorkingOrder);
 }
 
-TEST(ManualTradingExecutionTest, UnexecutableExitKeepsTheOpenPosition) {
-  using bte::engine::ManualTradingExecution;
+TEST(TradingExecutionTest, UnexecutableExitKeepsTheOpenPosition) {
+  using bte::engine::TradingExecution;
   const auto first = makeBar(1, 100.0, 100.0);
   const auto second = makeBar(2, 100.0, 100.0);
   auto tiny = makeBar(3, 0.000000001, 100.0);
   tiny.low = tiny.open;
   for (const bool protectedExit : {false, true}) {
     auto session =
-        ManualTradingExecution::start({first, second, tiny}, 0U, 500'000'000);
+        TradingExecution::start({first, second, tiny}, 0U, 500'000'000);
     ASSERT_TRUE(session.ok());
     ASSERT_TRUE(session.value()->buy(1).ok());
     ASSERT_TRUE(session.value()->advance().ok());
@@ -260,9 +259,9 @@ TEST(ManualTradingExecutionTest, UnexecutableExitKeepsTheOpenPosition) {
   }
 }
 
-TEST(ManualTradingExecutionTest,
+TEST(TradingExecutionTest,
      EndingCancelsQueuedOrdersAndProtectionWithoutSyntheticExit) {
-  auto execution = bte::engine::ManualTradingExecution::start(
+  auto execution = bte::engine::TradingExecution::start(
       {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 105.0),
        makeBar(3, 105.0, 106.0)},
       0U, 1'000'000'000);
@@ -292,9 +291,8 @@ TEST(ManualTradingExecutionTest,
   EXPECT_FALSE(execution.value()->end().ok());
 }
 
-TEST(ManualTradingExecutionTest,
-     RejectsInvalidAndUnaffordableOrdersWithoutFill) {
-  auto execution = bte::engine::ManualTradingExecution::start(
+TEST(TradingExecutionTest, RejectsInvalidAndUnaffordableOrdersWithoutFill) {
+  auto execution = bte::engine::TradingExecution::start(
       {makeBar(1, 100.0, 100.0), makeBar(2, 101.0, 101.0)}, 0U, 100'500'000);
   ASSERT_TRUE(execution.ok());
 
@@ -311,23 +309,23 @@ TEST(ManualTradingExecutionTest,
             bte::results::RunStatus::completed);
 }
 
-TEST(ManualTradingExecutionTest, RejectsInvalidStartWithoutCreatingSession) {
+TEST(TradingExecutionTest, RejectsInvalidStartWithoutCreatingSession) {
   using bte::core::ErrorCode;
-  using bte::engine::ManualTradingExecution;
+  using bte::engine::TradingExecution;
   const auto first = makeBar(1, 100.0, 100.0);
   const auto second = makeBar(2, 100.0, 100.0);
   auto malformed = second;
   malformed.high = 1.0;
   for (const auto &result :
-       {ManualTradingExecution::start({}, 0U, 1),
-        ManualTradingExecution::start({first}, 1U, 1),
-        ManualTradingExecution::start({first}, 0U, 0),
-        ManualTradingExecution::start({first, first}, 0U, 1),
-        ManualTradingExecution::start({first, malformed}, 0U, 1)}) {
+       {TradingExecution::start({}, 0U, 1),
+        TradingExecution::start({first}, 1U, 1),
+        TradingExecution::start({first}, 0U, 0),
+        TradingExecution::start({first, first}, 0U, 1),
+        TradingExecution::start({first, malformed}, 0U, 1)}) {
     ASSERT_FALSE(result.ok());
     EXPECT_EQ(result.error().code, ErrorCode::invalidArgument);
   }
-  const auto finalBar = ManualTradingExecution::start({first, second}, 1U, 1);
+  const auto finalBar = TradingExecution::start({first, second}, 1U, 1);
   ASSERT_TRUE(finalBar.ok());
   const auto order = finalBar.value()->buy(1);
   ASSERT_FALSE(order.ok());
@@ -335,9 +333,9 @@ TEST(ManualTradingExecutionTest, RejectsInvalidStartWithoutCreatingSession) {
   EXPECT_EQ(finalBar.value()->snapshot().account.cashMicrodollars, 1);
 }
 
-TEST(ManualTradingExecutionTest, RejectedCommandsPreserveWorkingOrderAndCash) {
+TEST(TradingExecutionTest, RejectedCommandsPreserveWorkingOrderAndCash) {
   using bte::core::ErrorCode;
-  auto session = bte::engine::ManualTradingExecution::start(
+  auto session = bte::engine::TradingExecution::start(
       {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 100.0)}, 0U, 100'010'000);
   ASSERT_TRUE(session.ok());
   auto &execution = *session.value();
@@ -360,18 +358,17 @@ TEST(ManualTradingExecutionTest, RejectedCommandsPreserveWorkingOrderAndCash) {
   EXPECT_FALSE(execution.advance().ok());
 }
 
-TEST(ManualTradingExecutionTest,
-     ProtectiveStopWinsWhenStopAndTargetTouchTheSameBar) {
-  auto execution = bte::engine::ManualTradingExecution::start(
-      {makeBar(1, 100.0, 100.0),
-       makeBar(2, 100.0, 104.0),
-       {.ts = makeBar(3, 102.0, 103.0).ts,
-        .open = 102.0,
-        .high = 112.0,
-        .low = 94.0,
-        .close = 103.0,
-        .volume = 1.0}},
-      0U, 1'000'000'000);
+TEST(TradingExecutionTest, ProtectiveStopWinsWhenStopAndTargetTouchTheSameBar) {
+  auto execution =
+      bte::engine::TradingExecution::start({makeBar(1, 100.0, 100.0),
+                                            makeBar(2, 100.0, 104.0),
+                                            {.ts = makeBar(3, 102.0, 103.0).ts,
+                                             .open = 102.0,
+                                             .high = 112.0,
+                                             .low = 94.0,
+                                             .close = 103.0,
+                                             .volume = 1.0}},
+                                           0U, 1'000'000'000);
   ASSERT_TRUE(execution.ok());
   ASSERT_TRUE(execution.value()->buy(5).ok());
   ASSERT_TRUE(execution.value()->advance().ok());
@@ -389,23 +386,23 @@ TEST(ManualTradingExecutionTest,
   EXPECT_EQ(closed.value().realizedPnlMicrodollars, -25'097'500);
   EXPECT_TRUE(closed.value().protectionAmbiguityWarning);
   EXPECT_EQ(closed.value().protectiveFillReason,
-            bte::results::ManualTradingFillReason::stopTouch);
+            bte::results::TradingFillReason::stopTouch);
   EXPECT_FALSE(closed.value().activeStopLossNanodollars.has_value());
   EXPECT_FALSE(closed.value().activeTakeProfitNanodollars.has_value());
 }
 
-TEST(ManualTradingExecutionTest,
+TEST(TradingExecutionTest,
      TakeProfitUsesFavorableGapAndInvalidEditPreservesAcceptedProtection) {
-  auto execution = bte::engine::ManualTradingExecution::start(
-      {makeBar(1, 100.0, 100.0),
-       makeBar(2, 100.0, 104.0),
-       {.ts = makeBar(3, 112.0, 113.0).ts,
-        .open = 112.0,
-        .high = 120.0,
-        .low = 111.0,
-        .close = 113.0,
-        .volume = 1.0}},
-      0U, 1'000'000'000);
+  auto execution =
+      bte::engine::TradingExecution::start({makeBar(1, 100.0, 100.0),
+                                            makeBar(2, 100.0, 104.0),
+                                            {.ts = makeBar(3, 112.0, 113.0).ts,
+                                             .open = 112.0,
+                                             .high = 120.0,
+                                             .low = 111.0,
+                                             .close = 113.0,
+                                             .volume = 1.0}},
+                                           0U, 1'000'000'000);
   ASSERT_TRUE(execution.ok());
   ASSERT_TRUE(execution.value()->buy(5).ok());
   ASSERT_TRUE(execution.value()->advance().ok());
@@ -423,9 +420,9 @@ TEST(ManualTradingExecutionTest,
   EXPECT_FALSE(closed.value().protectionAmbiguityWarning);
 }
 
-TEST(ManualTradingExecutionTest,
+TEST(TradingExecutionTest,
      PercentSizingReservesAffordableWholeSharesAndCancelReleasesIt) {
-  auto execution = bte::engine::ManualTradingExecution::start(
+  auto execution = bte::engine::TradingExecution::start(
       {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 101.0),
        makeBar(3, 100.0, 100.0)},
       0U, 500'000'000);
@@ -448,9 +445,9 @@ TEST(ManualTradingExecutionTest,
   EXPECT_EQ(advanced.value().account.cashMicrodollars, 500'000'000);
 }
 
-TEST(ManualTradingExecutionTest,
+TEST(TradingExecutionTest,
      FullCashPercentOrderUsesReservedCostAndFillsAtNextActualOpen) {
-  auto execution = bte::engine::ManualTradingExecution::start(
+  auto execution = bte::engine::TradingExecution::start(
       {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 101.0)}, 0U, 500'000'000);
   ASSERT_TRUE(execution.ok());
   ASSERT_TRUE(execution.value()->buyByCashPercent(10'000).ok());
