@@ -2755,9 +2755,21 @@ core::Result<OpenedResult> readResultFile(
               record.payload);
         });
     if (result.status == RunStatus::running) {
-      if (terminal != result.manualRecords.end()) {
-        return core::makeError(core::ErrorCode::schemaMismatch,
-                               "Running Manual Trading session is terminal");
+      if (terminal != result.manualRecords.end() &&
+          (std::next(terminal) != result.manualRecords.end() ||
+           terminal == result.manualRecords.begin() ||
+           !std::holds_alternative<ManualTradingPortfolioRecord>(
+               std::prev(terminal)->payload) ||
+           manualTerminalStatus(
+               std::get<ManualTradingTerminalRecord>(terminal->payload)
+                   .reason) != RunStatus::completed ||
+           std::get<ManualTradingTerminalRecord>(terminal->payload)
+                   .finalBarIndex != std::get<ManualTradingPortfolioRecord>(
+                                         std::prev(terminal)->payload)
+                                         .sourceBarIndex)) {
+        return core::makeError(
+            core::ErrorCode::schemaMismatch,
+            "Running Manual Trading terminal tail is invalid");
       }
     } else {
       if (terminal == result.manualRecords.end() ||
@@ -3478,6 +3490,14 @@ core::Result<void> interruptArtifact(const std::filesystem::path &path,
   FinalSummary summary;
   summary.diagnosticsComplete = staged.schemaVersion != schemaThreeVersion;
   auto manualRecords = staged.manualRecords;
+  const bool replaceTerminal =
+      !manualRecords.empty() &&
+      std::holds_alternative<ManualTradingTerminalRecord>(
+          manualRecords.back().payload);
+  if (replaceTerminal) {
+    manualRecords.pop_back();
+  }
+  const auto persistedPrefixSize = manualRecords.size();
   if (staged.schemaVersion == schemaFourVersion) {
     const auto tail = appendManualRecoveryTail(manualRecords);
     if (!tail.ok()) {
@@ -3503,8 +3523,18 @@ core::Result<void> interruptArtifact(const std::filesystem::path &path,
   if (!inserted.ok()) {
     return inserted.error();
   }
+  if (replaceTerminal) {
+    const auto removed = database.value()->execute(
+        "DELETE FROM manual_request_outcomes WHERE last_sequence >= "
+        "(SELECT MAX(sequence) FROM manual_records);"
+        "DELETE FROM manual_records WHERE sequence = "
+        "(SELECT MAX(sequence) FROM manual_records)");
+    if (!removed.ok()) {
+      return removed.error();
+    }
+  }
   for (const auto &record :
-       std::span(manualRecords).subspan(staged.manualRecords.size())) {
+       std::span(manualRecords).subspan(persistedPrefixSize)) {
     inserted = insertManualRecord(*database.value(), record);
     if (!inserted.ok()) {
       (void)database.value()->execute("ROLLBACK");

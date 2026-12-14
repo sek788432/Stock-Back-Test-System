@@ -3178,6 +3178,46 @@ TEST_F(ResultStoreFixture, schemaFourRecoveryAddsInterruptedTerminalRecord) {
             bte::results::ManualTradingTerminalReason::interrupted);
 }
 
+TEST_F(ResultStoreFixture, schemaFourRecoversTerminalTailBeforeFinalization) {
+  using namespace bte::results;
+  const auto directory = root_ / "SchemaFourTerminalRecovery";
+  std::string id;
+  const auto ledger = manualTradingRecords();
+  {
+    const auto store = ResultStore::open(directory, root_ / "Data");
+    ASSERT_TRUE(store.ok()) << store.error().message;
+    const auto writer = store.value()->begin(manualTradingDescriptor());
+    ASSERT_TRUE(writer.ok()) << writer.error().message;
+    id = writer.value()->resultId();
+    ASSERT_TRUE(
+        writer.value()->appendManualRecords("committed-terminal", ledger).ok());
+    bte::results::testing::failNext(
+        bte::results::testing::FailurePoint::hashFinalization);
+    const auto failed = writer.value()->finalizeDraft(
+        RunStatus::completed,
+        {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
+        "UserEnded");
+    bte::results::testing::clearFailure();
+    ASSERT_FALSE(failed.ok());
+  }
+
+  const auto store = ResultStore::open(directory, root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  EXPECT_TRUE(store.value()->recoveryNotices().empty());
+  const auto draft = store.value()->openDraftWithData(id);
+  ASSERT_TRUE(draft.ok()) << draft.error().message;
+  EXPECT_EQ(draft.value().result.status, RunStatus::interrupted);
+  const auto &recovered = draft.value().result.manualRecords;
+  ASSERT_EQ(recovered.size(), 2U);
+  EXPECT_EQ(recovered.front(), ledger.front());
+  EXPECT_EQ(
+      std::get<ManualTradingTerminalRecord>(recovered.back().payload).reason,
+      ManualTradingTerminalReason::interrupted);
+  const auto saved = store.value()->publishDraft(id);
+  ASSERT_TRUE(saved.ok()) << saved.error().message;
+  EXPECT_EQ(saved.value().resultId, id);
+}
+
 TEST_F(ResultStoreFixture,
        schemaFourRecoveryPreservesAcceptedActionsPendingAfterLastCheckpoint) {
   using namespace bte::results;
