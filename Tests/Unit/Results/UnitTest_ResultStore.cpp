@@ -3205,6 +3205,8 @@ TEST_F(ResultStoreFixture,
                 .orderId = "pending-buy",
                 .side = OrderSide::buy,
                 .quantityShares = 5,
+                .stopLossNanodollars = std::nullopt,
+                .takeProfitNanodollars = std::nullopt,
             },
     };
     ASSERT_TRUE(writer.value()

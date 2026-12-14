@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -47,15 +48,19 @@ TEST(ManualTradingResultCodecTest,
                                 .kind = ManualTradingActionKind::buyShares,
                                 .orderId = "order-1",
                                 .side = OrderSide::buy,
-                                .quantityShares = 5},
+                                .quantityShares = 5,
+                                .stopLossNanodollars = std::nullopt,
+                                .takeProfitNanodollars = std::nullopt},
       ManualTradingOrderRecord{.orderId = "order-1",
                                .revision = 1,
+                               .replacesOrderId = std::nullopt,
                                .role = ManualTradingOrderRole::entry,
                                .side = OrderSide::buy,
                                .type = ManualTradingOrderType::market,
                                .quantityShares = 5,
                                .activationBarIndex = 13,
-                               .status = ManualTradingOrderStatus::filled},
+                               .status = ManualTradingOrderStatus::filled,
+                               .reason = std::nullopt},
       ManualTradingFillRecord{.fillId = "fill-1",
                               .orderId = "order-1",
                               .sourceBarIndex = 13,
@@ -85,9 +90,6 @@ TEST(ManualTradingResultCodecTest,
                                       ManualTradingTerminalReason::userEnded,
                                   .finalBarIndex = 13}};
 
-  constexpr std::array invalidFields{
-      "percentBasisPoints", "status", "priceNanodollars",
-      "cashMicrodollars",   "code",   "reason"};
   for (std::size_t index = 0; index < payloads.size(); ++index) {
     const ManualTradingRecord record{.sequence = index,
                                      .timestamp = sampleTimestamp(),
@@ -102,14 +104,6 @@ TEST(ManualTradingResultCodecTest,
 
     const auto parsed = bte::core::parseCanonicalJson(encoded.value());
     ASSERT_TRUE(parsed.ok());
-    auto invalid = parsed.value();
-    invalid[invalidFields.at(index)] = nlohmann::json::array();
-    const auto malformed = bte::core::serializeCanonicalJson(invalid);
-    ASSERT_TRUE(malformed.ok());
-    const auto rejected = detail::parseManualTradingRecord(
-        record.sequence, record.timestamp, malformed.value());
-    ASSERT_FALSE(rejected.ok()) << invalidFields.at(index);
-    EXPECT_EQ(rejected.error().code, bte::core::ErrorCode::invalidArgument);
     for (auto field = parsed.value().begin(); field != parsed.value().end();
          ++field) {
       SCOPED_TRACE(field.key());
@@ -120,6 +114,14 @@ TEST(ManualTradingResultCodecTest,
       EXPECT_FALSE(detail::parseManualTradingRecord(
                        record.sequence, record.timestamp, withoutField.value())
                        .ok());
+      auto invalidType = parsed.value();
+      invalidType[field.key()] = nlohmann::json::array();
+      const auto malformed = bte::core::serializeCanonicalJson(invalidType);
+      ASSERT_TRUE(malformed.ok());
+      const auto rejected = detail::parseManualTradingRecord(
+          record.sequence, record.timestamp, malformed.value());
+      ASSERT_FALSE(rejected.ok());
+      EXPECT_EQ(rejected.error().code, bte::core::ErrorCode::invalidArgument);
     }
   }
 }
@@ -177,6 +179,19 @@ TEST(ManualTradingResultCodecTest, RejectsInvalidCanonicalIdentity) {
   record.payload = ManualTradingTerminalRecord{
       .reason = static_cast<ManualTradingTerminalReason>(255),
       .finalBarIndex = 0};
+  EXPECT_FALSE(detail::serializeManualTradingRecord(record).ok());
+
+  auto invalidAction = ManualTradingActionRecord{};
+  invalidAction.kind = static_cast<ManualTradingActionKind>(255);
+  record.payload = invalidAction;
+  EXPECT_FALSE(detail::serializeManualTradingRecord(record).ok());
+  auto invalidOrder = ManualTradingOrderRecord{};
+  invalidOrder.side = OrderSide::none;
+  record.payload = invalidOrder;
+  EXPECT_FALSE(detail::serializeManualTradingRecord(record).ok());
+  auto invalidFill = ManualTradingFillRecord{};
+  invalidFill.side = OrderSide::none;
+  record.payload = invalidFill;
   EXPECT_FALSE(detail::serializeManualTradingRecord(record).ok());
 
   const ManualTradingDescriptor descriptor{
