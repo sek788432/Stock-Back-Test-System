@@ -23,15 +23,19 @@
 #include <QLayout>
 #include <QLegend>
 #include <QLineSeries>
+#include <QMap>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPoint>
 #include <QScatterSeries>
+#include <QScopeGuard>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QSplitter>
 #include <QTest>
 #include <QTimeZone>
 #include <QValueAxis>
+#include <QVariant>
 #include <QWheelEvent>
 #include <QtGlobal>
 
@@ -118,6 +122,7 @@ private slots:
   void protectivePriceSeriesAreOptionalAndUseRequestedLevels();
   void indicatorSeriesOverlayAndOscillatorPanesCanBeUpdatedAndRemoved();
   void oscillatorRangeIgnoresUnseenPointsAndExpandsForVisiblePoints();
+  void oscillatorPaneResizeRestoresSavedRatio();
   void draggingProtectionSnapsAndEmitsOnlyAfterRelease();
   void emptyChartGuidesTheUserUntilTheFirstReachedBar();
   void tinyLayoutHidesPreviouslyVisibleVolumeBarsSafely();
@@ -283,6 +288,53 @@ void QtChartsCandlestickViewTest::
   const auto expandedMaximum = y->max();
   view.appendIndicatorPoint("macd", {visible, 3.0});
   QCOMPARE(y->max(), expandedMaximum);
+}
+
+void QtChartsCandlestickViewTest::oscillatorPaneResizeRestoresSavedRatio() {
+  const std::array bars{makeBar(2, 100.0, 102.0), makeBar(3, 102.0, 104.0)};
+  const auto setup = [&bars](bte::frontend::QtChartsCandlestickView &view) {
+    view.resize(1100, 800);
+    view.setBarWindow(bars);
+    view.setReachedBarCount(bars.size());
+    view.setIndicatorSeries("macd", "MACD", "MACD",
+                            std::array{QPointF{0.0, 1.0}});
+    view.show();
+    QCoreApplication::processEvents();
+    return view.findChild<QSplitter *>("replayChartPaneSplitter");
+  };
+  QSettings settings;
+  const QString group{"ManualTrading/ChartPaneSizes"};
+  settings.beginGroup(group);
+  const auto previousKeys = settings.allKeys();
+  QMap<QString, QVariant> previousValues;
+  for (const auto &key : previousKeys) {
+    previousValues.insert(key, settings.value(key));
+  }
+  settings.remove(QString{});
+  settings.endGroup();
+  const auto restore = qScopeGuard([&] {
+    settings.beginGroup(group);
+    settings.remove(QString{});
+    for (auto it = previousValues.cbegin(); it != previousValues.cend(); ++it) {
+      settings.setValue(it.key(), it.value());
+    }
+    settings.endGroup();
+  });
+  bte::frontend::QtChartsCandlestickView original;
+  auto *splitter = setup(original);
+  QVERIFY(splitter && splitter->count() == 3);
+  auto *handle = splitter->handle(1);
+  const auto before = splitter->sizes();
+  const auto center = handle->rect().center();
+  QTest::mousePress(handle, Qt::LeftButton, {}, center);
+  QTest::mouseMove(handle, center - QPoint{0, 55});
+  QTest::mouseRelease(handle, Qt::LeftButton, {}, center - QPoint{0, 55});
+  const auto resized = splitter->sizes();
+  QVERIFY(resized.at(1) > before.at(1));
+  bte::frontend::QtChartsCandlestickView reopened;
+  auto *restored = setup(reopened);
+  QVERIFY(restored && restored->count() == 3);
+  QVERIFY(std::abs(restored->sizes().at(1) - resized.at(1)) <= 2);
 }
 
 void QtChartsCandlestickViewTest::

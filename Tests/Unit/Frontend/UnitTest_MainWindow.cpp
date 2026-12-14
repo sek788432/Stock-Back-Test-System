@@ -598,6 +598,12 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
 
   end->click();
   QVERIFY(save->isEnabled());
+  bte::results::testing::failNext(
+      bte::results::testing::FailurePoint::draftPromotionMove);
+  save->click();
+  bte::results::testing::clearFailure();
+  QVERIFY(status->text().startsWith("Unable to save session"));
+  QVERIFY(save->isEnabled());
   save->click();
   QCOMPARE(status->text(), QString{"Session saved to Results."});
   const auto sessions =
@@ -764,7 +770,19 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   for (auto *action : actions) {
     action->setChecked(false);
   }
+  buy->click();
+  QCOMPARE(orders->rowCount(), 2);
+  QCOMPARE(orders->item(1, 4)->text(), QString{"Working"});
   end->click();
+  QCOMPARE(orders->item(1, 4)->text(), QString{"Canceled"});
+  QCOMPARE(orders->item(1, 5)->text(),
+           QString{"Session ended before execution"});
+  QVERIFY(discard->isEnabled());
+  bte::results::testing::failNext(
+      bte::results::testing::FailurePoint::draftDiscardRemoval);
+  discard->click();
+  bte::results::testing::clearFailure();
+  QVERIFY(status->text().startsWith("Unable to discard session"));
   QVERIFY(discard->isEnabled());
   discard->click();
   QCOMPARE(status->text(), QString{"Session discarded."});
