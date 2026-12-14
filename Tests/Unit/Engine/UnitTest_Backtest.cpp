@@ -210,6 +210,24 @@ TEST(ManualTradingExecutionTest, InvalidExecutionBarLeavesWorkingOrderAndStop) {
   EXPECT_EQ(account.activeStopLossNanodollars, 95'000'000'000);
 }
 
+TEST(ManualTradingExecutionTest, EquityOverflowRollsBackTheFill) {
+  constexpr auto capital =
+      std::numeric_limits<std::int64_t>::max() - 100'000'000;
+  auto session = bte::engine::ManualTradingExecution::start(
+      {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 1000.0)}, 0U, capital);
+  ASSERT_TRUE(session.ok());
+  ASSERT_TRUE(session.value()->buy(1).ok());
+  const auto advanced = session.value()->advance();
+  ASSERT_FALSE(advanced.ok());
+  EXPECT_EQ(advanced.error().code, bte::core::ErrorCode::invalidArgument);
+  const auto checkpoint = session.value()->snapshot();
+  EXPECT_EQ(checkpoint.currentBarIndex, 0U);
+  EXPECT_EQ(checkpoint.account.cashMicrodollars, capital);
+  EXPECT_EQ(checkpoint.account.equityMicrodollars, capital);
+  EXPECT_EQ(checkpoint.account.positionShares, 0);
+  EXPECT_TRUE(checkpoint.hasWorkingOrder);
+}
+
 TEST(ManualTradingExecutionTest,
      EndingCancelsQueuedOrdersAndProtectionWithoutSyntheticExit) {
   auto execution = bte::engine::ManualTradingExecution::start(
