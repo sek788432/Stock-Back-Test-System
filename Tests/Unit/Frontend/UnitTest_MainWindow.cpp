@@ -11,6 +11,7 @@
 #include "Bte/Frontend/StrategyTab.h"
 
 #include "ColorContrastTest.h"
+#include "ResultStoreTestHooks.h"
 #include "WaitUntil.h"
 
 #include <QAction>
@@ -67,6 +68,7 @@ private slots:
   void exposesOnlyApprovedApplicationPages();
   void manualTradingPageExposesStartAndPlaybackControls();
   void manualTradingShowsProtectiveFillAndReopensBlindHistory();
+  void manualTradingRecoversCommittedCheckpointAfterWriteFailure();
   void manualTradingWorkspaceKeepsChartDominantAtCompactDesktopSize();
   void shellShowsOnlyActionableMenuAndNoStaticStatus();
   void applicationQuitUsesCloseGuard();
@@ -752,6 +754,164 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QCOMPARE(afterShutdown.value().size(), 2U);
   QVERIFY(std::ranges::none_of(
       afterShutdown.value(), [](const auto &entry) { return entry.isDraft; }));
+}
+
+void MainWindowTest::
+    manualTradingRecoversCommittedCheckpointAfterWriteFailure() {
+  using bte::results::testing::FailurePoint;
+  QTemporaryDir storage;
+  QVERIFY(storage.isValid());
+  const std::filesystem::path root{storage.path().toStdString()};
+  QVERIFY(std::filesystem::create_directory(root / "Source"));
+  {
+    std::ofstream source{root / "Source" / "SYN.csv"};
+    source << "symbol,ts,open,high,low,close,volume,schemaName\n"
+              "SYN,2024-01-01 00:00:00+00:00,100,101,99,100,1000,ohlcv-1h\n"
+              "SYN,2024-01-01 01:00:00+00:00,102,103,101,102,1000,ohlcv-1h\n";
+    QVERIFY(source.good());
+  }
+  const auto snapshot = bte::data::buildReleaseSnapshot({
+      .sourceDirectory = root / "Source",
+      .storeDirectory = root / "Data",
+      .symbols = {"SYN"},
+      .rowsPerSegment = 2,
+      .calendarHash = std::string(64, 'a'),
+      .splitManifestHash = std::string(64, 'b'),
+  });
+  QVERIFY(snapshot.ok());
+  QComboBox symbols;
+  symbols.addItem("SYN");
+  {
+    bte::frontend::ManualTradingTab live{root / "Results", root / "Data",
+                                         snapshot.value().snapshotId};
+    live.setSymbolModel(symbols.model());
+    auto *start =
+        live.findChild<QPushButton *>("manualTradingSelectDateButton");
+    auto *step = live.findChild<QPushButton *>("manualTradingStepButton");
+    auto *buy = live.findChild<QPushButton *>("manualTradingBuyButton");
+    auto *status = live.findChild<QLabel *>("manualTradingStatusLabel");
+    auto *equity =
+        live.findChild<QTableWidget *>("manualTradingEquityCurveTable");
+    QVERIFY(start && step && buy && status && equity);
+    start->click();
+    QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
+    QCOMPARE(equity->rowCount(), 1);
+    buy->click();
+    QVERIFY(!buy->isEnabled());
+    bte::results::testing::failNext(FailurePoint::recordTransaction);
+    step->click();
+    bte::results::testing::clearFailure();
+    QVERIFY(status->text().startsWith("Unable to advance session"));
+    QVERIFY(!step->isEnabled());
+    QCOMPARE(equity->rowCount(), 1);
+    QTimer::singleShot(0, &live, [] {
+      auto *dialog =
+          qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (dialog == nullptr) {
+        return;
+      }
+      for (auto *button : dialog->buttons()) {
+        if (button->text() == "Close and Recover") {
+          button->click();
+          return;
+        }
+      }
+      dialog->reject();
+    });
+    QVERIFY(live.prepareForShutdown());
+  }
+
+  const auto sessions =
+      bte::bindings::listManualTradingSessions(root / "Results", root / "Data");
+  QVERIFY(sessions.ok());
+  QCOMPARE(sessions.value().size(), 1U);
+  const auto &draft = sessions.value().front();
+  QVERIFY(draft.isDraft);
+  QCOMPARE(draft.summary.status, bte::results::RunStatus::interrupted);
+  const auto id = QString::fromStdString(draft.summary.resultId);
+  bte::frontend::ManualTradingTab review{root / "Results", root / "Data",
+                                         snapshot.value().snapshotId};
+  review.setSymbolModel(symbols.model());
+  review.openSavedSession(id);
+  auto *save =
+      review.findChild<QPushButton *>("manualTradingSaveSessionButton");
+  auto *discard =
+      review.findChild<QPushButton *>("manualTradingDiscardSessionButton");
+  auto *startOver =
+      review.findChild<QPushButton *>("manualTradingNewSessionButton");
+  auto *orders = review.findChild<QTableWidget *>("manualTradingOrdersTable");
+  auto *fills = review.findChild<QTableWidget *>("manualTradingFillsTable");
+  auto *status = review.findChild<QLabel *>("manualTradingStatusLabel");
+  QVERIFY(save && discard && startOver && orders && fills && status);
+  QCOMPARE(orders->rowCount(), 1);
+  QCOMPARE(orders->item(0, 4)->text(), QString{"Working"});
+  QCOMPARE(fills->rowCount(), 0);
+  startOver->click();
+  QVERIFY(status->text().startsWith("Save or discard the reviewed draft"));
+  QVERIFY(save->isEnabled());
+  bte::results::testing::failNext(FailurePoint::draftDiscardRemoval);
+  discard->click();
+  bte::results::testing::clearFailure();
+  QVERIFY(status->text().startsWith("Unable to discard session"));
+  bte::results::testing::failNext(FailurePoint::draftPromotionMove);
+  save->click();
+  bte::results::testing::clearFailure();
+  QVERIFY(status->text().startsWith("Unable to save session"));
+  QVERIFY(save->isEnabled());
+  save->click();
+  QCOMPARE(status->text(), QString{"Session saved to Results."});
+  const auto published =
+      bte::bindings::listManualTradingSessions(root / "Results", root / "Data");
+  QVERIFY(published.ok());
+  QCOMPARE(published.value().size(), 1U);
+  QVERIFY(!published.value().front().isDraft);
+  QCOMPARE(published.value().front().summary.resultId, draft.summary.resultId);
+
+  startOver->click();
+  auto *capital =
+      review.findChild<QDoubleSpinBox *>("manualTradingCapitalSpinBox");
+  auto *quantity = review.findChild<QSpinBox *>("manualTradingQuantitySpinBox");
+  auto *start =
+      review.findChild<QPushButton *>("manualTradingSelectDateButton");
+  auto *step = review.findChild<QPushButton *>("manualTradingStepButton");
+  auto *buy = review.findChild<QPushButton *>("manualTradingBuyButton");
+  QVERIFY(capital && quantity && start && step && buy);
+  capital->setValue(100.01);
+  start->click();
+  QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
+  quantity->setValue(2);
+  buy->click();
+  QVERIFY(status->text().startsWith("Buy rejected"));
+  QCOMPARE(orders->rowCount(), 0);
+  quantity->setValue(1);
+  buy->click();
+  QCOMPARE(orders->rowCount(), 1);
+  step->click();
+  QVERIFY(!step->isEnabled());
+  QVERIFY(save->isEnabled());
+  QCOMPARE(orders->item(0, 4)->text(), QString{"Rejected"});
+  QCOMPARE(orders->item(0, 5)->text(),
+           QString{"Insufficient cash at execution open"});
+  QCOMPARE(fills->rowCount(), 0);
+  startOver->click();
+  QVERIFY(status->text().startsWith("Save or discard the finished session"));
+  const auto allSessions =
+      bte::bindings::listManualTradingSessions(root / "Results", root / "Data");
+  QVERIFY(allSessions.ok());
+  const auto rejectedDraft = std::ranges::find_if(
+      allSessions.value(), [](const auto &entry) { return entry.isDraft; });
+  QVERIFY(rejectedDraft != allSessions.value().end());
+  review.openSavedSession(
+      QString::fromStdString(rejectedDraft->summary.resultId));
+  QVERIFY(discard->isEnabled());
+  discard->click();
+  QCOMPARE(status->text(), QString{"Session discarded."});
+  const auto finalSessions =
+      bte::bindings::listManualTradingSessions(root / "Results", root / "Data");
+  QVERIFY(finalSessions.ok());
+  QCOMPARE(finalSessions.value().size(), 1U);
+  QCOMPARE(finalSessions.value().front().summary.resultId,
+           draft.summary.resultId);
 }
 
 void MainWindowTest::

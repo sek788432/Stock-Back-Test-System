@@ -413,7 +413,8 @@ if(BTE_BUILD_QT_APP)
   target_include_directories(
     bte_app_shell_tests
     PRIVATE
-      ${CMAKE_SOURCE_DIR}/Src/App)
+      ${CMAKE_SOURCE_DIR}/Src/App
+      ${CMAKE_SOURCE_DIR}/Src/Backend/Results/Private)
 
   target_link_libraries(
     bte_app_shell_tests
