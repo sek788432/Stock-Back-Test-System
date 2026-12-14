@@ -823,6 +823,7 @@ bool ManualTradingTab::prepareForShutdown() {
   if (!state_->execution->snapshot().isEnded) {
     const auto ended = state_->execution->end();
     if (!ended.ok()) {
+      updateAccountSummary();
       QMessageBox::critical(this, tr("Unable to end session"),
                             QString::fromStdString(ended.error().message));
       return false;
@@ -1578,6 +1579,7 @@ void ManualTradingTab::endSession() {
     state_->status->setText(
         tr("Unable to end session: %1")
             .arg(QString::fromStdString(ended.error().message)));
+    updateAccountSummary();
     return;
   }
   if (state_->executionSlot != nullptr) {

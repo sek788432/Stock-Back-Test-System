@@ -827,6 +827,69 @@ void MainWindowTest::manualTradingShowsProtectiveFillAndReopensBlindHistory() {
   QCOMPARE(afterShutdown.value().size(), 2U);
   QVERIFY(std::ranges::none_of(
       afterShutdown.value(), [](const auto &entry) { return entry.isDraft; }));
+
+  struct CommandFailure final {
+    const char *button;
+    const char *message;
+    bool position = false;
+    bool workingOrder = false;
+    bool protection = false;
+  };
+  const std::array commands{
+      CommandFailure{"manualTradingBuyButton", "Buy rejected"},
+      CommandFailure{"manualTradingCancelOrderButton",
+                     "Order cancellation failed", false, true},
+      CommandFailure{"manualTradingCloseButton", "Close rejected", true},
+      CommandFailure{"manualTradingSetProtectionButton", "Protection rejected",
+                     true},
+      CommandFailure{"manualTradingRemoveProtectionButton",
+                     "Protection removal rejected", true, false, true},
+      CommandFailure{"manualTradingEndSessionButton", "Unable to end session",
+                     false, true},
+  };
+  for (const auto &command : commands) {
+    bte::frontend::ManualTradingTab live{root / command.button, dataStore,
+                                         snapshot.value().snapshotId};
+    live.setSymbolModel(symbols.model());
+    live.setSelectedSymbol("SYN");
+    const auto find = [&live](const char *name) {
+      return live.findChild<QPushButton *>(name);
+    };
+    auto *liveStart = find("manualTradingSelectDateButton");
+    auto *liveStep = find("manualTradingStepButton");
+    auto *liveBuy = find("manualTradingBuyButton");
+    auto *action = find(command.button);
+    auto *liveStatus = live.findChild<QLabel *>("manualTradingStatusLabel");
+    auto *liveAccount = live.findChild<QLabel *>("manualTradingAccountSummary");
+    QVERIFY(liveStart && liveStep && liveBuy && action && liveStatus &&
+            liveAccount);
+    liveStart->click();
+    QVERIFY(bte::test::waitUntil([liveStep] { return liveStep->isEnabled(); }));
+    if (command.position || command.workingOrder) {
+      liveBuy->click();
+    }
+    if (command.position) {
+      liveStep->click();
+      auto *liveStop =
+          live.findChild<QDoubleSpinBox *>("manualTradingStopLossSpinBox");
+      QVERIFY(liveStop != nullptr);
+      liveStop->setValue(95.0);
+      if (command.protection) {
+        find("manualTradingSetProtectionButton")->click();
+      }
+    }
+    QVERIFY2(action->isEnabled(), command.button);
+    const auto previousAccount = liveAccount->text();
+    bte::results::testing::failNext(
+        bte::results::testing::FailurePoint::recordTransaction);
+    action->click();
+    bte::results::testing::clearFailure();
+    QVERIFY2(liveStatus->text().startsWith(command.message),
+             qPrintable(liveStatus->text()));
+    QVERIFY2(!liveStep->isEnabled(), command.button);
+    QVERIFY(liveAccount->text().startsWith(previousAccount));
+    QVERIFY(liveAccount->text().contains("Recording failed."));
+  }
 }
 
 void MainWindowTest::
