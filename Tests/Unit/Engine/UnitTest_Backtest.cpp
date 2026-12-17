@@ -309,6 +309,90 @@ TEST(TradingExecutionTest,
 }
 
 TEST(TradingExecutionTest,
+     ShortFillsRollBackForUnrepresentablePricesAndAmounts) {
+  using bte::engine::TradingExecution;
+  const auto maximum = std::numeric_limits<std::int64_t>::max();
+  for (const auto &[nextPrice, quantity] :
+       {std::pair{0.000000001, std::int64_t{1}},
+        std::pair{9'223'100'000.0, std::int64_t{1}},
+        std::pair{9'214'300'000.0, std::int64_t{1001}},
+        std::pair{9'000'000'000.0, std::int64_t{1'000'000'000}}}) {
+    auto session = TradingExecution::start(
+        {makeFlatBar(1, 1.0), makeFlatBar(2, nextPrice), makeFlatBar(3, 1.0)},
+        0U, maximum / 2);
+    ASSERT_TRUE(session.ok());
+    auto &execution = *session.value();
+    ASSERT_TRUE(execution.sellShort(quantity).ok());
+    const auto before = execution.snapshot();
+    const auto failed = execution.advance();
+    ASSERT_FALSE(failed.ok()) << nextPrice;
+    const auto after = execution.snapshot();
+    EXPECT_EQ(after.currentBarIndex, before.currentBarIndex);
+    EXPECT_EQ(after.account.cashMicrodollars, before.account.cashMicrodollars);
+    EXPECT_EQ(after.account.positionShares, 0);
+    EXPECT_TRUE(after.hasWorkingOrder);
+  }
+
+  auto overflow = TradingExecution::start(
+      {makeFlatBar(1, 100.0), makeFlatBar(2, 100.0)}, 0U, maximum);
+  ASSERT_TRUE(overflow.ok());
+  ASSERT_TRUE(overflow.value()->sellShort(1).ok());
+  const auto failed = overflow.value()->advance();
+  ASSERT_FALSE(failed.ok());
+  EXPECT_EQ(overflow.value()->snapshot().account.cashMicrodollars, maximum);
+  EXPECT_TRUE(overflow.value()->snapshot().hasWorkingOrder);
+}
+
+TEST(TradingExecutionTest,
+     ShortProtectionPreservesPositionWhenCoverCannotBePriced) {
+  auto session = bte::engine::TradingExecution::start(
+      {makeFlatBar(1, 100.0), makeFlatBar(2, 100.0),
+       makeFlatBar(3, 9'223'100'000.0)},
+      0U, 1'000'000'000);
+  ASSERT_TRUE(session.ok());
+  auto &execution = *session.value();
+  ASSERT_TRUE(execution.sellShort(1).ok());
+  ASSERT_TRUE(execution.advance().ok());
+  ASSERT_TRUE(execution.setProtection(105'000'000'000, std::nullopt).ok());
+  const auto before = execution.snapshot();
+  const auto failed = execution.advance();
+  ASSERT_FALSE(failed.ok());
+  const auto after = execution.snapshot();
+  EXPECT_EQ(after.currentBarIndex, before.currentBarIndex);
+  EXPECT_EQ(after.account.positionShares, -1);
+  EXPECT_EQ(after.activeStopLossNanodollars, before.activeStopLossNanodollars);
+  EXPECT_EQ(after.account.cashMicrodollars, before.account.cashMicrodollars);
+}
+
+TEST(TradingExecutionTest, ShortCoverAndStopRejectUnrepresentableNotional) {
+  using bte::engine::TradingExecution;
+  for (const bool protective : {false, true}) {
+    auto session = TradingExecution::start(
+        {makeFlatBar(1, 1.0), makeFlatBar(2, 1.0),
+         makeFlatBar(3, 9'000'000'000.0)},
+        0U, std::numeric_limits<std::int64_t>::max() / 2);
+    ASSERT_TRUE(session.ok());
+    auto &execution = *session.value();
+    ASSERT_TRUE(
+        execution.sellShort(bte::engine::maximumStarterQuantityShares).ok());
+    ASSERT_TRUE(execution.advance().ok());
+    if (protective) {
+      ASSERT_TRUE(execution.setProtection(2'000'000'000, std::nullopt).ok());
+    } else {
+      ASSERT_TRUE(execution.closePosition().ok());
+    }
+    const auto before = execution.snapshot();
+    const auto failed = execution.advance();
+    ASSERT_FALSE(failed.ok());
+    const auto after = execution.snapshot();
+    EXPECT_EQ(after.currentBarIndex, before.currentBarIndex);
+    EXPECT_EQ(after.account.positionShares, before.account.positionShares);
+    EXPECT_EQ(after.account.cashMicrodollars, before.account.cashMicrodollars);
+    EXPECT_EQ(after.hasWorkingOrder, before.hasWorkingOrder);
+  }
+}
+
+TEST(TradingExecutionTest,
      UnrepresentableClosingMarkRollsBackAnOtherwiseFillableOrder) {
   auto execution = bte::engine::TradingExecution::start(
       {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 1.0e12)}, 0U, 500'000'000);

@@ -3298,7 +3298,8 @@ TEST_F(ResultStoreFixture,
   const std::array faultCounts{
       std::pair{FailurePoint::statementPreparation, 6U},
       std::pair{FailurePoint::textBinding, 15U},
-      std::pair{FailurePoint::statementExecution, 6U}};
+      std::pair{FailurePoint::statementExecution, 6U},
+      std::pair{FailurePoint::sqlExecution, 13U}};
   for (const auto &[point, count] : faultCounts) {
     for (std::uint32_t attempt = 0; attempt < count; ++attempt) {
       SCOPED_TRACE(static_cast<int>(point));

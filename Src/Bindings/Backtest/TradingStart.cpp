@@ -51,10 +51,6 @@ eligibleDays(const std::span<const core::Bar> bars) {
   std::erase_if(days, [&bars](const EligibleDay &day) {
     return day.firstBarIndex + 1U >= bars.size();
   });
-  if (days.empty()) {
-    return core::makeError(core::ErrorCode::dataUnavailable,
-                           "No eligible start has a later executable bar");
-  }
   return days;
 }
 

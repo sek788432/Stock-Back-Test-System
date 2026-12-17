@@ -890,6 +890,39 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
       afterShutdown.value(), [](const auto &entry) { return entry.isDraft; }));
 
   {
+    bte::frontend::TradingTab failedAdvance{root / "AdvanceFailure", dataStore,
+                                            snapshot.value().snapshotId};
+    failedAdvance.setSymbolModel(symbols.model());
+    failedAdvance.setSelectedSymbol("SYN");
+    auto *startButton =
+        failedAdvance.findChild<QPushButton *>("tradingSelectDateButton");
+    auto *stepButton =
+        failedAdvance.findChild<QPushButton *>("tradingStepButton");
+    auto *buyButton =
+        failedAdvance.findChild<QPushButton *>("tradingBuyButton");
+    auto *failedStatus =
+        failedAdvance.findChild<QLabel *>("tradingStatusLabel");
+    auto *failedSummary =
+        failedAdvance.findChild<QLabel *>("tradingAccountSummary");
+    QVERIFY(startButton && stepButton && buyButton && failedStatus &&
+            failedSummary);
+    startButton->click();
+    QVERIFY(
+        bte::test::waitUntil([stepButton] { return stepButton->isEnabled(); }));
+    buyButton->click();
+    bte::results::testing::failNext(
+        bte::results::testing::FailurePoint::recordTransaction);
+    stepButton->click();
+    const auto consumed = !bte::results::testing::failurePending();
+    bte::results::testing::clearFailure();
+    QVERIFY(consumed);
+    QVERIFY(failedStatus->text().startsWith("Unable to advance session"));
+    QVERIFY(failedSummary->text().contains("Recording failed."));
+    QVERIFY(!stepButton->isEnabled());
+    QVERIFY(!buyButton->isEnabled());
+  }
+
+  {
     bte::frontend::TradingTab unavailable{
         sourceDirectory / "SYN.csv", dataStore, snapshot.value().snapshotId};
     unavailable.setSymbolModel(symbols.model());
@@ -1145,6 +1178,105 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
       bte::bindings::listTradingSessions(shutdownStore, dataStore);
   QVERIFY(empty.ok());
   QVERIFY(empty.value().empty());
+
+  using bte::results::testing::FailurePoint;
+  for (const bool reviewDraft : {false, true}) {
+    for (const bool saveDraft : {false, true}) {
+      const auto name = QString{"Retry-%1-%2"}
+                            .arg(reviewDraft ? "review" : "live")
+                            .arg(saveDraft ? "save" : "discard");
+      const auto storePath = root / name.toStdString();
+      bte::frontend::TradingTab retry{storePath, dataStore,
+                                      snapshot.value().snapshotId};
+      retry.setSymbolModel(symbols.model());
+      retry.setSelectedSymbol("SYN");
+      const auto find = [&retry](const char *objectName) {
+        return retry.findChild<QPushButton *>(objectName);
+      };
+      auto *startButton = find("tradingSelectDateButton");
+      auto *stepButton = find("tradingStepButton");
+      auto *endButton = find("tradingEndSessionButton");
+      auto *action = find(saveDraft ? "tradingSaveSessionButton"
+                                    : "tradingDiscardSessionButton");
+      auto *retryStatus = retry.findChild<QLabel *>("tradingStatusLabel");
+      QVERIFY(startButton && stepButton && endButton && action && retryStatus);
+      startButton->click();
+      QVERIFY(bte::test::waitUntil(
+          [stepButton] { return stepButton->isEnabled(); }));
+      endButton->click();
+      const auto drafts =
+          bte::bindings::listTradingSessions(storePath, dataStore);
+      QVERIFY(drafts.ok());
+      QCOMPARE(drafts.value().size(), 1U);
+      if (reviewDraft) {
+        retry.openSavedSession(
+            QString::fromStdString(drafts.value().front().summary.resultId));
+      }
+      QVERIFY(action->isEnabled());
+      bte::results::testing::failNext(saveDraft
+                                          ? FailurePoint::draftPromotionMove
+                                          : FailurePoint::draftDiscardRemoval);
+      action->click();
+      const auto consumed = !bte::results::testing::failurePending();
+      bte::results::testing::clearFailure();
+      QVERIFY(consumed);
+      QVERIFY(retryStatus->text().startsWith(
+          saveDraft ? "Unable to save session" : "Unable to discard session"));
+      QVERIFY(action->isEnabled());
+      action->click();
+      QCOMPARE(retryStatus->text(), saveDraft
+                                        ? QString{"Session saved to Results."}
+                                        : QString{"Session discarded."});
+    }
+  }
+
+  for (const auto failure :
+       {FailurePoint::recordTransaction, FailurePoint::draftPromotionMove}) {
+    const auto storePath =
+        root / (failure == FailurePoint::recordTransaction ? "ShutdownEnd"
+                                                           : "ShutdownSave");
+    bte::frontend::TradingTab failing{storePath, dataStore,
+                                      snapshot.value().snapshotId};
+    failing.setSymbolModel(symbols.model());
+    failing.setSelectedSymbol("SYN");
+    auto *startButton =
+        failing.findChild<QPushButton *>("tradingSelectDateButton");
+    auto *stepButton = failing.findChild<QPushButton *>("tradingStepButton");
+    QVERIFY(startButton && stepButton);
+    startButton->click();
+    QVERIFY(
+        bte::test::waitUntil([stepButton] { return stepButton->isEnabled(); }));
+    bool sawCriticalError = false;
+    QTimer answerDialog;
+    QObject::connect(&answerDialog, &QTimer::timeout, &failing, [&] {
+      auto *dialog =
+          qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (dialog == nullptr) {
+        return;
+      }
+      for (auto *candidate : dialog->buttons()) {
+        if (candidate->text() == "End and Save" ||
+            candidate->text() == "Close and Recover") {
+          candidate->click();
+          return;
+        }
+      }
+      if (dialog->icon() == QMessageBox::Critical) {
+        sawCriticalError = true;
+        dialog->accept();
+      }
+    });
+    answerDialog.start(10);
+    bte::results::testing::failNext(failure);
+    const auto firstAttempt = failing.prepareForShutdown();
+    const auto consumed = !bte::results::testing::failurePending();
+    bte::results::testing::clearFailure();
+    QVERIFY(!firstAttempt);
+    QVERIFY(consumed);
+    QVERIFY(sawCriticalError);
+    QVERIFY(failing.prepareForShutdown());
+    answerDialog.stop();
+  }
 }
 
 void MainWindowTest::tradingRecoversCommittedCheckpointAfterWriteFailure() {
