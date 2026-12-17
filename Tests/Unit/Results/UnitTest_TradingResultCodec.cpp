@@ -220,10 +220,17 @@ TEST(TradingResultCodecTest, RejectsInvalidCanonicalIdentity) {
     EXPECT_FALSE(detail::parseTradingDescriptor(malformed.value()).ok());
   }
   auto futureVersion = parsed.value();
-  futureVersion["modeVersion"] = 2U;
+  futureVersion["modeVersion"] = 3U;
   const auto newer = bte::core::serializeCanonicalJson(futureVersion);
   ASSERT_TRUE(newer.ok());
   EXPECT_FALSE(detail::parseTradingDescriptor(newer.value()).ok());
+  auto versionTwo = descriptor;
+  versionTwo.modeVersion = 2U;
+  const auto encodedTwo = detail::serializeTradingDescriptor(versionTwo);
+  ASSERT_TRUE(encodedTwo.ok());
+  const auto parsedTwo = detail::parseTradingDescriptor(encodedTwo.value());
+  ASSERT_TRUE(parsedTwo.ok());
+  EXPECT_EQ(parsedTwo.value(), versionTwo);
 }
 
 } // namespace

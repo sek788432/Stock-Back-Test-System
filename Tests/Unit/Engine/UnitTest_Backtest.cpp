@@ -269,6 +269,46 @@ TEST(TradingExecutionTest, ShortEntryRejectsAnUnaffordableOpeningGap) {
 }
 
 TEST(TradingExecutionTest,
+     ShortSizingRejectsUnrepresentableOrUnavailableOrders) {
+  using bte::engine::TradingExecution;
+  const auto regular = makeFlatBar(2, 100.0);
+  auto lastBar = TradingExecution::start({makeFlatBar(1, 100.0), regular}, 1U,
+                                         1'000'000'000);
+  ASSERT_TRUE(lastBar.ok());
+  EXPECT_FALSE(lastBar.value()->sellShort(1).ok());
+  EXPECT_FALSE(lastBar.value()->sellShortByCashPercent(10'000).ok());
+
+  auto tooSmall =
+      TradingExecution::start({makeFlatBar(1, 100.0), regular}, 0U, 1);
+  ASSERT_TRUE(tooSmall.ok());
+  EXPECT_FALSE(tooSmall.value()->sellShortByCashPercent(1).ok());
+
+  for (const double price : {9'223'100'000.0, 9'000'000'000.0}) {
+    auto session = TradingExecution::start({makeFlatBar(1, price), regular}, 0U,
+                                           1'000'000'000);
+    ASSERT_TRUE(session.ok());
+    EXPECT_FALSE(session.value()
+                     ->sellShort(bte::engine::maximumStarterQuantityShares)
+                     .ok());
+    EXPECT_FALSE(session.value()->sellShortByCashPercent(10'000).ok());
+    EXPECT_FALSE(session.value()->snapshot().hasWorkingOrder);
+  }
+
+  auto negativeCash =
+      TradingExecution::start({makeFlatBar(1, 100.0), makeFlatBar(2, 100.0),
+                               makeFlatBar(3, 500.0), makeFlatBar(4, 500.0)},
+                              0U, 100'010'000);
+  ASSERT_TRUE(negativeCash.ok());
+  ASSERT_TRUE(negativeCash.value()->sellShort(1).ok());
+  ASSERT_TRUE(negativeCash.value()->advance().ok());
+  ASSERT_TRUE(negativeCash.value()->closePosition().ok());
+  const auto exit = negativeCash.value()->advance();
+  ASSERT_TRUE(exit.ok());
+  EXPECT_LT(exit.value().account.cashMicrodollars, 0);
+  EXPECT_FALSE(negativeCash.value()->sellShortByCashPercent(10'000).ok());
+}
+
+TEST(TradingExecutionTest,
      UnrepresentableClosingMarkRollsBackAnOtherwiseFillableOrder) {
   auto execution = bte::engine::TradingExecution::start(
       {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 1.0e12)}, 0U, 500'000'000);

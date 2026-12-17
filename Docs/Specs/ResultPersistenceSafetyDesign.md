@@ -408,7 +408,9 @@ duplicated.
 Each event is canonical JSON with an exact `recordType` discriminator. V1 event
 types and required values are:
 
-Short entry actions use `sellShortShares` or `sellShortCashPercent`. A
+New sessions use mode version 2, which adds short selling. Readers continue to
+accept mode version 1 records created by the long-only implementation. Short
+entry actions use `sellShortShares` or `sellShortCashPercent`. A
 negative position and negative market value represent an open short, and its
 open basis is recorded as a negative amount. Cover fills use the buy side.
 Existing long-session records and hash domains remain unchanged.

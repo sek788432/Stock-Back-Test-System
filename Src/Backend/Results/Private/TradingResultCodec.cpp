@@ -571,7 +571,8 @@ core::Result<TradingRecordPayload> decodePayload(const Json &value,
 core::Result<std::string>
 serializeTradingDescriptor(const TradingDescriptor &descriptor) {
   const auto startMode = enumName(descriptor.startMode, startModes);
-  if (!startMode.has_value() || descriptor.modeVersion != 1U ||
+  if (!startMode.has_value() ||
+      (descriptor.modeVersion != 1U && descriptor.modeVersion != 2U) ||
       descriptor.resolvedStartBarIndex > 9'007'199'254'740'991ULL ||
       descriptor.initialCapitalMicrodollars <= 0 ||
       descriptor.executionTimeframe != "ohlcv-1h" ||

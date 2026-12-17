@@ -306,11 +306,12 @@ core::Result<std::unique_ptr<TradingSession>> TradingSession::startRecorded(
       .range = {.start = bars.front().ts, .end = end},
       .initialCapitalMicrodollars = initialCapitalMicrodollars,
       .strategyId = "manual-trading",
-      .strategyHash = core::sha256("BTE-MANUAL-TRADING-ENGINE-V1"),
+      .strategyHash = core::sha256("BTE-MANUAL-TRADING-ENGINE-V2"),
       .dataSelection = identity,
       .provenance = {},
       .trading =
           results::TradingDescriptor{
+              .modeVersion = 2,
               .startMode = startMode,
               .resolvedStartBarIndex = startBarIndex,
               .resolvedStartTimestamp = bars[startBarIndex].ts,

@@ -121,6 +121,14 @@ TEST(TradingStartTest, InMemorySessionCannotPublishOrDiscard) {
   ASSERT_TRUE(session.value()->closePosition().ok());
   ASSERT_TRUE(session.value()->advance().ok());
   EXPECT_EQ(session.value()->snapshot().positionShares, 0);
+  ASSERT_TRUE(session.value()->sellShort(1).ok());
+  ASSERT_TRUE(session.value()->cancelWorkingOrder().ok());
+  ASSERT_TRUE(session.value()->sellShortByCashPercent(5'000).ok());
+  ASSERT_TRUE(session.value()->advance().ok());
+  EXPECT_LT(session.value()->snapshot().positionShares, 0);
+  ASSERT_TRUE(session.value()->closePosition().ok());
+  ASSERT_TRUE(session.value()->advance().ok());
+  EXPECT_EQ(session.value()->snapshot().positionShares, 0);
   ASSERT_TRUE(session.value()->end().ok());
   EXPECT_TRUE(session.value()->snapshot().isEnded);
 }
@@ -461,6 +469,8 @@ TEST(TradingStartTest,
   const auto shortReview = bte::bindings::openTradingSession(
       root / "Results", root / "Data", shortTrading.resultId());
   ASSERT_TRUE(shortReview.ok()) << shortReview.error().message;
+  ASSERT_TRUE(shortReview.value().opened.result.trading.has_value());
+  EXPECT_EQ(shortReview.value().opened.result.trading->modeVersion, 2U);
   const auto &shortRecords = shortReview.value().opened.result.tradingRecords;
   EXPECT_TRUE(std::ranges::any_of(shortRecords, [](const auto &record) {
     const auto *action =
@@ -605,6 +615,8 @@ TEST(TradingStartTest,
     expectPaused(trading.buy(1));
     expectPaused(trading.buyByCashPercent(5'000));
     expectPaused(trading.closePosition());
+    expectPaused(trading.sellShort(1));
+    expectPaused(trading.sellShortByCashPercent(5'000));
     expectPaused(trading.cancelWorkingOrder());
     expectPaused(trading.setProtection(8'000'000'000, std::nullopt));
     expectPaused(trading.advance());

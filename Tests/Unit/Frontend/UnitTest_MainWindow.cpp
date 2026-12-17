@@ -890,6 +890,31 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
       afterShutdown.value(), [](const auto &entry) { return entry.isDraft; }));
 
   {
+    bte::frontend::TradingTab unavailable{
+        sourceDirectory / "SYN.csv", dataStore, snapshot.value().snapshotId};
+    unavailable.setSymbolModel(symbols.model());
+    unavailable.setSelectedSymbol("SYN");
+    const auto unavailableSlot =
+        std::make_shared<bte::frontend::ExecutionSlot>();
+    unavailable.setExecutionSlot(unavailableSlot);
+    auto *unavailableStatus =
+        unavailable.findChild<QLabel *>("tradingStatusLabel");
+    auto *unavailableStart =
+        unavailable.findChild<QPushButton *>("tradingSelectDateButton");
+    auto *unavailableSessions =
+        unavailable.findChild<QPushButton *>("tradingSessionsButton");
+    QVERIFY(unavailableStatus && unavailableStart && unavailableSessions);
+    unavailableSessions->click();
+    QVERIFY(unavailableStatus->text().startsWith("Unable to load sessions"));
+    unavailableStart->click();
+    QVERIFY(bte::test::waitUntil([unavailableStatus] {
+      return unavailableStatus->text().startsWith("Unable to start session");
+    }));
+    QVERIFY(unavailableSlot->tryAcquire(&symbols));
+    unavailableSlot->release(&symbols);
+  }
+
+  {
     bte::frontend::TradingTab shortTab{root / "Short", dataStore,
                                        snapshot.value().snapshotId};
     shortTab.setSymbolModel(symbols.model());
@@ -952,6 +977,20 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
         shortTab.findChild<QTableWidget *>("tradingClosedTradesTable");
     QVERIFY(closedTrades != nullptr);
     QCOMPARE(closedTrades->rowCount(), 1);
+    auto *shortMode = shortTab.findChild<QComboBox *>("tradingSizeModeCombo");
+    auto *shortPercent =
+        shortTab.findChild<QDoubleSpinBox *>("tradingCashPercentSpinBox");
+    QVERIFY(shortMode && shortPercent);
+    shortMode->setCurrentIndex(1);
+    QVERIFY(shortPercent->isEnabled());
+    shortPercent->setValue(2.0);
+    sellShort->click();
+    shortStep->click();
+    QVERIFY(shortSummary->text().contains("Position: -"));
+    shortClose->click();
+    shortStep->click();
+    QVERIFY(shortSummary->text().contains("Position: 0 shares"));
+    QCOMPARE(closedTrades->rowCount(), 2);
     find("tradingEndSessionButton")->click();
     find("tradingSaveSessionButton")->click();
     const auto savedShort =
@@ -960,7 +999,7 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
     QCOMPARE(savedShort.value().size(), 1U);
     shortTab.openSavedSession(
         QString::fromStdString(savedShort.value().front().summary.resultId));
-    QCOMPARE(closedTrades->rowCount(), 1);
+    QCOMPARE(closedTrades->rowCount(), 2);
   }
 
   struct CommandFailure final {
@@ -972,6 +1011,7 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   };
   const std::array commands{
       CommandFailure{"tradingBuyButton", "Buy rejected"},
+      CommandFailure{"tradingSellShortButton", "Short sale rejected"},
       CommandFailure{"tradingCancelOrderButton", "Order cancellation failed",
                      false, true},
       CommandFailure{"tradingCloseButton", "Close rejected", true},
