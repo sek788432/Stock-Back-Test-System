@@ -370,8 +370,8 @@ preservation paths.
 
 **Status:** Implemented limited slice; automated and manual acceptance evidence
 is recorded in §9 and the Simulated Trading implementation commits. The supported
-scope and exclusions are listed in the product spec. Multi-symbol, short-sale,
-and non-hourly execution remain outside this implementation.
+scope and exclusions are listed in the product spec. Multi-symbol and
+non-hourly execution remain outside this implementation.
 
 Simulated Trading uses Result schema 4. Schemas 2 and 3 retain their current
 tables, validators, canonical hash frames, saved files, and migration behavior.
@@ -407,6 +407,11 @@ duplicated.
 
 Each event is canonical JSON with an exact `recordType` discriminator. V1 event
 types and required values are:
+
+Short entry actions use `sellShortShares` or `sellShortCashPercent`. A
+negative position and negative market value represent an open short, and its
+open basis is recorded as a negative amount. Cover fills use the buy side.
+Existing long-session records and hash domains remain unchanged.
 
 | Type | Required values |
 |---|---|

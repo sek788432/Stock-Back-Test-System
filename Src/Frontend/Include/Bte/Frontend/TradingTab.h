@@ -81,7 +81,7 @@ private:
   void beginNewSession();
   void showSessions();
   void pausePlayback();
-  void submitBuy();
+  void submitEntry(bool isShort);
   void submitClose();
   void submitProtection();
   void removeProtection();

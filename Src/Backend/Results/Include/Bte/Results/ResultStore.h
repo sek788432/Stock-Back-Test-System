@@ -132,6 +132,8 @@ struct TradingDescriptor final {
 enum class TradingActionKind : std::uint8_t {
   buyShares,
   buyCashPercent,
+  sellShortShares,
+  sellShortCashPercent,
   cancelOrder,
   closePosition,
   setProtection,

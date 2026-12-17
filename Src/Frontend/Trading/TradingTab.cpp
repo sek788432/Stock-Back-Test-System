@@ -229,6 +229,7 @@ struct TradingTab::State final {
   QSpinBox *quantity = nullptr;
   QComboBox *sizeMode = nullptr;
   QPushButton *buy = nullptr;
+  QPushButton *sellShort = nullptr;
   QPushButton *close = nullptr;
   QPushButton *cancelOrder = nullptr;
   QPushButton *setProtection = nullptr;
@@ -399,6 +400,10 @@ TradingTab::TradingTab(std::filesystem::path resultStore,
   state_->buy = std::make_unique<QPushButton>(tr("Buy"), this).release();
   state_->buy->setObjectName("tradingBuyButton");
   ticket->addWidget(state_->buy);
+  state_->sellShort =
+      std::make_unique<QPushButton>(tr("Sell Short"), this).release();
+  state_->sellShort->setObjectName("tradingSellShortButton");
+  ticket->addWidget(state_->sellShort);
   state_->close =
       std::make_unique<QPushButton>(tr("Close Position"), this).release();
   state_->close->setObjectName("tradingCloseButton");
@@ -487,6 +492,7 @@ TradingTab::TradingTab(std::filesystem::path resultStore,
   state_->sizeMode->setEnabled(false);
   state_->cashPercent->setEnabled(false);
   state_->buy->setEnabled(false);
+  state_->sellShort->setEnabled(false);
   state_->close->setEnabled(false);
   state_->cancelOrder->setEnabled(false);
   state_->stopLoss->setEnabled(false);
@@ -525,7 +531,10 @@ void TradingTab::connectWorkspaceControls() {
           &TradingTab::saveSession);
   connect(state_->discardSession, &QPushButton::clicked, this,
           &TradingTab::discardSession);
-  connect(state_->buy, &QPushButton::clicked, this, &TradingTab::submitBuy);
+  connect(state_->buy, &QPushButton::clicked, this,
+          [this] { submitEntry(false); });
+  connect(state_->sellShort, &QPushButton::clicked, this,
+          [this] { submitEntry(true); });
   connect(state_->close, &QPushButton::clicked, this, &TradingTab::submitClose);
   connect(state_->setProtection, &QPushButton::clicked, this,
           &TradingTab::submitProtection);
@@ -538,6 +547,9 @@ void TradingTab::connectWorkspaceControls() {
             const bool usePercent = index == 1;
             state_->quantity->setVisible(!usePercent);
             state_->cashPercent->setVisible(usePercent);
+            if (state_->execution) {
+              updateAccountSummary();
+            }
           });
   const auto pauseForProtectionEdit = [this] {
     if (state_->updatingProtectionControls) {
@@ -985,7 +997,7 @@ void TradingTab::displaySessionReview(
   const auto startIndex =
       std::min(static_cast<std::size_t>(sessionMetadata.resolvedStartBarIndex),
                lastReached);
-  const auto windowStart = startIndex > 200U ? startIndex - 200U : 0U;
+  const auto windowStart = startIndex;
   std::vector<bte::core::Bar> reachedBars;
   reachedBars.reserve(lastReached + 1U);
   for (std::size_t index = 0; index <= lastReached; ++index) {
@@ -1045,6 +1057,7 @@ void TradingTab::displaySessionReview(
   state_->newSession->setEnabled(true);
   state_->revealDate->setVisible(state_->reviewWasBlind);
   state_->buy->setEnabled(false);
+  state_->sellShort->setEnabled(false);
   state_->close->setEnabled(false);
   state_->cancelOrder->setEnabled(false);
   state_->sizeMode->setEnabled(false);
@@ -1109,6 +1122,7 @@ void TradingTab::displayReviewHistory(
   };
   std::optional<QString> entryTime;
   std::int64_t realizedBefore = 0;
+  std::unordered_map<std::string, bte::results::TradingOrderRole> orderRoles;
   for (std::size_t recordIndex = 0;
        recordIndex < opened.result.tradingRecords.size(); ++recordIndex) {
     const auto &record = opened.result.tradingRecords[recordIndex];
@@ -1123,6 +1137,7 @@ void TradingTab::displayReviewHistory(
     const auto time = historyTimeLabel(barIndex);
     if (const auto *order =
             std::get_if<bte::results::TradingOrderRecord>(&record.payload)) {
+      orderRoles[order->orderId] = order->role;
       appendHistoryRow(
           *state_->ordersTable,
           {time,
@@ -1151,7 +1166,7 @@ void TradingTab::displayReviewHistory(
            QString::number(fill->quantityShares),
            dollars(fill->priceNanodollars / 1000),
            dollars(fill->notionalMicrodollars)});
-      if (fill->side == bte::results::OrderSide::buy) {
+      if (orderRoles[fill->orderId] == bte::results::TradingOrderRole::entry) {
         entryTime = historyTimeLabel(candle);
       } else {
         appendReviewedClose(opened.result.tradingRecords, recordIndex,
@@ -1368,18 +1383,17 @@ void TradingTab::onLoaded() {
   state_->randomDay->setEnabled(false);
   state_->sessions->setEnabled(false);
   state_->newSession->setEnabled(false);
-  state_->windowStart =
-      start.value().barIndex > 200U ? start.value().barIndex - 200U : 0U;
+  state_->windowStart = start.value().barIndex;
   state_->startBarIndex = start.value().barIndex;
   const std::vector<bte::core::Bar> window{
       state_->data->bars.begin() +
           static_cast<std::ptrdiff_t>(state_->windowStart),
-      state_->data->bars.end()};
+      state_->data->bars.begin() +
+          static_cast<std::ptrdiff_t>(start.value().barIndex + 1U)};
+  state_->chart->setBlindDateMask(state_->blind);
   state_->chart->setBarWindow(window);
   state_->reached = start.value().barIndex - state_->windowStart + 1U;
   state_->chart->setReachedBarCount(state_->reached);
-  state_->chart->setBlindDateMask(state_->blind,
-                                  start.value().barIndex - state_->windowStart);
   state_->chart->followLatest();
   for (const auto &entry : state_->indicatorActions) {
     auto *action = entry.second;
@@ -1427,7 +1441,8 @@ void TradingTab::advanceOneBar() {
   }
   state_->orderPending = false;
   state_->reached = advanced.value().currentBarIndex - state_->windowStart + 1U;
-  state_->chart->setReachedBarCount(state_->reached);
+  state_->chart->appendBar(
+      state_->data->bars[advanced.value().currentBarIndex]);
   state_->play->setEnabled(advanced.value().hasNextBar);
   state_->step->setEnabled(advanced.value().hasNextBar);
   state_->endSession->setEnabled(advanced.value().hasNextBar);
@@ -1539,13 +1554,13 @@ void TradingTab::appendExecutionHistory(
     }
     state_->pendingOrderRow.reset();
   }
-  if (after.positionShares == 0 && before.positionShares > 0) {
+  if (after.positionShares == 0 && before.positionShares != 0) {
     appendHistoryRow(*state_->closedTradesTable,
                      {tr("%1 → %2")
                           .arg(historyTimeLabel(state_->entryBarIndex.value_or(
                               before.currentBarIndex)))
                           .arg(historyTimeLabel(after.currentBarIndex)),
-                      QString::number(before.positionShares),
+                      QString::number(std::abs(before.positionShares)),
                       QString{"$%1"}.arg(
                           static_cast<double>(after.realizedPnlMicrodollars -
                                               before.realizedPnlMicrodollars) /
@@ -1553,7 +1568,7 @@ void TradingTab::appendExecutionHistory(
                           0, 'f', 2),
                       tr("Closed")});
     state_->entryBarIndex.reset();
-  } else if (before.positionShares == 0 && after.positionShares > 0) {
+  } else if (before.positionShares == 0 && after.positionShares != 0) {
     state_->entryBarIndex = after.currentBarIndex;
   }
 }
@@ -1747,6 +1762,7 @@ void TradingTab::beginNewSession() {
   state_->sizeMode->setEnabled(false);
   state_->cashPercent->setEnabled(false);
   state_->buy->setEnabled(false);
+  state_->sellShort->setEnabled(false);
   state_->close->setEnabled(false);
   state_->cancelOrder->setEnabled(false);
   state_->stopLoss->setEnabled(false);
@@ -1757,20 +1773,24 @@ void TradingTab::beginNewSession() {
   state_->status->setText(tr("Choose a symbol and start date."));
 }
 
-void TradingTab::submitBuy() {
+void TradingTab::submitEntry(const bool isShort) {
   pausePlayback();
   if (!state_->execution || state_->orderPending) {
     return;
   }
   const auto accepted =
       state_->sizeMode->currentIndex() == 0
-          ? state_->execution->buy(
-                static_cast<std::int64_t>(state_->quantity->value()))
-          : state_->execution->buyByCashPercent(static_cast<std::int32_t>(
-                std::llround(state_->cashPercent->value() * 100.0)));
+          ? (isShort ? state_->execution->sellShort(state_->quantity->value())
+                     : state_->execution->buy(state_->quantity->value()))
+          : (isShort ? state_->execution->sellShortByCashPercent(
+                           static_cast<std::int32_t>(std::llround(
+                               state_->cashPercent->value() * 100.0)))
+                     : state_->execution->buyByCashPercent(
+                           static_cast<std::int32_t>(std::llround(
+                               state_->cashPercent->value() * 100.0))));
   if (!accepted.ok()) {
     state_->status->setText(
-        tr("Buy rejected: %1")
+        (isShort ? tr("Short sale rejected: %1") : tr("Buy rejected: %1"))
             .arg(QString::fromStdString(accepted.error().message)));
     updateAccountSummary();
     return;
@@ -1782,19 +1802,24 @@ void TradingTab::submitBuy() {
   const auto estimatedCost =
       static_cast<double>(queued.reservedCashMicrodollars) / 1'000'000.0;
   state_->buy->setEnabled(false);
+  state_->sellShort->setEnabled(false);
   state_->close->setEnabled(false);
   state_->cancelOrder->setEnabled(true);
   appendHistoryRow(
       *state_->ordersTable,
-      {historyTimeLabel(state_->windowStart + state_->reached - 1U), tr("Buy"),
+      {historyTimeLabel(state_->windowStart + state_->reached - 1U),
+       isShort ? tr("Sell Short") : tr("Buy"),
        QString::number(queued.queuedQuantityShares), tr("Market"),
        tr("Working"),
        tr("Estimated cost %1")
            .arg(QString{"$%1"}.arg(estimatedCost, 0, 'f', 2))});
   state_->pendingOrderRow = state_->ordersTable->rowCount() - 1;
   state_->status->setText(
-      tr("Market buy queued: %1 shares, estimated cost $%2. It will be "
-         "evaluated at the next actual bar open.")
+      (isShort
+           ? tr("Market short sale queued: %1 shares, estimated margin $%2. "
+                "It will be evaluated at the next actual bar open.")
+           : tr("Market buy queued: %1 shares, estimated cost $%2. It will be "
+                "evaluated at the next actual bar open."))
           .arg(static_cast<qlonglong>(queued.queuedQuantityShares))
           .arg(estimatedCost, 0, 'f', 2));
 }
@@ -1814,6 +1839,7 @@ void TradingTab::submitClose() {
   }
   state_->orderPending = true;
   state_->buy->setEnabled(false);
+  state_->sellShort->setEnabled(false);
   state_->close->setEnabled(false);
   state_->stopLoss->setEnabled(false);
   state_->takeProfit->setEnabled(false);
@@ -1823,7 +1849,8 @@ void TradingTab::submitClose() {
   const auto queued = state_->execution->snapshot();
   appendHistoryRow(
       *state_->ordersTable,
-      {historyTimeLabel(state_->windowStart + state_->reached - 1U), tr("Sell"),
+      {historyTimeLabel(state_->windowStart + state_->reached - 1U),
+       queued.positionShares < 0 ? tr("Buy to Cover") : tr("Sell"),
        QString::number(queued.queuedQuantityShares), tr("Market Close"),
        tr("Working"), tr("Full position")});
   state_->pendingOrderRow = state_->ordersTable->rowCount() - 1;
@@ -1959,7 +1986,9 @@ void TradingTab::updateAccountSummary() {
       account.hasNextBar && !state_->orderPending && recordingAvailable;
   state_->buy->setEnabled(canTrade && account.positionShares == 0 &&
                           !account.hasWorkingOrder);
-  state_->close->setEnabled(canTrade && account.positionShares > 0);
+  state_->sellShort->setEnabled(canTrade && account.positionShares == 0 &&
+                                !account.hasWorkingOrder);
+  state_->close->setEnabled(canTrade && account.positionShares != 0);
   state_->cancelOrder->setEnabled(canTrade && account.hasWorkingOrder);
   const bool canSize =
       canTrade && account.positionShares == 0 && !account.hasWorkingOrder;
@@ -1968,7 +1997,7 @@ void TradingTab::updateAccountSummary() {
   state_->sizeMode->setEnabled(canSize);
   state_->cashPercent->setEnabled(canSize &&
                                   state_->sizeMode->currentIndex() == 1);
-  const bool canProtect = canTrade && account.positionShares > 0;
+  const bool canProtect = canTrade && account.positionShares != 0;
   state_->stopLoss->setEnabled(canProtect);
   state_->takeProfit->setEnabled(canProtect);
   state_->setProtection->setEnabled(canProtect);

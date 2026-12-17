@@ -417,6 +417,101 @@ TEST(TradingStartTest,
   EXPECT_FALSE(review.value().isDraft);
   EXPECT_EQ(review.value().opened.selection.bars.size(), 3U);
 
+  const auto closedSession = TradingSession::startRecorded(
+      bars, 0U, 100'000'000, root / "Results", root / "Data",
+      selection.value().identity, "SYN", startMode);
+  ASSERT_TRUE(closedSession.ok());
+  auto &closedTrading = *closedSession.value();
+  ASSERT_TRUE(closedTrading.buy(1).ok());
+  ASSERT_TRUE(closedTrading.advance().ok());
+  ASSERT_TRUE(closedTrading.setProtection(7'000'000'000, 20'000'000'000).ok());
+  ASSERT_TRUE(closedTrading.closePosition().ok());
+  const auto closedPosition = closedTrading.advance();
+  ASSERT_TRUE(closedPosition.ok());
+  EXPECT_EQ(closedPosition.value().positionShares, 0);
+  EXPECT_FALSE(closedPosition.value().stopLossNanodollars.has_value());
+  EXPECT_FALSE(closedPosition.value().takeProfitNanodollars.has_value());
+  const auto closedReview = bte::bindings::openTradingSession(
+      root / "Results", root / "Data", closedTrading.resultId());
+  ASSERT_TRUE(closedReview.ok()) << closedReview.error().message;
+  EXPECT_EQ(std::ranges::count_if(
+                closedReview.value().opened.result.tradingRecords,
+                [](const auto &record) {
+                  const auto *order = std::get_if<OrderRecord>(&record.payload);
+                  return order != nullptr &&
+                         order->status == OrderStatus::canceled &&
+                         order->reason == "PositionClosed";
+                }),
+            2);
+
+  const auto shortSession = TradingSession::startRecorded(
+      bars, 0U, 100'000'000, root / "Results", root / "Data",
+      selection.value().identity, "SYN", startMode);
+  ASSERT_TRUE(shortSession.ok());
+  auto &shortTrading = *shortSession.value();
+  ASSERT_TRUE(shortTrading.sellShort(1).ok());
+  const auto shortEntry = shortTrading.advance();
+  ASSERT_TRUE(shortEntry.ok());
+  ASSERT_EQ(shortEntry.value().positionShares, -1);
+  ASSERT_TRUE(shortTrading.setProtection(20'000'000'000, 7'000'000'000).ok());
+  ASSERT_TRUE(shortTrading.closePosition().ok());
+  const auto shortExit = shortTrading.advance();
+  ASSERT_TRUE(shortExit.ok());
+  EXPECT_EQ(shortExit.value().positionShares, 0);
+  const auto shortReview = bte::bindings::openTradingSession(
+      root / "Results", root / "Data", shortTrading.resultId());
+  ASSERT_TRUE(shortReview.ok()) << shortReview.error().message;
+  const auto &shortRecords = shortReview.value().opened.result.tradingRecords;
+  EXPECT_TRUE(std::ranges::any_of(shortRecords, [](const auto &record) {
+    const auto *action =
+        std::get_if<bte::results::TradingActionRecord>(&record.payload);
+    return action != nullptr &&
+           action->kind == bte::results::TradingActionKind::sellShortShares &&
+           action->side == bte::results::OrderSide::sell;
+  }));
+  EXPECT_EQ(std::ranges::count_if(
+                shortRecords,
+                [](const auto &record) {
+                  const auto *order = std::get_if<OrderRecord>(&record.payload);
+                  return order != nullptr &&
+                         order->status == OrderStatus::canceled &&
+                         order->side == bte::results::OrderSide::buy &&
+                         order->reason == "PositionClosed";
+                }),
+            2);
+
+  const auto protectiveShort = TradingSession::startRecorded(
+      bars, 0U, 100'000'000, root / "Results", root / "Data",
+      selection.value().identity, "SYN", startMode);
+  ASSERT_TRUE(protectiveShort.ok());
+  auto &protectedTrading = *protectiveShort.value();
+  ASSERT_TRUE(protectedTrading.sellShortByCashPercent(2'000).ok());
+  ASSERT_TRUE(protectedTrading.advance().ok());
+  ASSERT_TRUE(
+      protectedTrading.setProtection(12'000'000'000, 7'000'000'000).ok());
+  const auto protectiveExit = protectedTrading.advance();
+  ASSERT_TRUE(protectiveExit.ok());
+  EXPECT_TRUE(protectiveExit.value().protectionFilled);
+  EXPECT_EQ(protectiveExit.value().positionShares, 0);
+  const auto protectiveReview = bte::bindings::openTradingSession(
+      root / "Results", root / "Data", protectedTrading.resultId());
+  ASSERT_TRUE(protectiveReview.ok()) << protectiveReview.error().message;
+  const auto &protectiveRecords =
+      protectiveReview.value().opened.result.tradingRecords;
+  EXPECT_TRUE(std::ranges::any_of(protectiveRecords, [](const auto &record) {
+    const auto *fill =
+        std::get_if<bte::results::TradingFillRecord>(&record.payload);
+    return fill != nullptr && fill->side == bte::results::OrderSide::buy &&
+           fill->reason == bte::results::TradingFillReason::stopTouch;
+  }));
+  EXPECT_TRUE(std::ranges::any_of(protectiveRecords, [](const auto &record) {
+    const auto *order = std::get_if<OrderRecord>(&record.payload);
+    return order != nullptr && order->side == bte::results::OrderSide::buy &&
+           order->role == bte::results::TradingOrderRole::takeProfit &&
+           order->status == OrderStatus::canceled &&
+           order->reason == "OcoSiblingFilled";
+  }));
+
   const auto unfinished = TradingSession::startRecorded(
       bars, 0U, 100'000'000, root / "Results", root / "Data",
       selection.value().identity, "SYN", startMode);

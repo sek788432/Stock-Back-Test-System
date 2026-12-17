@@ -132,6 +132,142 @@ TEST(TradingExecutionTest, MarketOrdersFillOnNextActualOpenAndTrackPnl) {
   EXPECT_EQ(exit.value().terminalReason, "DataExhausted");
 }
 
+TEST(TradingExecutionTest, ClosingPositionClearsProtectionBeforeReentry) {
+  auto session = bte::engine::TradingExecution::start(
+      {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 100.0),
+       makeBar(3, 100.0, 100.0), makeBar(4, 100.0, 100.0),
+       makeBar(5, 100.0, 100.0)},
+      0U, 1'000'000'000);
+  ASSERT_TRUE(session.ok());
+  auto &execution = *session.value();
+  ASSERT_TRUE(execution.buy(1).ok());
+  ASSERT_TRUE(execution.advance().ok());
+  ASSERT_TRUE(execution.setProtection(90'000'000'000, 110'000'000'000).ok());
+  ASSERT_TRUE(execution.closePosition().ok());
+  const auto closed = execution.advance();
+  ASSERT_TRUE(closed.ok());
+  EXPECT_FALSE(closed.value().activeStopLossNanodollars.has_value());
+  EXPECT_FALSE(closed.value().activeTakeProfitNanodollars.has_value());
+  ASSERT_TRUE(execution.buy(1).ok());
+  const auto reopened = execution.advance();
+  ASSERT_TRUE(reopened.ok());
+  EXPECT_EQ(reopened.value().account.positionShares, 1);
+  EXPECT_FALSE(reopened.value().activeStopLossNanodollars.has_value());
+  EXPECT_FALSE(reopened.value().activeTakeProfitNanodollars.has_value());
+}
+
+TEST(TradingExecutionTest, ShortSaleAndCoverTrackProfitAndPermitReentry) {
+  auto session = bte::engine::TradingExecution::start(
+      {makeBar(1, 100.0, 100.0), makeBar(2, 100.0, 100.0),
+       makeBar(3, 90.0, 90.0), makeBar(4, 90.0, 90.0), makeBar(5, 90.0, 90.0)},
+      0U, 1'000'000'000);
+  ASSERT_TRUE(session.ok());
+  auto &execution = *session.value();
+  ASSERT_TRUE(execution.sellShort(2).ok());
+  const auto entry = execution.advance();
+  ASSERT_TRUE(entry.ok());
+  EXPECT_EQ(entry.value().account.positionShares, -2);
+  EXPECT_EQ(entry.value().account.cashMicrodollars, 1'199'980'000);
+  EXPECT_EQ(entry.value().account.equityMicrodollars, 999'980'000);
+  ASSERT_TRUE(execution.closePosition().ok());
+  const auto exit = execution.advance();
+  ASSERT_TRUE(exit.ok());
+  EXPECT_EQ(exit.value().account.positionShares, 0);
+  EXPECT_EQ(exit.value().realizedPnlMicrodollars, 19'962'000);
+  ASSERT_TRUE(execution.buy(1).ok());
+  const auto reopened = execution.advance();
+  ASSERT_TRUE(reopened.ok());
+  EXPECT_EQ(reopened.value().account.positionShares, 1);
+}
+
+TEST(TradingExecutionTest, ShortProtectionUsesInversePriceDirections) {
+  for (const bool stopWins : {false, true}) {
+    auto trigger = makeFlatBar(3, stopWins ? 110.0 : 90.0);
+    auto session = bte::engine::TradingExecution::start(
+        {makeFlatBar(1, 100.0), makeFlatBar(2, 100.0), trigger,
+         makeFlatBar(4, 100.0)},
+        0U, 1'000'000'000);
+    ASSERT_TRUE(session.ok());
+    auto &execution = *session.value();
+    ASSERT_TRUE(execution.sellShort(1).ok());
+    ASSERT_TRUE(execution.advance().ok());
+    EXPECT_FALSE(execution.setProtection(90'000'000'000, std::nullopt).ok());
+    EXPECT_FALSE(execution.setProtection(std::nullopt, 110'000'000'000).ok());
+    ASSERT_TRUE(execution.setProtection(105'000'000'000, 95'000'000'000).ok());
+    const auto exit = execution.advance();
+    ASSERT_TRUE(exit.ok());
+    EXPECT_EQ(exit.value().account.positionShares, 0);
+    ASSERT_TRUE(exit.value().protectiveFillReason.has_value());
+    EXPECT_EQ(exit.value().protectiveFillReason.value(),
+              stopWins ? bte::results::TradingFillReason::stopOpenGap
+                       : bte::results::TradingFillReason::targetOpenGap);
+    EXPECT_EQ(exit.value().realizedPnlMicrodollars > 0, !stopWins);
+  }
+}
+
+TEST(TradingExecutionTest, ShortOrdersEnforceMarginAndReleaseItWhenCanceled) {
+  auto session = bte::engine::TradingExecution::start(
+      {makeFlatBar(1, 100.0), makeFlatBar(2, 100.0), makeFlatBar(3, 100.0)}, 0U,
+      250'000'000);
+  ASSERT_TRUE(session.ok());
+  auto &execution = *session.value();
+  EXPECT_FALSE(execution.sellShort(0).ok());
+  EXPECT_FALSE(execution.sellShort(3).ok());
+  EXPECT_FALSE(execution.sellShortByCashPercent(0).ok());
+  ASSERT_TRUE(execution.sellShortByCashPercent(10'000).ok());
+  EXPECT_EQ(execution.snapshot().queuedQuantityShares, 2);
+  EXPECT_EQ(execution.snapshot().reservedCashMicrodollars, 200'020'000);
+  EXPECT_FALSE(execution.sellShort(1).ok());
+  ASSERT_TRUE(execution.cancelWorkingOrder().ok());
+  EXPECT_EQ(execution.snapshot().reservedCashMicrodollars, 0);
+  ASSERT_TRUE(execution.sellShort(1).ok());
+  const auto entry = execution.advance();
+  ASSERT_TRUE(entry.ok());
+  EXPECT_EQ(entry.value().account.positionShares, -1);
+  EXPECT_FALSE(execution.sellShort(1).ok());
+  ASSERT_TRUE(execution.closePosition().ok());
+  ASSERT_TRUE(execution.advance().ok());
+  EXPECT_FALSE(execution.sellShort(1).ok());
+}
+
+TEST(TradingExecutionTest, ShortProtectionFavorsStopWhenBothPricesTouch) {
+  auto trigger = makeFlatBar(3, 100.0);
+  trigger.high = 106.0;
+  trigger.low = 94.0;
+  auto session = bte::engine::TradingExecution::start(
+      {makeFlatBar(1, 100.0), makeFlatBar(2, 100.0), trigger,
+       makeFlatBar(4, 100.0)},
+      0U, 1'000'000'000);
+  ASSERT_TRUE(session.ok());
+  auto &execution = *session.value();
+  ASSERT_TRUE(execution.sellShort(1).ok());
+  ASSERT_TRUE(execution.advance().ok());
+  ASSERT_TRUE(execution.setProtection(105'000'000'000, 95'000'000'000).ok());
+  const auto exit = execution.advance();
+  ASSERT_TRUE(exit.ok());
+  EXPECT_TRUE(exit.value().protectionAmbiguityWarning);
+  ASSERT_TRUE(exit.value().protectiveFillReason.has_value());
+  EXPECT_EQ(exit.value().protectiveFillReason.value(),
+            bte::results::TradingFillReason::stopTouch);
+  EXPECT_EQ(exit.value().account.positionShares, 0);
+}
+
+TEST(TradingExecutionTest, ShortEntryRejectsAnUnaffordableOpeningGap) {
+  auto session = bte::engine::TradingExecution::start(
+      {makeFlatBar(1, 100.0), makeFlatBar(2, 120.0), makeFlatBar(3, 100.0)}, 0U,
+      110'000'000);
+  ASSERT_TRUE(session.ok());
+  auto &execution = *session.value();
+  ASSERT_TRUE(execution.sellShort(1).ok());
+  const auto rejected = execution.advance();
+  ASSERT_TRUE(rejected.ok());
+  EXPECT_TRUE(rejected.value().lastOrderRejectedInsufficientCash);
+  EXPECT_EQ(rejected.value().account.positionShares, 0);
+  EXPECT_EQ(rejected.value().account.cashMicrodollars, 110'000'000);
+  EXPECT_FALSE(rejected.value().hasWorkingOrder);
+  EXPECT_TRUE(rejected.value().newFills.empty());
+}
+
 TEST(TradingExecutionTest,
      UnrepresentableClosingMarkRollsBackAnOtherwiseFillableOrder) {
   auto execution = bte::engine::TradingExecution::start(

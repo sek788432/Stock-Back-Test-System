@@ -380,23 +380,29 @@ loads the selected symbol's immutable `ohlcv-1h` snapshot, resolves
 date, or chooses **Random Day (Blind)** uniformly across distinct eligible UTC
 data days. An eligible start has at least one later actual bar. Empty,
 unsupported, or exhausted selections display a status and do not enable
-playback. **Step** reveals one more actual bar. **Play/Pause** uses 1×, 2× or 5×
-presentation speed and reveals only the reached prefix. Snapshot loading and
+playback. The chart starts with the selected bar. **Step** reveals one more
+actual bar. **Play/Pause** uses 1×, 2× or 5× presentation speed and reveals
+only the reached prefix. Snapshot loading and
 date resolution stay in Bindings. The chart labels blind bars with relative
 days and its accessible chart summary uses a relative bar ordinal. The page
-also provides a whole-share long-only order ticket. Buy and full-position Close
+also provides a whole-share Buy, Sell Short and full-position Close order ticket.
+Buy, Sell Short and Close
 commands are admitted at the latest reached close and use the next actual bar
-open with the existing adverse-slippage policy. Buy sizing accepts whole shares
+open with the existing adverse-slippage policy. Entry sizing accepts whole shares
 or a percentage of available cash; percentage size floors to the largest
 affordable whole-share amount using the reached close plus estimated slippage
-and reserves that estimate. A working market order can be canceled before the
+and reserves that estimate. Short entries require available cash to cover the
+estimated position notional and may produce negative equity after adverse price
+movement. A working market order can be canceled before the
 next bar. The account panel reports fixed-point cash, equity, position shares,
 and realized/unrealized P&L from the Bindings adapter over the Engine. The setup
 locks after the session starts. A resizable history area shows Orders, Fills,
 Closed Trades, and the per-bar Equity Curve. Blind-session history uses relative
 day and bar labels and does not display absolute timestamps.
 Numeric Stop Loss and Take Profit
-controls accept cents and apply protection from the next actual bar; edits pause
+controls accept cents and apply protection from the next actual bar. Stops sit
+below the current price for long positions and above it for short positions,
+with targets on the opposite side. Edits pause
 playback, invalid changes preserve the prior accepted levels, and removal is
 explicit. Accepted protection is drawn as draggable, color-distinct chart lines;
 dragging pauses playback, previews a cent-snapped level, and commits on release

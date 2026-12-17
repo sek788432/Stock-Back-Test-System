@@ -15,6 +15,7 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -394,6 +395,69 @@ core::Result<void> TradingSession::buy(const std::int64_t quantityShares) {
 }
 
 core::Result<void>
+TradingSession::sellShort(const std::int64_t quantityShares) {
+  if (impl_->persistenceFailed) {
+    return core::makeError(
+        core::ErrorCode::internal,
+        "Simulated Trading recording failed; execution is paused");
+  }
+  auto accepted = impl_->execution->sellShort(quantityShares);
+  if (!accepted.ok() || !impl_->writer) {
+    return accepted;
+  }
+  return recordShortOrder(std::nullopt);
+}
+
+core::Result<void>
+TradingSession::sellShortByCashPercent(const std::int32_t percentBasisPoints) {
+  if (impl_->persistenceFailed) {
+    return core::makeError(
+        core::ErrorCode::internal,
+        "Simulated Trading recording failed; execution is paused");
+  }
+  auto accepted = impl_->execution->sellShortByCashPercent(percentBasisPoints);
+  if (!accepted.ok() || !impl_->writer) {
+    return accepted;
+  }
+  return recordShortOrder(percentBasisPoints);
+}
+
+core::Result<void> TradingSession::recordShortOrder(
+    const std::optional<std::int32_t> percentBasisPoints) {
+  const auto snapshot = impl_->execution->snapshot();
+  const auto orderId = impl_->newOrderId();
+  impl_->workingOrderId = orderId;
+  impl_->workingOrderRole = results::TradingOrderRole::entry;
+  impl_->workingOrderSide = results::OrderSide::sell;
+  const auto index = snapshot.currentBarIndex;
+  const auto timestamp = impl_->bars[index].ts;
+  std::vector<results::TradingRecord> records;
+  records.push_back(impl_->record(
+      timestamp,
+      actionRecord(impl_->nextActionOrdinal++, index,
+                   percentBasisPoints.has_value()
+                       ? results::TradingActionKind::sellShortCashPercent
+                       : results::TradingActionKind::sellShortShares,
+                   orderId, results::OrderSide::sell,
+                   snapshot.queuedQuantityShares, percentBasisPoints)));
+  records.push_back(impl_->record(
+      timestamp, results::TradingOrderRecord{
+                     .orderId = orderId,
+                     .revision = 1,
+                     .ocoGroupId = std::nullopt,
+                     .replacesOrderId = std::nullopt,
+                     .role = results::TradingOrderRole::entry,
+                     .side = results::OrderSide::sell,
+                     .type = results::TradingOrderType::market,
+                     .quantityShares = snapshot.queuedQuantityShares,
+                     .activationBarIndex = index + 1U,
+                     .status = results::TradingOrderStatus::working,
+                     .reason = std::nullopt,
+                 }));
+  return impl_->append(std::move(records));
+}
+
+core::Result<void>
 TradingSession::buyByCashPercent(const std::int32_t percentBasisPoints) {
   if (impl_->persistenceFailed) {
     return core::makeError(
@@ -490,7 +554,9 @@ core::Result<void> TradingSession::closePosition() {
   const auto orderId = impl_->newOrderId();
   impl_->workingOrderId = orderId;
   impl_->workingOrderRole = results::TradingOrderRole::discretionaryExit;
-  impl_->workingOrderSide = results::OrderSide::sell;
+  impl_->workingOrderSide = snapshot.account.positionShares > 0
+                                ? results::OrderSide::sell
+                                : results::OrderSide::buy;
   const auto index = snapshot.currentBarIndex;
   const auto timestamp = impl_->bars[index].ts;
   std::vector<results::TradingRecord> records;
@@ -498,7 +564,7 @@ core::Result<void> TradingSession::closePosition() {
       timestamp,
       actionRecord(impl_->nextActionOrdinal++, index,
                    results::TradingActionKind::closePosition, orderId,
-                   results::OrderSide::sell, snapshot.queuedQuantityShares)));
+                   impl_->workingOrderSide, snapshot.queuedQuantityShares)));
   records.push_back(impl_->record(
       timestamp, results::TradingOrderRecord{
                      .orderId = orderId,
@@ -506,7 +572,7 @@ core::Result<void> TradingSession::closePosition() {
                      .ocoGroupId = std::nullopt,
                      .replacesOrderId = std::nullopt,
                      .role = results::TradingOrderRole::discretionaryExit,
-                     .side = results::OrderSide::sell,
+                     .side = impl_->workingOrderSide,
                      .type = results::TradingOrderType::market,
                      .quantityShares = snapshot.queuedQuantityShares,
                      .activationBarIndex = index + 1U,
@@ -530,6 +596,12 @@ core::Result<void> TradingSession::setProtection(
     return accepted;
   }
   const auto snapshot = impl_->execution->snapshot();
+  const auto protectionSide = snapshot.account.positionShares > 0
+                                  ? results::OrderSide::sell
+                                  : results::OrderSide::buy;
+  const auto protectionQuantity = snapshot.account.positionShares > 0
+                                      ? snapshot.account.positionShares
+                                      : -snapshot.account.positionShares;
   const auto index = snapshot.currentBarIndex;
   const auto timestamp = impl_->bars[index].ts;
   const bool removing =
@@ -559,7 +631,7 @@ core::Result<void> TradingSession::setProtection(
                          .ocoGroupId = std::nullopt,
                          .replacesOrderId = std::nullopt,
                          .role = role,
-                         .side = results::OrderSide::sell,
+                         .side = protectionSide,
                          .type = role == results::TradingOrderRole::stopLoss
                                      ? results::TradingOrderType::stop
                                      : results::TradingOrderType::limit,
@@ -584,9 +656,9 @@ core::Result<void> TradingSession::setProtection(
                          .ocoGroupId = group,
                          .replacesOrderId = oldStop,
                          .role = results::TradingOrderRole::stopLoss,
-                         .side = results::OrderSide::sell,
+                         .side = protectionSide,
                          .type = results::TradingOrderType::stop,
-                         .quantityShares = snapshot.account.positionShares,
+                         .quantityShares = protectionQuantity,
                          .activationBarIndex = index + 1U,
                          .status = results::TradingOrderStatus::working,
                          .reason = std::nullopt,
@@ -602,9 +674,9 @@ core::Result<void> TradingSession::setProtection(
                          .ocoGroupId = group,
                          .replacesOrderId = oldTarget,
                          .role = results::TradingOrderRole::takeProfit,
-                         .side = results::OrderSide::sell,
+                         .side = protectionSide,
                          .type = results::TradingOrderType::limit,
-                         .quantityShares = snapshot.account.positionShares,
+                         .quantityShares = protectionQuantity,
                          .activationBarIndex = index + 1U,
                          .status = results::TradingOrderStatus::working,
                          .reason = std::nullopt,
@@ -631,6 +703,7 @@ orderTypeForRole(const results::TradingOrderRole role) {
 struct FilledOrder final {
   std::string orderId;
   results::TradingOrderRole role = results::TradingOrderRole::entry;
+  results::OrderSide side = results::OrderSide::sell;
 };
 } // namespace
 
@@ -670,7 +743,7 @@ void TradingSession::Impl::recordProtectionCancellations(
               .role = filledOrder.role == results::TradingOrderRole::stopLoss
                           ? results::TradingOrderRole::takeProfit
                           : results::TradingOrderRole::stopLoss,
-              .side = results::OrderSide::sell,
+              .side = filledOrder.side,
               .type = filledOrder.role == results::TradingOrderRole::stopLoss
                           ? results::TradingOrderType::limit
                           : results::TradingOrderType::stop,
@@ -691,8 +764,7 @@ core::Result<void> TradingSession::Impl::recordExecutionFill(
   const auto &bar = bars[index];
   auto orderId = workingOrderId;
   const bool isBuy = fill.side == engine::BacktestOrderSide::buy;
-  auto orderRole = isBuy ? results::TradingOrderRole::entry
-                         : results::TradingOrderRole::discretionaryExit;
+  auto orderRole = workingOrderRole;
   const bool protectiveExit = fillReason != FillReason::nextBarOpen;
   if (protectiveExit) {
     const bool isStop = fillReason == FillReason::stopOpenGap ||
@@ -743,8 +815,32 @@ core::Result<void> TradingSession::Impl::recordExecutionFill(
               }));
 
   if (protectiveExit) {
-    recordProtectionCancellations({.orderId = *orderId, .role = orderRole},
-                                  index, records);
+    recordProtectionCancellations(
+        {.orderId = *orderId, .role = orderRole, .side = orderSide}, index,
+        records);
+  } else if (orderRole == results::TradingOrderRole::discretionaryExit) {
+    for (const auto &[protectionId, role, type] :
+         {std::tuple{stopOrderId, results::TradingOrderRole::stopLoss,
+                     results::TradingOrderType::stop},
+          std::tuple{targetOrderId, results::TradingOrderRole::takeProfit,
+                     results::TradingOrderType::limit}}) {
+      if (protectionId.has_value()) {
+        records.push_back(
+            record(bar.ts, results::TradingOrderRecord{
+                               .orderId = *protectionId,
+                               .revision = 2,
+                               .ocoGroupId = std::nullopt,
+                               .replacesOrderId = std::nullopt,
+                               .role = role,
+                               .side = orderSide,
+                               .type = type,
+                               .quantityShares = std::nullopt,
+                               .activationBarIndex = index,
+                               .status = results::TradingOrderStatus::canceled,
+                               .reason = "PositionClosed",
+                           }));
+      }
+    }
   }
   workingOrderId.reset();
   workingOrderRole = results::TradingOrderRole::entry;
@@ -778,7 +874,7 @@ TradingSession::Impl::recordAdvance(const engine::TradingSnapshot &after) {
                            .ocoGroupId = std::nullopt,
                            .replacesOrderId = std::nullopt,
                            .role = results::TradingOrderRole::entry,
-                           .side = results::OrderSide::buy,
+                           .side = workingOrderSide,
                            .type = results::TradingOrderType::market,
                            .quantityShares = std::nullopt,
                            .activationBarIndex = index,
@@ -884,7 +980,9 @@ core::Result<TradingAccount> TradingSession::end() {
                            .ocoGroupId = std::nullopt,
                            .replacesOrderId = std::nullopt,
                            .role = role,
-                           .side = results::OrderSide::sell,
+                           .side = ended.value().account.positionShares > 0
+                                       ? results::OrderSide::sell
+                                       : results::OrderSide::buy,
                            .type = role == results::TradingOrderRole::stopLoss
                                        ? results::TradingOrderType::stop
                                        : results::TradingOrderType::limit,

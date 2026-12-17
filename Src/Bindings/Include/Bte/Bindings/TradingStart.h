@@ -96,6 +96,9 @@ public:
                 const data::DataSelectionIdentity &identity, std::string symbol,
                 results::TradingStartMode startMode);
   [[nodiscard]] core::Result<void> buy(std::int64_t quantityShares);
+  [[nodiscard]] core::Result<void> sellShort(std::int64_t quantityShares);
+  [[nodiscard]] core::Result<void>
+  sellShortByCashPercent(std::int32_t percentBasisPoints);
   [[nodiscard]] core::Result<void>
   buyByCashPercent(std::int32_t percentBasisPoints);
   [[nodiscard]] core::Result<void> cancelWorkingOrder();
@@ -112,6 +115,8 @@ public:
   [[nodiscard]] bool persistenceFailed() const noexcept;
 
 private:
+  [[nodiscard]] core::Result<void>
+  recordShortOrder(std::optional<std::int32_t> percentBasisPoints);
   std::unique_ptr<Impl> impl_;
 };
 

@@ -5,6 +5,7 @@
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Frontend/BacktestTab.h"
 #include "Bte/Frontend/ExecutionSlot.h"
+#include "Bte/Frontend/QtChartsCandlestickView.h"
 #include "Bte/Frontend/ReplayTab.h"
 #include "Bte/Frontend/ResultsTab.h"
 #include "Bte/Frontend/StrategyTab.h"
@@ -70,6 +71,7 @@ private slots:
   void exposesOnlyApprovedApplicationPages();
   void tradingPageExposesStartAndPlaybackControls();
   void tradingShowsProtectiveFillAndReopensBlindHistory();
+  void tradingStartsAtSelectedBarAndRevealsOneBarPerStep();
   void tradingRecoversCommittedCheckpointAfterWriteFailure();
   void tradingWorkspaceKeepsChartDominantAtCompactDesktopSize();
   void shellShowsOnlyActionableMenuAndNoStaticStatus();
@@ -455,6 +457,53 @@ void MainWindowTest::tradingPageExposesStartAndPlaybackControls() {
   QVERIFY(!step->isEnabled());
 }
 
+void MainWindowTest::tradingStartsAtSelectedBarAndRevealsOneBarPerStep() {
+  QTemporaryDir storage;
+  QVERIFY(storage.isValid());
+  const auto root = std::filesystem::path{storage.path().toStdString()};
+  QVERIFY(std::filesystem::create_directories(root / "Source"));
+  {
+    std::ofstream source{root / "Source" / "SYN.csv"};
+    source << "symbol,ts,open,high,low,close,volume,schemaName\n"
+              "SYN,2024-01-01 00:00:00+00:00,10,11,9,10,100,ohlcv-1h\n"
+              "SYN,2024-01-01 01:00:00+00:00,10,11,9,10,100,ohlcv-1h\n"
+              "SYN,2024-01-02 00:00:00+00:00,10,11,9,10,100,ohlcv-1h\n"
+              "SYN,2024-01-02 01:00:00+00:00,10,11,9,10,100,ohlcv-1h\n"
+              "SYN,2024-01-02 02:00:00+00:00,10,11,9,10,100,ohlcv-1h\n";
+    QVERIFY(source.good());
+  }
+  const auto snapshot = bte::data::buildReleaseSnapshot({
+      .sourceDirectory = root / "Source",
+      .storeDirectory = root / "Data",
+      .symbols = {"SYN"},
+      .rowsPerSegment = 2,
+      .calendarHash = std::string(64, 'a'),
+      .splitManifestHash = std::string(64, 'b'),
+  });
+  QVERIFY(snapshot.ok());
+  QComboBox symbols;
+  symbols.addItem("SYN");
+  bte::frontend::TradingTab tab{root / "Results", root / "Data",
+                                snapshot.value().snapshotId};
+  tab.setSymbolModel(symbols.model());
+  tab.setSelectedSymbol("SYN");
+  auto *date = tab.findChild<QDateEdit *>("tradingStartDateEdit");
+  auto *start = tab.findChild<QPushButton *>("tradingSelectDateButton");
+  auto *step = tab.findChild<QPushButton *>("tradingStepButton");
+  auto *chart =
+      tab.findChild<bte::frontend::QtChartsCandlestickView *>("tradingChart");
+  QVERIFY(date && start && step && chart);
+  date->setDate(QDate{2024, 1, 2});
+  start->click();
+  QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
+  QCOMPARE(chart->candleCount(), 1U);
+  step->click();
+  QCOMPARE(chart->candleCount(), 2U);
+  step->click();
+  QCOMPARE(chart->candleCount(), 3U);
+  QVERIFY(!step->isEnabled());
+}
+
 void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   QTemporaryDir storage;
   QVERIFY(storage.isValid());
@@ -698,11 +747,13 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   auto *selectedDate = button("tradingSelectDateButton");
   auto *date = tradingTab.findChild<QDateEdit *>("tradingStartDateEdit");
   auto *mode = tradingTab.findChild<QComboBox *>("tradingSizeModeCombo");
+  auto *quantity = tradingTab.findChild<QSpinBox *>("tradingQuantitySpinBox");
   auto *percent =
       tradingTab.findChild<QDoubleSpinBox *>("tradingCashPercentSpinBox");
   auto *cancel = button("tradingCancelOrderButton");
   auto *discard = button("tradingDiscardSessionButton");
-  QVERIFY(selectedDate && date && mode && percent && cancel && discard);
+  QVERIFY(selectedDate && date && mode && quantity && percent && cancel &&
+          discard);
   QCOMPARE(orders->rowCount(), 0);
   date->setDate(QDate{2024, 1, 2});
   selectedDate->click();
@@ -720,10 +771,21 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   selectedDate->click();
   QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
   QVERIFY(status->text().contains("2024-01-01T00:00:00Z"));
-  mode->setCurrentIndex(1);
+  QVERIFY(quantity->isEnabled());
+  QTest::keyClick(mode, Qt::Key_Down);
+  QCOMPARE(mode->currentIndex(), 1);
+  QVERIFY(percent->isVisible());
+  QVERIFY(percent->isEnabled());
+  QVERIFY(!quantity->isEnabled());
+  QTest::keyClick(mode, Qt::Key_Up);
+  QCOMPARE(mode->currentIndex(), 0);
+  QVERIFY(quantity->isEnabled());
+  QVERIFY(!percent->isEnabled());
+  QTest::keyClick(mode, Qt::Key_Down);
   percent->setValue(20.0);
   buy->click();
   QCOMPARE(orders->item(0, 4)->text(), QString{"Working"});
+  QVERIFY(!percent->isEnabled());
   QVERIFY(cancel->isEnabled());
   cancel->click();
   QCOMPARE(orders->item(0, 4)->text(), QString{"Canceled"});
@@ -826,6 +888,80 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   QCOMPARE(afterShutdown.value().size(), 2U);
   QVERIFY(std::ranges::none_of(
       afterShutdown.value(), [](const auto &entry) { return entry.isDraft; }));
+
+  {
+    bte::frontend::TradingTab shortTab{root / "Short", dataStore,
+                                       snapshot.value().snapshotId};
+    shortTab.setSymbolModel(symbols.model());
+    shortTab.setSelectedSymbol("SYN");
+    const auto find = [&shortTab](const char *name) {
+      return shortTab.findChild<QPushButton *>(name);
+    };
+    auto *shortStart = find("tradingSelectDateButton");
+    auto *shortStep = find("tradingStepButton");
+    auto *sellShort = find("tradingSellShortButton");
+    auto *shortClose = find("tradingCloseButton");
+    auto *shortProtect = find("tradingSetProtectionButton");
+    auto *shortSummary = shortTab.findChild<QLabel *>("tradingAccountSummary");
+    auto *shortStop =
+        shortTab.findChild<QDoubleSpinBox *>("tradingStopLossSpinBox");
+    auto *shortTarget =
+        shortTab.findChild<QDoubleSpinBox *>("tradingTakeProfitSpinBox");
+    QVERIFY(shortStart && shortStep && sellShort && shortClose &&
+            shortProtect && shortSummary && shortStop && shortTarget);
+    shortStart->click();
+    QVERIFY(
+        bte::test::waitUntil([shortStep] { return shortStep->isEnabled(); }));
+    QVERIFY(sellShort->isEnabled());
+    sellShort->click();
+    shortStep->click();
+    QVERIFY(shortSummary->text().contains("Position: -1 shares"));
+    QVERIFY(shortClose->isEnabled());
+    shortTab.resize(1250, 850);
+    shortTab.show();
+    QCoreApplication::processEvents();
+    shortStop->setValue(100.7);
+    shortTarget->setValue(99.3);
+    shortProtect->click();
+    auto *shortChart = shortTab.findChild<QChartView *>("replayChartView");
+    QVERIFY(shortChart != nullptr);
+    auto *stopLine =
+        shortChart->chart()->findChild<QLineSeries *>("tradingStopLossLine");
+    QVERIFY(stopLine != nullptr);
+    QCOMPARE(stopLine->count(), 2);
+    const auto midpoint =
+        (stopLine->points().front() + stopLine->points().back()) / 2.0;
+    const auto from = shortChart->mapFromScene(shortChart->chart()->mapToScene(
+        shortChart->chart()->mapToPosition(midpoint, stopLine)));
+    const auto to = shortChart->mapFromScene(
+        shortChart->chart()->mapToScene(shortChart->chart()->mapToPosition(
+            QPointF{midpoint.x(), 100.5}, stopLine)));
+    QTest::mousePress(shortChart->viewport(), Qt::LeftButton, {}, from);
+    QTest::mouseMove(shortChart->viewport(), to);
+    QTest::mouseRelease(shortChart->viewport(), Qt::LeftButton, {}, to);
+    QVERIFY(shortStop->value() < 100.7 && shortStop->value() > 100.0);
+    shortStop->setValue(110.0);
+    shortTarget->setValue(90.0);
+    shortProtect->click();
+    QVERIFY(shortSummary->text().contains("Stop Loss: $110.00"));
+    shortClose->click();
+    shortStep->click();
+    QVERIFY(shortSummary->text().contains("Position: 0 shares"));
+    QVERIFY(sellShort->isEnabled());
+    auto *closedTrades =
+        shortTab.findChild<QTableWidget *>("tradingClosedTradesTable");
+    QVERIFY(closedTrades != nullptr);
+    QCOMPARE(closedTrades->rowCount(), 1);
+    find("tradingEndSessionButton")->click();
+    find("tradingSaveSessionButton")->click();
+    const auto savedShort =
+        bte::bindings::listTradingSessions(root / "Short", dataStore);
+    QVERIFY(savedShort.ok());
+    QCOMPARE(savedShort.value().size(), 1U);
+    shortTab.openSavedSession(
+        QString::fromStdString(savedShort.value().front().summary.resultId));
+    QCOMPARE(closedTrades->rowCount(), 1);
+  }
 
   struct CommandFailure final {
     const char *button;

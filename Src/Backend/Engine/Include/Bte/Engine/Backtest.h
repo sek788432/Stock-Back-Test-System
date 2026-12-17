@@ -199,7 +199,7 @@ struct TradingSnapshot final {
   std::string terminalReason;
 };
 
-/// Advances a whole-share long-only practice account through actual bars.
+/// Advances a whole-share long or short practice account through actual bars.
 /// Orders accepted at a reached bar close are eligible at the next open.
 class TradingExecution final {
 private:
@@ -217,6 +217,9 @@ public:
   start(std::vector<core::Bar> bars, std::size_t startBarIndex,
         std::int64_t initialCapitalMicrodollars);
   [[nodiscard]] core::Result<void> buy(std::int64_t quantityShares);
+  [[nodiscard]] core::Result<void> sellShort(std::int64_t quantityShares);
+  [[nodiscard]] core::Result<void>
+  sellShortByCashPercent(std::int32_t percentBasisPoints);
   [[nodiscard]] core::Result<void>
   buyByCashPercent(std::int32_t percentBasisPoints);
   [[nodiscard]] core::Result<void> cancelWorkingOrder();
