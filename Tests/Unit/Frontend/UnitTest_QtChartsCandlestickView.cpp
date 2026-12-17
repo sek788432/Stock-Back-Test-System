@@ -231,13 +231,17 @@ void QtChartsCandlestickViewTest::
   const std::array overlay{QPointF{0.0, 101.0}};
   const std::array oscillator{QPointF{0.0, 45.0}};
   view.setIndicatorSeries("sma20", "price", "SMA 20", overlay);
+  view.appendIndicatorPoint("missing", QPointF{0.0, 10.0});
   view.setIndicatorSeries("rsi14", "RSI", "RSI 14", oscillator,
                           std::pair{0.0, 100.0});
   const auto *splitter = view.findChild<QSplitter *>("replayChartPaneSplitter");
   QVERIFY(splitter != nullptr);
   QCOMPARE(splitter->count(), 3);
   auto *price = chartViewport(view);
-  QVERIFY(price->chart()->findChild<QLineSeries *>("sma20") != nullptr);
+  QTest::keyClick(price, Qt::Key_Space);
+  auto *sma = price->chart()->findChild<QLineSeries *>("sma20");
+  QVERIFY(sma != nullptr);
+  QCOMPARE(sma->count(), 1);
   auto paneViews = view.findChildren<QChartView *>();
   auto pane = std::find_if(paneViews.begin(), paneViews.end(),
                            [](const auto *candidate) {
@@ -369,6 +373,7 @@ void QtChartsCandlestickViewTest::
 
   QTest::mousePress(price->viewport(), Qt::LeftButton, {}, viewportPosition);
   QTest::mouseMove(price->viewport(), previewPosition);
+  QTest::mouseMove(price->viewport(), QPoint{1, 1});
   QTest::mouseRelease(price->viewport(), Qt::LeftButton, {}, QPoint{1, 1});
   QCOMPARE(stop->points().front().y(), 99.0);
   QVERIFY(dropped.isEmpty());
