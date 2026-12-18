@@ -2952,6 +2952,8 @@ TEST_F(ResultStoreFixture,
   const auto finalized = writer.value()->finalizeAndPromote(
       bte::results::RunStatus::completed, summary, "User ended session");
   ASSERT_TRUE(finalized.ok()) << finalized.error().message;
+  EXPECT_EQ(finalized.value().canonicalResultHash,
+            "d1edacc00c2b1facb6fa0f5b30955ce396e20e7436bd93c00bfd9574a0e374d0");
 
   const auto opened = store.value()->openResult(finalized.value().resultId);
   ASSERT_TRUE(opened.ok()) << opened.error().message;
@@ -3285,6 +3287,53 @@ TEST_F(ResultStoreFixture, schemaFourDraftReportsMissingAndCorruptInputs) {
   ASSERT_FALSE(corrupt.ok());
   EXPECT_EQ(corrupt.error().code, ErrorCode::schemaMismatch);
   EXPECT_TRUE(std::filesystem::exists(path));
+}
+
+TEST_F(ResultStoreFixture,
+       schemaFourUnavailableDataRetainsValidatedTradingIdentity) {
+  using namespace bte::results;
+  const auto directory = root_ / "UnavailableTradingIdentity";
+  auto store = ResultStore::open(directory, root_ / "Data");
+  ASSERT_TRUE(store.ok());
+  auto writer = store.value()->begin(tradingDescriptor());
+  ASSERT_TRUE(writer.ok());
+  ASSERT_TRUE(
+      writer.value()->appendTradingRecords("ledger", tradingRecords()).ok());
+  const auto saved = writer.value()->finalizeAndPromote(
+      RunStatus::completed,
+      {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0},
+      "UserEnded");
+  ASSERT_TRUE(saved.ok());
+  auto original = store.value()->list();
+  ASSERT_TRUE(original.ok());
+  ASSERT_EQ(original.value().size(), 1U);
+  EXPECT_TRUE(original.value().front().available);
+  const auto segment = root_ / "Data" / "Segments" /
+                       (selection_.spans.front().segmentId + ".btedata");
+  const auto hidden = root_ / "HiddenTradingSegment.btedata";
+  std::filesystem::rename(segment, hidden);
+  for (const bool clearIndex : {false, true}) {
+    if (clearIndex) {
+      executeSql(directory / "Catalog.sqlite3",
+                 "DELETE FROM validated_artifacts");
+    }
+    const auto unavailable = store.value()->list();
+    ASSERT_TRUE(unavailable.ok());
+    ASSERT_EQ(unavailable.value().size(), 1U);
+    EXPECT_FALSE(unavailable.value().front().available);
+    EXPECT_EQ(unavailable.value().front().strategyId, "manual-trading");
+    EXPECT_TRUE(unavailable.value().front().displayName.empty());
+    EXPECT_TRUE(unavailable.value().front().universe.empty());
+  }
+  const auto artifact =
+      directory / "Results" / (saved.value().resultId + ".bteresult");
+  executeSql(artifact, "UPDATE manual_session SET canonical_json='{}'");
+  const auto corrupt = store.value()->list();
+  ASSERT_TRUE(corrupt.ok());
+  ASSERT_EQ(corrupt.value().size(), 1U);
+  EXPECT_FALSE(corrupt.value().front().available);
+  EXPECT_TRUE(corrupt.value().front().strategyId.empty());
+  std::filesystem::rename(hidden, segment);
 }
 
 TEST_F(ResultStoreFixture, schemaFourRecoveryPreservesInvalidTerminalTails) {

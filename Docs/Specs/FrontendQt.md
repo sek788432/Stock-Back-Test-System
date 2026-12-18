@@ -416,6 +416,8 @@ Recorded sessions write canonical schema-4 action, order, fill, portfolio,
 warning, and terminal events while trading. **Sessions** opens saved and
 recoverable drafts in read-only review; drafts can be explicitly saved or
 discarded. Save publishes the same recorded result without rerunning the engine.
+When a Result remains valid but its pinned data is unavailable, Sessions keeps
+the entry visible with an unavailable status and explains the error on open.
 An interrupted running session is recovered as a read-only draft at its last
 committed checkpoint. Ambiguous journal-write failures freeze trading and offer
 recovery on the next app launch. Closing an active recorded session prompts the

@@ -569,6 +569,12 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   tradingTab.setSelectedSymbol("SYN");
   QVERIFY(start->isEnabled());
   QCOMPARE(status->text(), QString{"Choose a symbol and start date."});
+  symbols.removeItem(0);
+  QVERIFY(!start->isEnabled());
+  QVERIFY(status->text().startsWith("Waiting for verified snapshot symbols"));
+  symbols.addItem("SYN");
+  tradingTab.setSelectedSymbol("SYN");
+  QVERIFY(start->isEnabled());
   start->click();
   QVERIFY(bte::test::waitUntil(
       [status] { return status->text().startsWith("Another Backtest"); }));
@@ -893,6 +899,46 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
       afterShutdown.value(), [](const auto &entry) { return entry.isDraft; }));
 
   {
+    const auto savedReview = bte::bindings::openTradingSession(
+        resultStore, dataStore, resultId.toStdString());
+    QVERIFY(savedReview.ok());
+    const auto &spans =
+        savedReview.value().opened.result.descriptor.dataSelection.spans;
+    QVERIFY(!spans.empty());
+    const auto segment =
+        dataStore / "Segments" / (spans.front().segmentId + ".btedata");
+    const auto hiddenSegment = root / "HiddenSegment.btedata";
+    std::filesystem::rename(segment, hiddenSegment);
+    bte::frontend::TradingTab unavailable{resultStore, dataStore,
+                                          snapshot.value().snapshotId};
+    auto *unavailableStatus =
+        unavailable.findChild<QLabel *>("tradingStatusLabel");
+    auto *sessionsButton =
+        unavailable.findChild<QPushButton *>("tradingSessionsButton");
+    QVERIFY(unavailableStatus && sessionsButton);
+    QString unavailableLabel;
+    bool remainedOpen = false;
+    QTimer::singleShot(0, &unavailable, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (dialog == nullptr) {
+        return;
+      }
+      auto *table = dialog->findChild<QTableWidget *>("tradingSessionsTable");
+      if (table != nullptr && table->rowCount() > 0) {
+        unavailableLabel = table->item(0, 3)->text();
+        table->cellDoubleClicked(0, 0);
+        remainedOpen = dialog->isVisible();
+      }
+      dialog->reject();
+    });
+    sessionsButton->click();
+    std::filesystem::rename(hiddenSegment, segment);
+    QCOMPARE(unavailableLabel, QString{"Unavailable"});
+    QVERIFY(remainedOpen);
+    QVERIFY(unavailableStatus->text().startsWith("Unable to open session"));
+  }
+
+  {
     const auto sourceReview = bte::bindings::openTradingSession(
         resultStore, dataStore, resultId.toStdString());
     QVERIFY(sourceReview.ok());
@@ -1155,6 +1201,8 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   bte::frontend::TradingTab practice{
       {}, dataStore, snapshot.value().snapshotId};
   practice.setSymbolModel(symbols.model());
+  const auto practiceSlot = std::make_shared<bte::frontend::ExecutionSlot>();
+  practice.setExecutionSlot(practiceSlot);
   auto *symbol = practice.findChild<QComboBox *>("tradingSymbolCombo");
   auto *practiceStart =
       practice.findChild<QPushButton *>("tradingSelectDateButton");
@@ -1184,6 +1232,8 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(!practiceStep->isEnabled());
   QVERIFY(!practiceSave->isEnabled());
   QVERIFY(practiceStatus->text().startsWith("Session reached the end"));
+  QVERIFY(practiceSlot->tryAcquire(&symbols));
+  practiceSlot->release(&symbols);
 
   const auto shutdownStore = root / "ShutdownFailure";
   bte::frontend::TradingTab shutdown{shutdownStore, dataStore,

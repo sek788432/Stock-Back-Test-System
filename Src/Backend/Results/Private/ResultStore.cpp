@@ -1569,14 +1569,9 @@ nlohmann::json provenanceAvailabilityJson(const ResultProvenance &provenance) {
   return result;
 }
 
-core::Result<void> updateCanonicalJsonFrame(core::Sha256Accumulator &digest,
-                                            const char tag,
-                                            const nlohmann::json &value) {
-  const auto payload = serializeCanonicalJson(value);
-  if (!payload.ok()) {
-    return payload.error();
-  }
-  const auto length = static_cast<std::uint64_t>(payload.value().size());
+void updateCanonicalFrame(core::Sha256Accumulator &digest, const char tag,
+                          const std::string_view payload) {
+  const auto length = static_cast<std::uint64_t>(payload.size());
   std::array<std::byte, 9> frameHeader{};
   frameHeader.front() = static_cast<std::byte>(static_cast<unsigned char>(tag));
   auto payloadLength = length;
@@ -1586,8 +1581,17 @@ core::Result<void> updateCanonicalJsonFrame(core::Sha256Accumulator &digest,
     payloadLength >>= 8U;
   }
   digest.update(frameHeader);
-  digest.update(
-      std::as_bytes(std::span{payload.value().data(), payload.value().size()}));
+  digest.update(std::as_bytes(std::span{payload.data(), payload.size()}));
+}
+
+core::Result<void> updateCanonicalJsonFrame(core::Sha256Accumulator &digest,
+                                            const char tag,
+                                            const nlohmann::json &value) {
+  const auto payload = serializeCanonicalJson(value);
+  if (!payload.ok()) {
+    return payload.error();
+  }
+  updateCanonicalFrame(digest, tag, payload.value());
   return {};
 }
 
@@ -1871,14 +1875,7 @@ core::Result<std::string> canonicalHashSchemaFour(
   if (!serializedSession.ok()) {
     return serializedSession.error();
   }
-  auto parsedSession = parseCanonicalJson(serializedSession.value());
-  if (!parsedSession.ok()) {
-    return parsedSession.error();
-  }
-  updated = updateCanonicalJsonFrame(digest, 's', parsedSession.value());
-  if (!updated.ok()) {
-    return updated.error();
-  }
+  updateCanonicalFrame(digest, 's', serializedSession.value());
   for (std::size_t index = 0; index < records.size(); ++index) {
     if (records[index].sequence != index ||
         (index > 0U &&
@@ -1890,14 +1887,7 @@ core::Result<std::string> canonicalHashSchemaFour(
     if (!serialized.ok()) {
       return serialized.error();
     }
-    auto parsed = parseCanonicalJson(serialized.value());
-    if (!parsed.ok()) {
-      return parsed.error();
-    }
-    updated = updateCanonicalJsonFrame(digest, 'm', parsed.value());
-    if (!updated.ok()) {
-      return updated.error();
-    }
+    updateCanonicalFrame(digest, 'm', serialized.value());
   }
   const nlohmann::json terminal{
       {"diagnosticsComplete", summary.diagnosticsComplete},
@@ -4800,8 +4790,9 @@ private:
         return core::makeError(core::ErrorCode::cancelled,
                                description_ + " load was cancelled");
       }
-      return std::optional<ResultSummary>{
-          unavailableSummary(resultId, exact.error().message)};
+      auto unavailable = unavailableSummary(resultId, exact.error().message);
+      unavailable.strategyId = indexed->summary.strategyId;
+      return std::optional<ResultSummary>{std::move(unavailable)};
     }
 #if defined(BTE_ENABLE_TEST_HOOKS)
     catalogSummaryIndexHitCount().fetch_add(1);
@@ -4824,7 +4815,18 @@ private:
         return core::makeError(core::ErrorCode::cancelled,
                                description_ + " load was cancelled");
       }
-      return unavailableSummary(resultId, opened.error().message);
+      auto unavailable = unavailableSummary(resultId, opened.error().message);
+      auto artifact =
+          readManagedResult(path, locations_.dataStore, resultId,
+                            DataValidationPolicy::deferToCaller, cancellation_);
+      if (cancellation_.isCancellationRequested()) {
+        return core::makeError(core::ErrorCode::cancelled,
+                               description_ + " load was cancelled");
+      }
+      if (artifact.ok()) {
+        unavailable.strategyId = artifact.value().descriptor.strategyId;
+      }
+      return unavailable;
     }
     auto summary = ResultSummary{
         .resultId = resultId,

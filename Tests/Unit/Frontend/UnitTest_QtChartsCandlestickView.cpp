@@ -348,6 +348,8 @@ void QtChartsCandlestickViewTest::
   view.setBarWindow(bars);
   view.setReachedBarCount(bars.size());
   view.setProtectionPrices(99.0, 110.0);
+  view.setIndicatorSeries("macd", "MACD", "MACD",
+                          std::array{QPointF{0.0, 1.0}});
   view.show();
   QCoreApplication::processEvents();
 
@@ -358,6 +360,8 @@ void QtChartsCandlestickViewTest::
       &view, &bte::frontend::QtChartsCandlestickView::protectionDragStarted};
   QSignalSpy dropped{
       &view, &bte::frontend::QtChartsCandlestickView::protectionPriceDropped};
+  QTest::mouseClick(price->viewport(), Qt::LeftButton, {}, QPoint{1, 1});
+  QVERIFY(dragStarted.isEmpty());
   const auto chartPosition =
       price->chart()->mapToPosition({stop->points().front().x(), 99.0}, stop);
   const auto viewportPosition =
