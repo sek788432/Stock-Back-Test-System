@@ -92,6 +92,9 @@ private slots:
   void unrecoverableDraftDoesNotSilentlyCloseWithNewEdits();
   void resultNavigationSelectsReplayAndPassesExactId();
   void buildInformationShowsLauncherIdentity();
+
+private:
+  std::unique_ptr<QTemporaryDir> settingsDirectory_;
 };
 
 void MainWindowTest::strategyMarketSelectionMatchesBacktest() {
@@ -163,6 +166,12 @@ void MainWindowTest::strategyRunStaysOnPageAndReportsExecutionState() {
 
 void MainWindowTest::initTestCase() {
   QStandardPaths::setTestModeEnabled(true);
+  QCoreApplication::setOrganizationName("StockBacktesterTests");
+  settingsDirectory_ = std::make_unique<QTemporaryDir>();
+  QVERIFY(settingsDirectory_->isValid());
+  QSettings::setDefaultFormat(QSettings::IniFormat);
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
+                     settingsDirectory_->path());
 }
 
 void MainWindowTest::mountsBacktestAsTheSelectedApplicationPage() {
