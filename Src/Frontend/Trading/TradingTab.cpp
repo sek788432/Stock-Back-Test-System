@@ -49,6 +49,7 @@
 #include <cmath>
 #include <compare>
 #include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <iterator>
 #include <memory>
