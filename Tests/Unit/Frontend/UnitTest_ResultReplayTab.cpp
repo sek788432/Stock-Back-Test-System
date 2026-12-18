@@ -427,11 +427,11 @@ void ResultReplayTabTest::resultWithoutFramesCannotFallBackToPreview() {
   bte::bindings::testing::clearResultReplayRequestHooks();
   QVERIFY(load->isEnabled());
   load->click();
-  QVERIFY2(bte::test::waitUntil([&] { return load->isEnabled(); },
-                                std::chrono::seconds{15}),
+  QVERIFY2(bte::test::waitUntil(
+               [&] { return status->text().startsWith("Bar-only preview —"); },
+               std::chrono::seconds{15}),
            qPrintable(status->text()));
-  QVERIFY2(status->text().startsWith("Bar-only preview —"),
-           qPrintable(status->text()));
+  QVERIFY(load->isEnabled());
   step->click();
   QCOMPARE(chart->candleCount(), 1U);
   tab.openResult(validId);
