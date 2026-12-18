@@ -336,6 +336,18 @@ TEST(TradingStartTest,
                                       .snapshotId = std::string(64, 'f'),
                                       .symbol = "SYN"});
   EXPECT_FALSE(missingSnapshot.ok());
+  ASSERT_FALSE(selection.value().identity.spans.empty());
+  const auto segment =
+      root / "Data" / "Segments" /
+      (selection.value().identity.spans.front().segmentId + ".btedata");
+  const auto hiddenSegment = segment.string() + ".hidden";
+  std::filesystem::rename(segment, hiddenSegment);
+  const auto missingSegment =
+      bte::bindings::loadTradingData({.dataStore = root / "Data",
+                                      .snapshotId = built.value().snapshotId,
+                                      .symbol = "SYN"});
+  std::filesystem::rename(hiddenSegment, segment);
+  EXPECT_FALSE(missingSegment.ok());
   {
     const auto otherStore =
         bte::results::ResultStore::open(root / "OtherResults", root / "Data");

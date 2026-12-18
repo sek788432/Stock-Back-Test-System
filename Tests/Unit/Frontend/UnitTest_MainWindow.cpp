@@ -494,6 +494,16 @@ void MainWindowTest::tradingStartsAtSelectedBarAndRevealsOneBarPerStep() {
                                 snapshot.value().snapshotId};
   tab.setSymbolModel(symbols.model());
   tab.setSelectedSymbol("SYN");
+  auto *indicators = tab.findChild<QToolButton *>("tradingIndicatorsButton");
+  QVERIFY(indicators && indicators->menu());
+  auto *rsiPreference = indicators->menu()->actions().at(5);
+  QVERIFY(!rsiPreference->isEnabled());
+  rsiPreference->setChecked(true);
+  QVERIFY(!rsiPreference->isChecked());
+  auto *idleChart =
+      tab.findChild<bte::frontend::QtChartsCandlestickView *>("tradingChart");
+  QVERIFY(idleChart != nullptr);
+  emit idleChart->protectionPriceDropped(true, 9.0);
   auto *date = tab.findChild<QDateEdit *>("tradingStartDateEdit");
   auto *start = tab.findChild<QPushButton *>("tradingSelectDateButton");
   auto *step = tab.findChild<QPushButton *>("tradingStepButton");
@@ -681,6 +691,10 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
       tradingTab.findChild<QComboBox *>("tradingSymbolCombo")->currentText(),
       QString{"SYN"});
   buy->click();
+  QCOMPARE(orders->rowCount(), 1);
+  emit buy->clicked();
+  emit close->clicked();
+  QCOMPARE(orders->rowCount(), 1);
   step->click();
   QVERIFY(close->isEnabled());
   QCOMPARE(orders->item(0, 4)->text(), QString{"Filled"});
@@ -737,6 +751,12 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   QCOMPARE(tradingTab.findChild<QPushButton *>("tradingPlayButton")->text(),
            QString{"Play"});
   close->click();
+  auto *tradingChart =
+      tradingTab.findChild<bte::frontend::QtChartsCandlestickView *>(
+          "tradingChart");
+  QVERIFY(tradingChart != nullptr);
+  emit tradingChart->protectionPriceDropped(true, 98.0);
+  QCOMPARE(stop->value(), acceptedStop);
   step->click();
   QCOMPARE(orders->rowCount(), 2);
   QCOMPARE(orders->item(1, 4)->text(), QString{"Canceled"});
@@ -891,6 +911,8 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(!percent->isEnabled());
   QVERIFY(cancel->isEnabled());
   cancel->click();
+  QCOMPARE(orders->item(0, 4)->text(), QString{"Canceled"});
+  emit cancel->clicked();
   QCOMPARE(orders->item(0, 4)->text(), QString{"Canceled"});
   step->click();
   QVERIFY(summary->text().contains("Position: 0 shares"));
