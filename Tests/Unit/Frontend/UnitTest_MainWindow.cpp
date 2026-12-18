@@ -10,6 +10,7 @@
 #include "Bte/Frontend/ResultsTab.h"
 #include "Bte/Frontend/StrategyTab.h"
 #include "Bte/Frontend/TradingTab.h"
+#include "Bte/Results/ResultStore.h"
 
 #include "ColorContrastTest.h"
 #include "ResultStoreTestHooks.h"
@@ -56,6 +57,8 @@
 #include <fstream>
 #include <iomanip>
 #include <memory>
+#include <tuple>
+#include <variant>
 
 namespace {
 
@@ -888,6 +891,57 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   QCOMPARE(afterShutdown.value().size(), 2U);
   QVERIFY(std::ranges::none_of(
       afterShutdown.value(), [](const auto &entry) { return entry.isDraft; }));
+
+  {
+    const auto sourceReview = bte::bindings::openTradingSession(
+        resultStore, dataStore, resultId.toStdString());
+    QVERIFY(sourceReview.ok());
+    const auto statusStorePath = root / "StatusCases";
+    auto statusStore =
+        bte::results::ResultStore::open(statusStorePath, dataStore);
+    QVERIFY(statusStore.ok());
+    using bte::results::RunStatus;
+    using bte::results::TradingTerminalReason;
+    using bte::results::TradingTerminalRecord;
+    for (const auto &[runStatus, reason, label] :
+         {std::tuple{RunStatus::failed, TradingTerminalReason::failed,
+                     "Failed"},
+          std::tuple{RunStatus::canceled, TradingTerminalReason::canceled,
+                     "Canceled"},
+          std::tuple{RunStatus::interrupted, TradingTerminalReason::interrupted,
+                     "Interrupted"}}) {
+      auto records = sourceReview.value().opened.result.tradingRecords;
+      std::get<TradingTerminalRecord>(records.back().payload).reason = reason;
+      auto writer = statusStore.value()->begin(
+          sourceReview.value().opened.result.descriptor);
+      QVERIFY(writer.ok());
+      QVERIFY(writer.value()->appendTradingRecords("ledger", records).ok());
+      QVERIFY(writer.value()->finalizeAndPromote(runStatus, {}, label).ok());
+    }
+    bte::frontend::TradingTab statusTab{statusStorePath, dataStore,
+                                        snapshot.value().snapshotId};
+    QStringList statuses;
+    QTimer::singleShot(0, &statusTab, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (dialog == nullptr) {
+        return;
+      }
+      auto *table = dialog->findChild<QTableWidget *>("tradingSessionsTable");
+      if (table != nullptr) {
+        for (int row = 0; row < table->rowCount(); ++row) {
+          statuses.push_back(table->item(row, 1)->text());
+        }
+      }
+      dialog->reject();
+    });
+    auto *sessionsButton =
+        statusTab.findChild<QPushButton *>("tradingSessionsButton");
+    QVERIFY(sessionsButton != nullptr);
+    sessionsButton->click();
+    QVERIFY(statuses.contains("Failed"));
+    QVERIFY(statuses.contains("Canceled"));
+    QVERIFY(statuses.contains("Interrupted"));
+  }
 
   {
     bte::frontend::TradingTab failedAdvance{root / "AdvanceFailure", dataStore,

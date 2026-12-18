@@ -1778,16 +1778,17 @@ void TradingTab::submitEntry(const bool isShort) {
   if (!state_->execution || state_->orderPending) {
     return;
   }
-  const auto accepted =
-      state_->sizeMode->currentIndex() == 0
-          ? (isShort ? state_->execution->sellShort(state_->quantity->value())
-                     : state_->execution->buy(state_->quantity->value()))
-          : (isShort ? state_->execution->sellShortByCashPercent(
-                           static_cast<std::int32_t>(std::llround(
-                               state_->cashPercent->value() * 100.0)))
-                     : state_->execution->buyByCashPercent(
-                           static_cast<std::int32_t>(std::llround(
-                               state_->cashPercent->value() * 100.0))));
+  const auto accepted = [this, isShort] {
+    if (state_->sizeMode->currentIndex() == 0) {
+      const auto quantity = state_->quantity->value();
+      return isShort ? state_->execution->sellShort(quantity)
+                     : state_->execution->buy(quantity);
+    }
+    const auto percent = static_cast<std::int32_t>(
+        std::llround(state_->cashPercent->value() * 100.0));
+    return isShort ? state_->execution->sellShortByCashPercent(percent)
+                   : state_->execution->buyByCashPercent(percent);
+  }();
   if (!accepted.ok()) {
     state_->status->setText(
         (isShort ? tr("Short sale rejected: %1") : tr("Buy rejected: %1"))

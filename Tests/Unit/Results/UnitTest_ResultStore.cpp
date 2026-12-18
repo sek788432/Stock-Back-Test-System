@@ -3287,6 +3287,41 @@ TEST_F(ResultStoreFixture, schemaFourDraftReportsMissingAndCorruptInputs) {
   EXPECT_TRUE(std::filesystem::exists(path));
 }
 
+TEST_F(ResultStoreFixture, schemaFourRecoveryPreservesInvalidTerminalTails) {
+  using namespace bte::results;
+  const std::array mutations{
+      std::string{"UPDATE manual_records SET canonical_json=replace("
+                  "canonical_json,'UserEnded','Interrupted') WHERE sequence=1"},
+      std::string{"UPDATE manual_records SET canonical_json=replace("
+                  "canonical_json,'\"finalBarIndex\":0',"
+                  "'\"finalBarIndex\":1') WHERE sequence=1"},
+  };
+  for (std::size_t index = 0; index < mutations.size(); ++index) {
+    const auto directory =
+        root_ / ("InvalidTradingTerminal-" + std::to_string(index));
+    std::string id;
+    {
+      auto store = ResultStore::open(directory, root_ / "Data");
+      ASSERT_TRUE(store.ok());
+      auto writer = store.value()->begin(tradingDescriptor());
+      ASSERT_TRUE(writer.ok());
+      id = writer.value()->resultId();
+      ASSERT_TRUE(writer.value()
+                      ->appendTradingRecords("ledger", tradingRecords())
+                      .ok());
+    }
+    const auto staging = directory / "Staging" / (id + ".bteresult");
+    executeSql(staging, mutations[index]);
+    auto recovered = ResultStore::open(directory, root_ / "Data");
+    ASSERT_TRUE(recovered.ok());
+    ASSERT_EQ(recovered.value()->recoveryNotices().size(), 1U);
+    EXPECT_TRUE(std::filesystem::exists(staging));
+    const auto drafts = recovered.value()->listDrafts();
+    ASSERT_TRUE(drafts.ok());
+    EXPECT_TRUE(drafts.value().empty());
+  }
+}
+
 TEST_F(ResultStoreFixture,
        schemaFourBeginRollsBackTradingSessionMetadataFaults) {
   using namespace bte::results;
@@ -3327,7 +3362,7 @@ TEST_F(ResultStoreFixture, schemaFourInterruptedRecoveryRetriesSqlFailures) {
   const auto records = tradingRecords();
   const std::array faultCounts{
       std::pair{FailurePoint::databaseOpen, 4U},
-      std::pair{FailurePoint::sqlExecution, 6U},
+      std::pair{FailurePoint::sqlExecution, 11U},
       std::pair{FailurePoint::statementPreparation, 19U},
       std::pair{FailurePoint::textBinding, 2U},
       std::pair{FailurePoint::integerBinding, 2U},

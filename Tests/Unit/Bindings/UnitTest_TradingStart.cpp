@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -131,6 +132,31 @@ TEST(TradingStartTest, InMemorySessionCannotPublishOrDiscard) {
   EXPECT_EQ(session.value()->snapshot().positionShares, 0);
   ASSERT_TRUE(session.value()->end().ok());
   EXPECT_TRUE(session.value()->snapshot().isEnded);
+}
+
+TEST(TradingStartTest, ExtremeLongAndShortReturnsSaturateWithoutOverflow) {
+  const auto day = sys_days{year{2024} / January / 2};
+  auto first = barAt(day);
+  first.open = first.high = first.low = first.close = 0.000001;
+  auto second = first;
+  second.ts += hours{1};
+  auto third = first;
+  third.ts += hours{2};
+  third.open = third.high = third.low = third.close = 30'000.0;
+  for (const bool isShort : {false, true}) {
+    auto session =
+        bte::bindings::TradingSession::start({first, second, third}, 0U, 2);
+    ASSERT_TRUE(session.ok());
+    ASSERT_TRUE(
+        (isShort ? session.value()->sellShort(1) : session.value()->buy(1))
+            .ok());
+    ASSERT_TRUE(session.value()->advance().ok());
+    const auto marked = session.value()->advance();
+    ASSERT_TRUE(marked.ok());
+    EXPECT_EQ(marked.value().returnPartsPerBillion,
+              isShort ? std::numeric_limits<std::int64_t>::min()
+                      : std::numeric_limits<std::int64_t>::max());
+  }
 }
 
 TEST(TradingStartTest, SessionLibraryReportsAStoreThatCannotBeOpened) {

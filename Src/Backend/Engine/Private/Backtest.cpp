@@ -1521,6 +1521,12 @@ core::Result<RecordedBacktestOutcome> runBacktestAndRecord(
 namespace bte::engine {
 namespace {
 
+struct TradingBarPrices final {
+  std::int64_t open = 0;
+  std::int64_t high = 0;
+  std::int64_t low = 0;
+};
+
 struct TradingPendingOrder final {
   BacktestOrderSide side = BacktestOrderSide::buy;
   std::int64_t quantityShares = 0;
@@ -1544,7 +1550,12 @@ struct TradingExecution::Impl final {
   [[nodiscard]] core::Result<void> realizeSale(const BacktestFill &fill);
   [[nodiscard]] core::Result<std::optional<results::TradingFillReason>>
   applyProtection(const core::Bar &bar, std::size_t nextIndex);
+  [[nodiscard]] core::Result<std::optional<results::TradingFillReason>>
+  applyShortProtection(const core::Bar &bar, const TradingBarPrices &prices);
   [[nodiscard]] core::Result<bool> applyMarketOrder(const core::Bar &bar);
+  [[nodiscard]] core::Result<bool>
+  applyShortMarketOrder(const core::Bar &bar, const TradingPendingOrder &order,
+                        std::int64_t open, bool shortEntry);
   [[nodiscard]] core::Result<void> enforceTargetPrice(BacktestFill &fill,
                                                       std::int64_t level);
   std::string terminalReason;
@@ -1659,18 +1670,19 @@ TradingExecution::sellShort(const std::int64_t quantityShares) {
 
 namespace {
 core::Result<std::int64_t>
-sharesForCashPercent(const std::int64_t cash, const std::int64_t referencePrice,
+sharesForCashPercent(const BacktestResult &account,
                      const std::int32_t percentBasisPoints) {
   if (percentBasisPoints < 1 || percentBasisPoints > 10'000) {
     return invalidArgument(
         "Simulated Trading cash percentage must be between 0.01% and 100.00%");
   }
+  const auto cash = account.cashMicrodollars;
   if (cash <= 0) {
     return invalidArgument("Simulated Trading has no cash available");
   }
   const auto budget = (cash / 10'000) * percentBasisPoints +
                       (cash % 10'000) * percentBasisPoints / 10'000;
-  const auto price = buyPriceWithDefaultSlippage(referencePrice);
+  const auto price = buyPriceWithDefaultSlippage(account.finalPriceNanodollars);
   if (!price.ok()) {
     return price.error();
   }
@@ -1695,9 +1707,8 @@ sharesForCashPercent(const std::int64_t cash, const std::int64_t referencePrice,
 
 core::Result<void>
 TradingExecution::buyByCashPercent(const std::int32_t percentBasisPoints) {
-  const auto quantity = sharesForCashPercent(
-      impl_->account.cashMicrodollars, impl_->account.finalPriceNanodollars,
-      percentBasisPoints);
+  const auto quantity =
+      sharesForCashPercent(impl_->account, percentBasisPoints);
   if (!quantity.ok()) {
     return quantity.error();
   }
@@ -1706,9 +1717,8 @@ TradingExecution::buyByCashPercent(const std::int32_t percentBasisPoints) {
 
 core::Result<void> TradingExecution::sellShortByCashPercent(
     const std::int32_t percentBasisPoints) {
-  const auto quantity = sharesForCashPercent(
-      impl_->account.cashMicrodollars, impl_->account.finalPriceNanodollars,
-      percentBasisPoints);
+  const auto quantity =
+      sharesForCashPercent(impl_->account, percentBasisPoints);
   if (!quantity.ok()) {
     return quantity.error();
   }
@@ -1826,6 +1836,58 @@ protectiveFillReason(bool stopTouched, const ProtectionFillPrices &prices) {
 } // namespace
 
 core::Result<std::optional<results::TradingFillReason>>
+TradingExecution::Impl::applyShortProtection(const core::Bar &bar,
+                                             const TradingBarPrices &prices) {
+  using FillReason = results::TradingFillReason;
+  const auto stop = stopLossNanodollars.value_or(0);
+  const auto target = takeProfitNanodollars.value_or(0);
+  const bool stopTouched = stop > 0 && prices.high >= stop;
+  const bool targetTouched = target > 0 && prices.low <= target;
+  if (!stopTouched && !targetTouched) {
+    return std::optional<FillReason>{};
+  }
+  protectionAmbiguityWarning = stopTouched && targetTouched &&
+                               prices.open < stop && prices.open > target;
+  const auto trigger =
+      stopTouched ? std::max(prices.open, stop) : std::min(prices.open, target);
+  const auto slipped = buyPriceWithDefaultSlippage(trigger);
+  if (!slipped.ok()) {
+    return slipped.error();
+  }
+  const auto price =
+      stopTouched ? slipped.value() : std::min(slipped.value(), target);
+  const auto quantity = -account.positionShares;
+  const auto amount = moneyForWholeShares(price, quantity);
+  if (!amount.ok()) {
+    return amount.error();
+  }
+  const auto cash = checkedAdd(account.cashMicrodollars, -amount.value());
+  const auto realized = checkedAdd(realizedPnlMicrodollars,
+                                   openBasisMicrodollars - amount.value());
+  if (!cash.ok() || !realized.ok()) {
+    return invalidArgument("Simulated Trading protective cover overflows");
+  }
+  account.cashMicrodollars = cash.value();
+  account.positionShares = 0;
+  realizedPnlMicrodollars = realized.value();
+  openBasisMicrodollars = 0;
+  recordFill(account, {.timestamp = bar.ts,
+                       .side = BacktestOrderSide::buy,
+                       .quantityShares = quantity,
+                       .priceNanodollars = price,
+                       .amountMicrodollars = amount.value()});
+  stopLossNanodollars.reset();
+  takeProfitNanodollars.reset();
+  pendingOrder.reset();
+  if (stopTouched) {
+    return std::optional{prices.open >= stop ? FillReason::stopOpenGap
+                                             : FillReason::stopTouch};
+  }
+  return std::optional{prices.open <= target ? FillReason::targetOpenGap
+                                             : FillReason::targetTouch};
+}
+
+core::Result<std::optional<results::TradingFillReason>>
 TradingExecution::Impl::applyProtection(const core::Bar &bar,
                                         const std::size_t nextIndex) {
   using FillReason = results::TradingFillReason;
@@ -1841,50 +1903,8 @@ TradingExecution::Impl::applyProtection(const core::Bar &bar,
   const auto stop = stopLossNanodollars.value_or(0);
   const auto target = takeProfitNanodollars.value_or(0);
   if (account.positionShares < 0) {
-    const bool stopTouched = stop > 0 && high.value() >= stop;
-    const bool targetTouched = target > 0 && low.value() <= target;
-    if (!stopTouched && !targetTouched) {
-      return std::optional<FillReason>{};
-    }
-    protectionAmbiguityWarning = stopTouched && targetTouched &&
-                                 open.value() < stop && open.value() > target;
-    const auto trigger = stopTouched ? std::max(open.value(), stop)
-                                     : std::min(open.value(), target);
-    const auto slipped = buyPriceWithDefaultSlippage(trigger);
-    if (!slipped.ok()) {
-      return slipped.error();
-    }
-    const auto price =
-        stopTouched ? slipped.value() : std::min(slipped.value(), target);
-    const auto quantity = -account.positionShares;
-    const auto amount = moneyForWholeShares(price, quantity);
-    if (!amount.ok()) {
-      return amount.error();
-    }
-    const auto cash = checkedAdd(account.cashMicrodollars, -amount.value());
-    const auto realized = checkedAdd(realizedPnlMicrodollars,
-                                     openBasisMicrodollars - amount.value());
-    if (!cash.ok() || !realized.ok()) {
-      return invalidArgument("Simulated Trading protective cover overflows");
-    }
-    account.cashMicrodollars = cash.value();
-    account.positionShares = 0;
-    realizedPnlMicrodollars = realized.value();
-    openBasisMicrodollars = 0;
-    recordFill(account, {.timestamp = bar.ts,
-                         .side = BacktestOrderSide::buy,
-                         .quantityShares = quantity,
-                         .priceNanodollars = price,
-                         .amountMicrodollars = amount.value()});
-    stopLossNanodollars.reset();
-    takeProfitNanodollars.reset();
-    pendingOrder.reset();
-    if (stopTouched) {
-      return std::optional{open.value() >= stop ? FillReason::stopOpenGap
-                                                : FillReason::stopTouch};
-    }
-    return std::optional{open.value() <= target ? FillReason::targetOpenGap
-                                                : FillReason::targetTouch};
+    return applyShortProtection(
+        bar, {.open = open.value(), .high = high.value(), .low = low.value()});
   }
   const auto stopTouched =
       stop > 0 && std::min(open.value(), low.value()) <= stop;
@@ -1895,18 +1915,15 @@ TradingExecution::Impl::applyProtection(const core::Bar &bar,
   }
   protectionAmbiguityWarning = stopTouched && targetTouched &&
                                open.value() > stop && open.value() < target;
-  auto orderOpen = std::min(open.value(), stop);
-  if (!stopTouched) {
-    orderOpen = open.value();
-    if (orderOpen < target) {
-      const auto slippage =
-          target / slippageDivisor + (target % slippageDivisor == 0 ? 0 : 1);
-      const auto adjusted = checkedAdd(target, slippage);
-      if (!adjusted.ok()) {
-        return adjusted.error();
-      }
-      orderOpen = adjusted.value();
+  auto orderOpen = stopTouched ? std::min(open.value(), stop) : open.value();
+  if (!stopTouched && orderOpen < target) {
+    const auto slippage =
+        target / slippageDivisor + (target % slippageDivisor == 0 ? 0 : 1);
+    const auto adjusted = checkedAdd(target, slippage);
+    if (!adjusted.ok()) {
+      return adjusted.error();
     }
+    orderOpen = adjusted.value();
   }
   const auto execution = executePendingOrder(
       BacktestOrderSide::sell, account, bar, account.positionShares, orderOpen);
@@ -1937,6 +1954,62 @@ TradingExecution::Impl::applyProtection(const core::Bar &bar,
       stopTouched, {.open = open.value(), .stop = stop, .target = target})};
 }
 
+core::Result<bool> TradingExecution::Impl::applyShortMarketOrder(
+    const core::Bar &bar, const TradingPendingOrder &order,
+    const std::int64_t open, const bool shortEntry) {
+  const auto price = shortEntry ? sellPriceWithDefaultSlippage(open)
+                                : buyPriceWithDefaultSlippage(open);
+  if (!price.ok()) {
+    return price.error();
+  }
+  const auto amount = moneyForWholeShares(price.value(), order.quantityShares);
+  if (!amount.ok()) {
+    return amount.error();
+  }
+  if (shortEntry) {
+    const auto marginPrice = buyPriceWithDefaultSlippage(open);
+    if (!marginPrice.ok()) {
+      return marginPrice.error();
+    }
+    const auto margin =
+        moneyForWholeShares(marginPrice.value(), order.quantityShares);
+    if (!margin.ok()) {
+      return margin.error();
+    }
+    if (margin.value() > account.cashMicrodollars) {
+      pendingOrder.reset();
+      return true;
+    }
+  }
+  const auto cash = checkedAdd(account.cashMicrodollars,
+                               shortEntry ? amount.value() : -amount.value());
+  if (!cash.ok()) {
+    return cash.error();
+  }
+  account.cashMicrodollars = cash.value();
+  account.positionShares = shortEntry ? -order.quantityShares : 0;
+  recordFill(account, {.timestamp = bar.ts,
+                       .side = order.side,
+                       .quantityShares = order.quantityShares,
+                       .priceNanodollars = price.value(),
+                       .amountMicrodollars = amount.value()});
+  if (shortEntry) {
+    openBasisMicrodollars = amount.value();
+  } else {
+    const auto realized = checkedAdd(realizedPnlMicrodollars,
+                                     openBasisMicrodollars - amount.value());
+    if (!realized.ok()) {
+      return realized.error();
+    }
+    realizedPnlMicrodollars = realized.value();
+    openBasisMicrodollars = 0;
+    stopLossNanodollars.reset();
+    takeProfitNanodollars.reset();
+  }
+  pendingOrder.reset();
+  return false;
+}
+
 core::Result<bool>
 TradingExecution::Impl::applyMarketOrder(const core::Bar &bar) {
   const auto order = pendingOrder;
@@ -1952,58 +2025,7 @@ TradingExecution::Impl::applyMarketOrder(const core::Bar &bar) {
   const bool shortCover =
       order->side == BacktestOrderSide::buy && account.positionShares < 0;
   if (shortEntry || shortCover) {
-    const auto price = shortEntry ? sellPriceWithDefaultSlippage(open.value())
-                                  : buyPriceWithDefaultSlippage(open.value());
-    if (!price.ok()) {
-      return price.error();
-    }
-    const auto amount =
-        moneyForWholeShares(price.value(), order->quantityShares);
-    if (!amount.ok()) {
-      return amount.error();
-    }
-    if (shortEntry) {
-      const auto marginPrice = buyPriceWithDefaultSlippage(open.value());
-      if (!marginPrice.ok()) {
-        return marginPrice.error();
-      }
-      const auto margin =
-          moneyForWholeShares(marginPrice.value(), order->quantityShares);
-      if (!margin.ok()) {
-        return margin.error();
-      }
-      if (margin.value() > account.cashMicrodollars) {
-        pendingOrder.reset();
-        return true;
-      }
-    }
-    const auto cash = checkedAdd(account.cashMicrodollars,
-                                 shortEntry ? amount.value() : -amount.value());
-    if (!cash.ok()) {
-      return cash.error();
-    }
-    account.cashMicrodollars = cash.value();
-    account.positionShares = shortEntry ? -order->quantityShares : 0;
-    recordFill(account, {.timestamp = bar.ts,
-                         .side = order->side,
-                         .quantityShares = order->quantityShares,
-                         .priceNanodollars = price.value(),
-                         .amountMicrodollars = amount.value()});
-    if (shortEntry) {
-      openBasisMicrodollars = amount.value();
-    } else {
-      const auto realized = checkedAdd(realizedPnlMicrodollars,
-                                       openBasisMicrodollars - amount.value());
-      if (!realized.ok()) {
-        return realized.error();
-      }
-      realizedPnlMicrodollars = realized.value();
-      openBasisMicrodollars = 0;
-      stopLossNanodollars.reset();
-      takeProfitNanodollars.reset();
-    }
-    pendingOrder.reset();
-    return false;
+    return applyShortMarketOrder(bar, *order, open.value(), shortEntry);
   }
   const auto execution = executePendingOrder(
       order->side, account, bar, order->quantityShares, open.value());
