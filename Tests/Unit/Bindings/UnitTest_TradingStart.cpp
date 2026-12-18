@@ -331,6 +331,46 @@ TEST(TradingStartTest,
                                       .snapshotId = built.value().snapshotId,
                                       .symbol = "MISSING"});
   EXPECT_FALSE(missingSymbol.ok());
+  const auto missingSnapshot =
+      bte::bindings::loadTradingData({.dataStore = root / "Data",
+                                      .snapshotId = std::string(64, 'f'),
+                                      .symbol = "SYN"});
+  EXPECT_FALSE(missingSnapshot.ok());
+  {
+    const auto otherStore =
+        bte::results::ResultStore::open(root / "OtherResults", root / "Data");
+    ASSERT_TRUE(otherStore.ok());
+    const bte::results::RunDescriptor descriptor{
+        .universe = {"SYN"},
+        .range = {.start = startTime.value(),
+                  .end = startTime.value() + hours{3}},
+        .initialCapitalMicrodollars = 100'000'000,
+        .strategyId = "starter",
+        .strategyHash = std::string(64, 'c'),
+        .dataSelection = selection.value().identity,
+        .provenance = {}};
+    auto writer = otherStore.value()->begin(descriptor);
+    ASSERT_TRUE(writer.ok()) << writer.error().message;
+    const bte::results::CanonicalRecord checkpoint{
+        .sequence = 0,
+        .timestamp = startTime.value(),
+        .symbol = "SYN",
+        .family = bte::results::RecordFamily::portfolio,
+        .cashMicrodollars = 100'000'000,
+        .marketValueMicrodollars = 0,
+        .equityMicrodollars = 100'000'000,
+        .pnlMicrodollars = 0,
+        .positionShares = 0};
+    ASSERT_TRUE(writer.value()->append({checkpoint}).ok());
+    const auto saved = writer.value()->finalizeAndPromote(
+        bte::results::RunStatus::completed,
+        {.finalEquityMicrodollars = 100'000'000, .pnlMicrodollars = 0}, "");
+    ASSERT_TRUE(saved.ok()) << saved.error().message;
+    const auto review = bte::bindings::openTradingSession(
+        root / "OtherResults", root / "Data", saved.value().resultId);
+    ASSERT_FALSE(review.ok());
+    EXPECT_EQ(review.error().code, ErrorCode::schemaMismatch);
+  }
   auto session = bte::bindings::TradingSession::startRecorded(
       bars, 0U, 100'000'000, root / "Results", root / "Data",
       selection.value().identity, "SYN",

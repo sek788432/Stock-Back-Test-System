@@ -35,7 +35,9 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScrollArea>
+#include <QSemaphore>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSpinBox>
@@ -47,9 +49,11 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThreadPool>
 #include <QTimer>
 #include <QToolButton>
 #include <QWidget>
+#include <QtConcurrentRun>
 
 #include <algorithm>
 #include <array>
@@ -537,6 +541,70 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
       .splitManifestHash = std::string(64, 'b'),
   });
   QVERIFY(snapshot.ok());
+  {
+    const auto oldResult = qgetenv("BTE_RESULT_STORE");
+    const auto oldData = qgetenv("BTE_DATA_STORE");
+    const auto oldSnapshot = qgetenv("BTE_DATA_SNAPSHOT_ID");
+    const bool hadResult = qEnvironmentVariableIsSet("BTE_RESULT_STORE");
+    const bool hadData = qEnvironmentVariableIsSet("BTE_DATA_STORE");
+    const bool hadSnapshot = qEnvironmentVariableIsSet("BTE_DATA_SNAPSHOT_ID");
+    const auto restore = qScopeGuard([&] {
+      const auto reset = [](const char *name, bool hadValue,
+                            const QByteArray &value) {
+        if (hadValue) {
+          qputenv(name, value);
+        } else {
+          qunsetenv(name);
+        }
+      };
+      reset("BTE_RESULT_STORE", hadResult, oldResult);
+      reset("BTE_DATA_STORE", hadData, oldData);
+      reset("BTE_DATA_SNAPSHOT_ID", hadSnapshot, oldSnapshot);
+    });
+    qputenv("BTE_RESULT_STORE",
+            QByteArray::fromStdString((root / "WindowResults").string()));
+    qputenv("BTE_DATA_STORE", QByteArray::fromStdString(dataStore.string()));
+    qputenv("BTE_DATA_SNAPSHOT_ID",
+            QByteArray::fromStdString(snapshot.value().snapshotId));
+    bte::app::MainWindow window;
+    auto *trading = window.findChild<bte::frontend::TradingTab *>("tradingTab");
+    auto *sharedSymbols = window.findChild<QComboBox *>("backtestSymbolCombo");
+    QVERIFY(trading && sharedSymbols);
+    if (sharedSymbols->findText("SYN") < 0) {
+      sharedSymbols->addItem("SYN");
+    }
+    sharedSymbols->setCurrentText("SYN");
+    auto *windowStart =
+        trading->findChild<QPushButton *>("tradingRandomDayButton");
+    auto *windowStep = trading->findChild<QPushButton *>("tradingStepButton");
+    QVERIFY(windowStart && windowStep);
+    window.show();
+    windowStart->click();
+    QVERIFY(
+        bte::test::waitUntil([windowStep] { return windowStep->isEnabled(); }));
+    const auto chooseClose = [&window](const QString &choice) {
+      QTimer::singleShot(0, &window, [choice] {
+        auto *dialog =
+            qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (dialog == nullptr) {
+          return;
+        }
+        for (auto *candidate : dialog->buttons()) {
+          if (candidate->text() == choice) {
+            candidate->click();
+            return;
+          }
+        }
+        dialog->reject();
+      });
+      return window.close();
+    };
+    QVERIFY(!chooseClose("Keep Editing"));
+    QVERIFY(window.isVisible());
+    QVERIFY(windowStep->isEnabled());
+    QVERIFY(chooseClose("End and Discard"));
+    QVERIFY(!window.isVisible());
+  }
   QComboBox symbols;
   bte::frontend::TradingTab tradingTab{resultStore, dataStore,
                                        snapshot.value().snapshotId};
@@ -575,7 +643,29 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   symbols.addItem("SYN");
   tradingTab.setSelectedSymbol("SYN");
   QVERIFY(start->isEnabled());
-  start->click();
+  tradingTab.openSavedSession({});
+  QCOMPARE(status->text(), QString{"Choose a symbol and start date."});
+  {
+    auto *pool = QThreadPool::globalInstance();
+    const auto oldMaximum = pool->maxThreadCount();
+    pool->setMaxThreadCount(1);
+    QSemaphore started;
+    QSemaphore resume;
+    auto blocker = QtConcurrent::run([&] {
+      started.release();
+      resume.acquire();
+    });
+    const auto cleanup = qScopeGuard([&] {
+      resume.release();
+      blocker.waitForFinished();
+      pool->setMaxThreadCount(oldMaximum);
+    });
+    QVERIFY(started.tryAcquire(1, 5000));
+    start->click();
+    tradingTab.openSavedSession("00000000000000000000000000000000");
+    QCOMPARE(status->text(),
+             QString{"Wait for the session to finish loading."});
+  }
   QVERIFY(bte::test::waitUntil(
       [status] { return status->text().startsWith("Another Backtest"); }));
   QVERIFY(!step->isEnabled());
@@ -586,6 +676,10 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   QVERIFY(!status->text().contains("2024"));
   symbols.addItem("OTHER");
   QVERIFY(!start->isEnabled());
+  tradingTab.setSelectedSymbol("OTHER");
+  QCOMPARE(
+      tradingTab.findChild<QComboBox *>("tradingSymbolCombo")->currentText(),
+      QString{"SYN"});
   buy->click();
   step->click();
   QVERIFY(close->isEnabled());
@@ -840,6 +934,7 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
     QVERIFY(action->isChecked());
     action->setChecked(false);
   }
+  actions.at(5)->setChecked(true);
   buy->click();
   QCOMPARE(orders->rowCount(), 2);
   QCOMPARE(orders->item(1, 4)->text(), QString{"Working"});
@@ -883,10 +978,16 @@ void MainWindowTest::tradingShowsProtectiveFillAndReopensBlindHistory() {
   button("tradingNewSessionButton")->click();
   selectedDate->click();
   QVERIFY(bte::test::waitUntil([step] { return step->isEnabled(); }));
+  QVERIFY(actions.at(5)->isChecked());
+  QVERIFY(tradingTab.findChild<QWidget *>("tradingIndicatorPaneRSI") !=
+          nullptr);
+  actions.at(5)->setChecked(false);
   tradingTab.openSavedSession(resultId);
   QVERIFY(status->text().startsWith("End the current session"));
   QVERIFY(step->isEnabled());
   QVERIFY(!chooseShutdown("Keep Editing"));
+  QVERIFY(step->isEnabled());
+  QVERIFY(!chooseShutdown("Dismiss"));
   QVERIFY(step->isEnabled());
   QVERIFY(!slot->tryAcquire(&symbols));
   QVERIFY(chooseShutdown("End and Save"));
