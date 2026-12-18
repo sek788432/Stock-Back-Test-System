@@ -114,23 +114,25 @@ target_include_directories(
 
 gtest_discover_tests(bte_engine_tests DISCOVERY_TIMEOUT 30)
 
-add_executable(
-  bte_trading_tests
-  Unit/Bindings/UnitTest_TradingIndicators.cpp)
+if(BTE_BUILD_QT_APP)
+  add_executable(
+    bte_trading_tests
+    Unit/Bindings/UnitTest_TradingIndicators.cpp)
 
-target_link_libraries(
-  bte_trading_tests
-  PRIVATE
-    bte::bindings
-    GTest::gtest_main)
+  target_link_libraries(
+    bte_trading_tests
+    PRIVATE
+      bte::bindings
+      GTest::gtest_main)
 
-target_include_directories(
-  bte_trading_tests
-  BEFORE
-  PRIVATE
-    "${googletest_SOURCE_DIR}/googletest/include")
+  target_include_directories(
+    bte_trading_tests
+    BEFORE
+    PRIVATE
+      "${googletest_SOURCE_DIR}/googletest/include")
 
-gtest_discover_tests(bte_trading_tests DISCOVERY_TIMEOUT 30)
+  gtest_discover_tests(bte_trading_tests DISCOVERY_TIMEOUT 30)
+endif()
 
 add_executable(
   bte_python_strategy_tests
