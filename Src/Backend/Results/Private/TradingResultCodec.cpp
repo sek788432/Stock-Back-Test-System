@@ -256,20 +256,16 @@ std::optional<std::int64_t> readSignedText(const Json &value) {
 }
 
 std::optional<std::uint64_t> readUnsigned(const Json &value) {
-  try {
-    if (value.is_number_unsigned()) {
-      return value.get<std::uint64_t>();
-    }
-    if (value.is_number_integer()) {
-      const auto signedValue = value.get<std::int64_t>();
-      return signedValue < 0 ? std::nullopt
-                             : std::optional<std::uint64_t>{
-                                   static_cast<std::uint64_t>(signedValue)};
-    }
-    return std::nullopt;
-  } catch (const nlohmann::json::exception &) {
-    return std::nullopt;
+  if (value.is_number_unsigned()) {
+    return value.get<std::uint64_t>();
   }
+  if (value.is_number_integer()) {
+    const auto signedValue = value.get<std::int64_t>();
+    return signedValue < 0 ? std::nullopt
+                           : std::optional<std::uint64_t>{
+                                 static_cast<std::uint64_t>(signedValue)};
+  }
+  return std::nullopt;
 }
 
 std::optional<OrderSide> parseSide(const Json &value) {
@@ -289,17 +285,13 @@ std::optional<OrderSide> parseSide(const Json &value) {
   return std::nullopt;
 }
 
+// Record decoders check the complete key set before reading fields.
 auto readIndex(const Json &value, const std::string_view key) {
-  return value.contains(key) ? readUnsigned(value.at(key))
-                             : std::optional<std::uint64_t>{};
+  return readUnsigned(value.at(key));
 }
 
 auto readNullableInteger(const Json &value, const std::string_view key,
                          bool &valid) {
-  if (!value.contains(key)) {
-    valid = false;
-    return std::optional<std::int64_t>{};
-  }
   if (value.at(key).is_null()) {
     return std::optional<std::int64_t>{};
   }
@@ -310,10 +302,6 @@ auto readNullableInteger(const Json &value, const std::string_view key,
 
 auto readNullableString(const Json &value, const std::string_view key,
                         bool &valid) {
-  if (!value.contains(key)) {
-    valid = false;
-    return std::optional<std::string>{};
-  }
   if (value.at(key).is_null()) {
     return std::optional<std::string>{};
   }
@@ -326,7 +314,7 @@ auto readNullableString(const Json &value, const std::string_view key,
 
 auto readRequiredString(const Json &value, const std::string_view key,
                         bool &valid) {
-  if (!value.contains(key) || !value.at(key).is_string()) {
+  if (!value.at(key).is_string()) {
     valid = false;
     return std::string{};
   }

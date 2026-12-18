@@ -647,6 +647,14 @@ TEST(TradingStartTest,
     expectPaused(trading.setProtection(8'000'000'000, std::nullopt));
     expectPaused(trading.advance());
     expectPaused(trading.end());
+    bte::results::testing::failNext(FailurePoint::recordTransaction);
+    const auto saveRetry = trading.save();
+    const auto consumed = !bte::results::testing::failurePending();
+    bte::results::testing::clearFailure();
+    ASSERT_TRUE(consumed);
+    EXPECT_FALSE(saveRetry.ok());
+    EXPECT_TRUE(trading.persistenceFailed());
+    EXPECT_FALSE(trading.snapshot().hasWorkingOrder);
   }
   const auto recovered = bte::bindings::openTradingSession(
       faultStore, root / "Data", interruptedId);

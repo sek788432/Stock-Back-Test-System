@@ -392,6 +392,30 @@ TEST(TradingExecutionTest, ShortCoverAndStopRejectUnrepresentableNotional) {
   }
 }
 
+TEST(TradingExecutionTest, UnrealizableTotalLossRollsBackShortMark) {
+  auto session = bte::engine::TradingExecution::start(
+      {makeFlatBar(1, 5'000.0), makeFlatBar(2, 5'000.0), makeFlatBar(3, 1.0),
+       makeFlatBar(4, 1.0), makeFlatBar(5, 9'000'000'000.0)},
+      0U, 9'000'000'000'000'000'000LL);
+  ASSERT_TRUE(session.ok());
+  auto &execution = *session.value();
+  ASSERT_TRUE(execution.buy(bte::engine::maximumStarterQuantityShares).ok());
+  ASSERT_TRUE(execution.advance().ok());
+  ASSERT_TRUE(execution.closePosition().ok());
+  ASSERT_TRUE(execution.advance().ok());
+  ASSERT_TRUE(execution.sellShort(1'000).ok());
+  ASSERT_TRUE(execution.advance().ok());
+  const auto before = execution.snapshot();
+  const auto failed = execution.advance();
+  ASSERT_FALSE(failed.ok());
+  EXPECT_EQ(execution.snapshot().currentBarIndex, before.currentBarIndex);
+  EXPECT_EQ(execution.snapshot().account.positionShares, -1'000);
+  EXPECT_EQ(execution.snapshot().account.cashMicrodollars,
+            before.account.cashMicrodollars);
+  EXPECT_EQ(execution.snapshot().realizedPnlMicrodollars,
+            before.realizedPnlMicrodollars);
+}
+
 TEST(TradingExecutionTest,
      UnrepresentableClosingMarkRollsBackAnOtherwiseFillableOrder) {
   auto execution = bte::engine::TradingExecution::start(

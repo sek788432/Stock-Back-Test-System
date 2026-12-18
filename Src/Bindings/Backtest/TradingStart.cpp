@@ -180,9 +180,6 @@ struct TradingSession::Impl final {
 
   [[nodiscard]] core::Result<void>
   append(std::vector<results::TradingRecord> records) {
-    if (!writer) {
-      return {};
-    }
     if (!records.empty()) {
       pendingBatches.push_back(std::move(records));
     }
