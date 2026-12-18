@@ -8,6 +8,7 @@
 #include "Bte/Strategy/SelectableStrategy.h"
 #include "Bte/Strategy/Strategy.h"
 
+#include <algorithm> // IWYU pragma: keep
 #include <chrono>
 #include <cstddef>
 #include <cstdint>

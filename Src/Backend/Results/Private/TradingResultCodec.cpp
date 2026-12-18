@@ -8,9 +8,12 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <functional> // IWYU pragma: keep
 #include <initializer_list>
+#include <iterator> // IWYU pragma: keep
 #include <limits>
 #include <map>
+#include <nlohmann/detail/input/json_sax.hpp> // IWYU pragma: keep
 #include <nlohmann/detail/json_ref.hpp>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>

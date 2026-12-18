@@ -24,7 +24,7 @@
 #include <QtWidgets/qmenu.h>
 
 #include <memory>
-#include <string>
+#include <string> // IWYU pragma: keep
 
 namespace bte::app {
 namespace {

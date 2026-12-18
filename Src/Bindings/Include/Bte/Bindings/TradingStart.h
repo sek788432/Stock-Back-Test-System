@@ -6,7 +6,7 @@
 #include "Bte/Results/ResultStore.h"  // IWYU pragma: export
 
 #include "Bte/Core/Cancellation.h"
-#include <chrono>
+#include <chrono> // IWYU pragma: keep
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>

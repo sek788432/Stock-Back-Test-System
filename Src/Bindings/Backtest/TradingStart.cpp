@@ -9,12 +9,13 @@
 #include <compare>
 #include <deque>
 #include <filesystem>
+#include <functional> // IWYU pragma: keep
 #include <initializer_list>
 #include <limits>
-#include <map>
+#include <map> // IWYU pragma: keep
 #include <random>
 #include <string>
-#include <string_view>
+#include <string_view> // IWYU pragma: keep
 #include <tuple>
 #include <utility>
 #include <vector>

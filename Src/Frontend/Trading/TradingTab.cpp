@@ -18,6 +18,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QFuture> // IWYU pragma: keep
 #include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -42,6 +43,7 @@
 #include <QtCore/qmetatype.h>
 #include <QtGlobal>
 #include <QtGui/qaction.h>
+#include <qflags.h> // IWYU pragma: keep
 
 #include <algorithm>
 #include <array>
@@ -49,14 +51,14 @@
 #include <cmath>
 #include <compare>
 #include <cstddef>
-#include <cstdlib>
+#include <cstdlib> // IWYU pragma: keep
 #include <filesystem>
 #include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
-#include <tuple>
+#include <tuple> // IWYU pragma: keep
 #include <unordered_map>
 #include <utility>
 #include <variant>

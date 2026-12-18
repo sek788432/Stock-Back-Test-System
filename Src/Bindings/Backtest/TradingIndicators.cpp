@@ -2,9 +2,11 @@
 
 #include "Bte/Indicators/StreamingIndicator.h"
 
+#include <algorithm> // IWYU pragma: keep
+#include <chrono>    // IWYU pragma: keep
 #include <compare>
 #include <optional>
-#include <string>
+#include <string> // IWYU pragma: keep
 #include <unordered_map>
 #include <utility>
 
