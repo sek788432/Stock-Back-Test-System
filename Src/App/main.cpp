@@ -6,6 +6,7 @@
 #include <QString>
 #include <QTimer>
 #include <QtCore/qcoreapplication.h>
+#include <qsystemdetection.h> // IWYU pragma: keep
 
 int main(int argc, char *argv[]) {
   QApplication app(argc, argv);
