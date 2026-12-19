@@ -30,6 +30,8 @@
 #include <QPointF>
 #include <QRectF>
 #include <QScatterSeries>
+#include <QSettings>
+#include <QSplitter>
 #include <QString>
 #include <QTimeZone>
 #include <QValueAxis>
@@ -112,6 +114,15 @@ protected:
 
   void mousePressEvent(QMouseEvent *event) override {
     const auto scenePos = mapToScene(event->pos());
+    if (event->button() == Qt::LeftButton) {
+      const auto protection = owner_.protectionLineAt(scenePos);
+      if (protection.has_value()) {
+        draggingProtectionIsStopLoss_ = protection;
+        emit owner_.protectionDragStarted();
+        event->accept();
+        return;
+      }
+    }
     if (event->button() == Qt::LeftButton &&
         chart()->plotArea().contains(scenePos)) {
       panning_ = true;
@@ -124,6 +135,12 @@ protected:
   }
 
   void mouseMoveEvent(QMouseEvent *event) override {
+    if (draggingProtectionIsStopLoss_.has_value()) {
+      owner_.updateProtectionPreview(draggingProtectionIsStopLoss_.value(),
+                                     mapToScene(event->pos()));
+      event->accept();
+      return;
+    }
     if (panning_) {
       const auto delta = event->pos() - lastPanPos_;
       owner_.panByPixels(-static_cast<double>(delta.x()));
@@ -137,6 +154,23 @@ protected:
   }
 
   void mouseReleaseEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::LeftButton &&
+        draggingProtectionIsStopLoss_.has_value()) {
+      const auto scenePosition = mapToScene(event->pos());
+      const auto isStopLoss = draggingProtectionIsStopLoss_.value();
+      draggingProtectionIsStopLoss_.reset();
+      if (chart()->plotArea().contains(scenePosition)) {
+        const auto price =
+            isStopLoss ? owner_.stopLossPrice_ : owner_.takeProfitPrice_;
+        if (price.has_value()) {
+          emit owner_.protectionPriceDropped(isStopLoss, price.value());
+        }
+      } else {
+        owner_.cancelProtectionPreview();
+      }
+      event->accept();
+      return;
+    }
     if (event->button() == Qt::LeftButton && panning_) {
       panning_ = false;
       unsetCursor();
@@ -144,6 +178,17 @@ protected:
       return;
     }
     QChartView::mouseReleaseEvent(event);
+  }
+
+  void keyPressEvent(QKeyEvent *event) override {
+    if (event->key() == Qt::Key_Escape &&
+        draggingProtectionIsStopLoss_.has_value()) {
+      draggingProtectionIsStopLoss_.reset();
+      owner_.cancelProtectionPreview();
+      event->accept();
+      return;
+    }
+    QChartView::keyPressEvent(event);
   }
 
   void leaveEvent(QEvent *event) override {
@@ -154,6 +199,7 @@ protected:
 
 private:
   QtChartsCandlestickView &owner_;
+  std::optional<bool> draggingProtectionIsStopLoss_;
   void updateCrosshair(const QPointF &scenePos) {
     const auto plot = chart()->plotArea();
     if (!plot.contains(scenePos)) {
@@ -179,6 +225,10 @@ private:
 };
 
 namespace {
+
+std::size_t blindBarOrdinal(const std::size_t index, const std::size_t start) {
+  return index >= start ? index - start + 1U : start - index;
+}
 
 qreal toEpochMilliseconds(const core::Timestamp timestamp) {
   return static_cast<qreal>(
@@ -251,7 +301,8 @@ public:
   }
 
   void append(const ChartMarker &marker, const qreal slot,
-              const double candleEdgePrice, QScatterSeries &series) {
+              const double candleEdgePrice, const QString &displayTime,
+              QScatterSeries &series) {
     const auto slotKey = static_cast<qint64>(slot);
     if (marker.isBuy) {
       const auto existing = buyEntryBySlot_.find(slotKey);
@@ -272,14 +323,10 @@ public:
     glyph->setData(1, slot);
     glyph->setZValue(10);
     glyph->hide();
-    glyph->setToolTip(
-        tr("%1 fill — %2 — Price: %3")
-            .arg(marker.isBuy ? tr("Buy ▲") : tr("Sell ▼"),
-                 QDateTime::fromMSecsSinceEpoch(
-                     static_cast<qint64>(toEpochMilliseconds(marker.timestamp)),
-                     QTimeZone::UTC)
-                     .toString(Qt::ISODate),
-                 QString::number(marker.price, 'g', 15)));
+    glyph->setToolTip(tr("%1 fill — %2 — Price: %3")
+                          .arg(marker.isBuy ? tr("Buy ▲") : tr("Sell ▼"),
+                               displayTime,
+                               QString::number(marker.price, 'g', 15)));
     auto leader = std::make_unique<QGraphicsLineItem>(&chart_);
     leader->setPen(QPen{series.color(), 1.0});
     leader->setData(0, "replayTradeLeader");
@@ -515,6 +562,8 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
           std::make_unique<QChartView>(volumeChart_, this).release()),
       candles_(std::make_unique<QCandlestickSeries>(chart_).release()),
       volume_(std::make_unique<QLineSeries>(volumeChart_).release()),
+      stopLossLine_(std::make_unique<QLineSeries>(chart_).release()),
+      takeProfitLine_(std::make_unique<QLineSeries>(chart_).release()),
       buyMarkers_(std::make_unique<QScatterSeries>(chart_).release()),
       sellMarkers_(std::make_unique<QScatterSeries>(chart_).release()),
       axisX_(std::make_unique<QDateTimeAxis>(chart_).release()),
@@ -533,6 +582,12 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   candles_->setCapsWidth(0.22);
   volume_->setName(tr("Volume"));
   volume_->setColor(QColor{70, 145, 181, 150});
+  stopLossLine_->setName(tr("Stop Loss"));
+  stopLossLine_->setPen(QPen{QColor{244, 63, 94}, 2.0, Qt::DashLine});
+  stopLossLine_->setObjectName("tradingStopLossLine");
+  takeProfitLine_->setName(tr("Take Profit"));
+  takeProfitLine_->setPen(QPen{QColor{52, 211, 153}, 2.0, Qt::DashLine});
+  takeProfitLine_->setObjectName("tradingTakeProfitLine");
   buyMarkers_->setObjectName("replayBuyMarkers");
   buyMarkers_->setName(tr("Buy ▲"));
   buyMarkers_->setColor(QColor{52, 211, 153});
@@ -550,6 +605,8 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   volumeChart_->addSeries(volume_);
   chart_->addSeries(buyMarkers_);
   chart_->addSeries(sellMarkers_);
+  chart_->addSeries(stopLossLine_);
+  chart_->addSeries(takeProfitLine_);
   chart_->legend()->setVisible(true);
   chart_->legend()->setLabelColor(QColor{198, 220, 239});
   chart_->setBackgroundBrush(QColor{6, 18, 28});
@@ -568,6 +625,12 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   buyMarkers_->attachAxis(axisY_);
   sellMarkers_->attachAxis(axisX_);
   sellMarkers_->attachAxis(axisY_);
+  stopLossLine_->attachAxis(axisX_);
+  stopLossLine_->attachAxis(axisY_);
+  takeProfitLine_->attachAxis(axisX_);
+  takeProfitLine_->attachAxis(axisY_);
+  stopLossLine_->setVisible(false);
+  takeProfitLine_->setVisible(false);
 
   axisX_->setFormat("yyyy-MM-dd hh:mm");
   volumeAxisX_->setFormat(axisX_->format());
@@ -605,6 +668,12 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   connect(axisX_, &QDateTimeAxis::rangeChanged, volumeAxisX_,
           [this](const QDateTime &minimum, const QDateTime &maximum) {
             volumeAxisX_->setRange(minimum, maximum);
+            const auto first = static_cast<double>(minimum.toMSecsSinceEpoch());
+            const auto last = static_cast<double>(maximum.toMSecsSinceEpoch());
+            for (const auto &[paneKey, pane] : indicatorPanes_) {
+              pane.axisX->setRange(first, last);
+              updateIndicatorPaneRange(paneKey);
+            }
             arrangeUtcTimeLabels();
           });
 
@@ -671,11 +740,12 @@ QtChartsCandlestickView::QtChartsCandlestickView(QWidget *parent)
   chartCanvasLayout->addWidget(emptyStateLabel_, 0, 0);
   priceStackLayout->addWidget(chartCanvas, 1);
 
-  auto *layout = std::make_unique<QVBoxLayout>(this).release();
-  layout->setContentsMargins(0, 0, 0, 0);
-  layout->setSpacing(0);
-  layout->addWidget(priceStack, 4);
-  layout->addWidget(volumeChartView_, 1);
+  priceStack_ = priceStack;
+  chartStackLayout_ = std::make_unique<QVBoxLayout>(this).release();
+  chartStackLayout_->setContentsMargins(0, 0, 0, 0);
+  chartStackLayout_->setSpacing(0);
+  chartStackLayout_->addWidget(priceStack_, 4);
+  chartStackLayout_->addWidget(volumeChartView_, 1);
 
   markerLayer_ = std::make_unique<TradeMarkerLayer>(*chart_, *axisX_, *axisY_);
   volumeBarLayer_ = std::make_unique<VolumeBarLayer>(
@@ -740,6 +810,317 @@ void QtChartsCandlestickView::setEmptyStateMessage(const QString &message) {
   updateAccessibleSummary();
 }
 
+void QtChartsCandlestickView::setBlindDateMask(
+    const bool enabled, const std::size_t startingBarIndex) {
+  blindDateMask_ = enabled;
+  blindStartingBarIndex_ =
+      bars_.empty() ? 0U : std::min(startingBarIndex, bars_.size() - 1U);
+  updateAccessibleSummary();
+  arrangeUtcTimeLabels();
+}
+
+void QtChartsCandlestickView::setProtectionPrices(
+    const std::optional<double> stopLoss,
+    const std::optional<double> takeProfit) {
+  stopLossPrice_ = stopLoss;
+  takeProfitPrice_ = takeProfit;
+  originalStopLossPrice_ = stopLoss;
+  originalTakeProfitPrice_ = takeProfit;
+  resetAxes();
+}
+
+void QtChartsCandlestickView::setIndicatorSeries(
+    std::string seriesId, std::string paneId, const QString &name,
+    const std::span<const QPointF> points,
+    const std::optional<std::pair<double, double>> fixedRange) {
+  removeIndicatorSeries(seriesId);
+  QChart *targetChart = chart_;
+  QAbstractAxis *targetAxisX = axisX_;
+  QValueAxis *targetAxisY = axisY_;
+  const auto paneKey = paneId;
+  if (paneId != "price") {
+    auto pane = indicatorPanes_.find(paneId);
+    if (pane == indicatorPanes_.end()) {
+      if (chartStackSplitter_ == nullptr) {
+        chartStackLayout_->removeWidget(priceStack_);
+        chartStackLayout_->removeWidget(volumeChartView_);
+        chartStackSplitter_ =
+            std::make_unique<QSplitter>(Qt::Vertical, this).release();
+        chartStackSplitter_->setObjectName("replayChartPaneSplitter");
+        chartStackSplitter_->setHandleWidth(4);
+        chartStackSplitter_->setChildrenCollapsible(false);
+        chartStackSplitter_->addWidget(priceStack_);
+        chartStackSplitter_->addWidget(volumeChartView_);
+        chartStackSplitter_->setStretchFactor(0, 4);
+        chartStackSplitter_->setStretchFactor(1, 1);
+        chartStackSplitter_->setSizes({640, 160});
+        connect(chartStackSplitter_, &QSplitter::splitterMoved, this,
+                [this](const int, const int) {
+                  const auto sizes = chartStackSplitter_->sizes();
+                  QSettings settings;
+                  for (auto index = 0; index < sizes.size(); ++index) {
+                    const auto *widget = chartStackSplitter_->widget(index);
+                    settings.setValue(QString{"Trading/ChartPaneSizes/%1"}.arg(
+                                          widget->objectName()),
+                                      sizes.at(index));
+                  }
+                });
+        chartStackLayout_->addWidget(chartStackSplitter_, 1);
+      }
+      auto *paneChart = std::make_unique<QChart>().release();
+      paneChart->setTitle(QString::fromStdString(paneId));
+      paneChart->setTitleBrush(QColor{198, 220, 239});
+      paneChart->setBackgroundBrush(QColor{6, 18, 28});
+      paneChart->setPlotAreaBackgroundBrush(QColor{7, 21, 33});
+      paneChart->setPlotAreaBackgroundVisible(true);
+      paneChart->setMargins(QMargins{0, 0, 110, 0});
+      paneChart->legend()->hide();
+      auto *paneAxisX = std::make_unique<QValueAxis>(paneChart).release();
+      auto *paneAxisY = std::make_unique<QValueAxis>(paneChart).release();
+      paneAxisX->setLabelsVisible(false);
+      paneAxisX->setGridLineColor(QColor{31, 51, 70});
+      paneAxisY->setLabelsColor(QColor{198, 220, 239});
+      paneAxisY->setGridLineColor(QColor{31, 51, 70});
+      paneChart->addAxis(paneAxisX, Qt::AlignBottom);
+      paneChart->addAxis(paneAxisY, Qt::AlignLeft);
+      auto *paneView = std::make_unique<QChartView>(paneChart, this).release();
+      paneView->setObjectName(
+          QString{"tradingIndicatorPane%1"}.arg(paneChart->title()));
+      paneView->setMinimumHeight(110);
+      paneView->setRenderHint(QPainter::Antialiasing);
+      paneView->setStyleSheet("background-color: #06121d; border: 0;");
+      paneView->setFrameShape(QFrame::NoFrame);
+      const auto paneIndex = chartStackSplitter_->indexOf(volumeChartView_);
+      chartStackSplitter_->insertWidget(paneIndex, paneView);
+      chartStackSplitter_->setStretchFactor(paneIndex, 1);
+      const IndicatorPaneState state{.chart = paneChart,
+                                     .view = paneView,
+                                     .axisX = paneAxisX,
+                                     .axisY = paneAxisY,
+                                     .fixedRange = fixedRange};
+      pane = indicatorPanes_.emplace(std::move(paneId), state).first;
+      auto sizes = chartStackSplitter_->sizes();
+      const QSettings settings;
+      bool hasSavedSize = false;
+      for (auto index = 0; index < sizes.size(); ++index) {
+        const auto *widget = chartStackSplitter_->widget(index);
+        const auto saved = settings.value(
+            QString{"Trading/ChartPaneSizes/%1"}.arg(widget->objectName()));
+        if (saved.isValid()) {
+          sizes[index] = saved.toInt();
+          hasSavedSize = true;
+        }
+      }
+      if (hasSavedSize) {
+        chartStackSplitter_->setSizes(sizes);
+      }
+      paneAxisX->setRange(
+          static_cast<double>(axisX_->min().toMSecsSinceEpoch()),
+          static_cast<double>(axisX_->max().toMSecsSinceEpoch()));
+    } else if (fixedRange.has_value()) {
+      pane->second.fixedRange = fixedRange;
+    }
+    targetChart = pane->second.chart;
+    targetAxisX = pane->second.axisX;
+    targetAxisY = pane->second.axisY;
+  }
+  auto *series = std::make_unique<QLineSeries>(targetChart).release();
+  series->setObjectName(QString::fromStdString(seriesId));
+  series->setName(name);
+  static const std::array<QColor, 8> colors{
+      QColor{96, 165, 250}, QColor{251, 191, 36},  QColor{192, 132, 252},
+      QColor{52, 211, 153}, QColor{248, 113, 113}, QColor{34, 211, 238},
+      QColor{251, 146, 60}, QColor{244, 114, 182}};
+  const auto colorIndex = indicatorSeries_.size() % colors.size();
+  series->setColor(colors.at(colorIndex));
+  series->setPen(QPen{series->color(), 1.6});
+  auto values = QList<QPointF>{};
+  values.reserve(static_cast<qsizetype>(points.size()));
+  for (const auto &point : points) {
+    values.append(point);
+  }
+  series->replace(values);
+  targetChart->addSeries(series);
+  series->attachAxis(targetAxisX);
+  series->attachAxis(targetAxisY);
+  indicatorSeries_.emplace(std::move(seriesId),
+                           IndicatorSeriesState{.series = series,
+                                                .paneId = paneKey == "price"
+                                                              ? std::string{}
+                                                              : paneKey});
+  if (targetChart != chart_) {
+    setIndicatorPaneVisible(paneKey, true);
+    updateIndicatorPaneRange(paneKey);
+  }
+}
+
+void QtChartsCandlestickView::appendIndicatorPoint(
+    const std::string_view seriesId, const QPointF &point) {
+  const auto found = indicatorSeries_.find(std::string{seriesId});
+  if (found == indicatorSeries_.end()) {
+    return;
+  }
+  found->second.series->append(point);
+  if (!found->second.paneId.empty()) {
+    const auto pane = indicatorPanes_.find(found->second.paneId);
+    if (pane != indicatorPanes_.end() && !pane->second.fixedRange.has_value() &&
+        point.x() >= pane->second.axisX->min() &&
+        point.x() <= pane->second.axisX->max()) {
+      auto minimum = pane->second.axisY->min();
+      auto maximum = pane->second.axisY->max();
+      if (point.y() < minimum || point.y() > maximum) {
+        const auto padding = std::max(1.0, std::fabs(point.y()) * 0.02);
+        pane->second.axisY->setRange(std::min(minimum, point.y() - padding),
+                                     std::max(maximum, point.y() + padding));
+      }
+    }
+  }
+}
+
+void QtChartsCandlestickView::removeIndicatorSeries(
+    const std::string_view seriesId) {
+  const auto found = indicatorSeries_.find(std::string{seriesId});
+  if (found == indicatorSeries_.end()) {
+    return;
+  }
+  const auto paneId = found->second.paneId;
+  auto *parentChart = found->second.series->chart();
+  auto removedSeries = std::unique_ptr<QLineSeries>{found->second.series};
+  parentChart->removeSeries(removedSeries.get());
+  removedSeries.reset();
+  indicatorSeries_.erase(found);
+  if (!paneId.empty()) {
+    const bool hasSeries = std::any_of(
+        indicatorSeries_.begin(), indicatorSeries_.end(),
+        [&paneId](const auto &entry) { return entry.second.paneId == paneId; });
+    if (!hasSeries) {
+      const auto pane = indicatorPanes_.find(paneId);
+      if (pane != indicatorPanes_.end()) {
+        pane->second.view->hide();
+        pane->second.view->setParent(nullptr);
+        auto removedView = std::unique_ptr<QChartView>{pane->second.view};
+        removedView.reset();
+        indicatorPanes_.erase(pane);
+      }
+    } else {
+      updateIndicatorPaneRange(paneId);
+    }
+  }
+}
+
+void QtChartsCandlestickView::setIndicatorPaneVisible(
+    const std::string_view paneId, const bool visible) {
+  const auto pane = indicatorPanes_.find(std::string{paneId});
+  if (pane != indicatorPanes_.end()) {
+    pane->second.view->setVisible(visible);
+  }
+}
+
+void QtChartsCandlestickView::updateIndicatorPaneRange(
+    const std::string &paneId) {
+  const auto pane = indicatorPanes_.find(paneId);
+  if (pane == indicatorPanes_.end()) {
+    return;
+  }
+  if (const auto range = pane->second.fixedRange; range.has_value()) {
+    pane->second.axisY->setRange(range->first, range->second);
+    return;
+  }
+  const auto minimumX = pane->second.axisX->min();
+  const auto maximumX = pane->second.axisX->max();
+  auto minimumY = std::numeric_limits<double>::max();
+  auto maximumY = std::numeric_limits<double>::lowest();
+  for (auto *series : pane->second.chart->series()) {
+    const auto *line = qobject_cast<QLineSeries *>(series);
+    if (line == nullptr) {
+      continue;
+    }
+    for (const auto &point : line->points()) {
+      if (point.x() >= minimumX && point.x() <= maximumX) {
+        minimumY = std::min(minimumY, point.y());
+        maximumY = std::max(maximumY, point.y());
+      }
+    }
+  }
+  if (!std::isfinite(minimumY) || !std::isfinite(maximumY)) {
+    return;
+  }
+  const auto padding = std::max(1.0, (maximumY - minimumY) * 0.08);
+  pane->second.axisY->setRange(minimumY - padding, maximumY + padding);
+}
+
+std::optional<bool>
+QtChartsCandlestickView::protectionLineAt(const QPointF &scenePosition) const {
+  if (!chart_->plotArea().contains(scenePosition) ||
+      chart_->plotArea().height() <= 0.0) {
+    return std::nullopt;
+  }
+  const auto yForPrice = [this](const double price) {
+    const auto range = axisY_->max() - axisY_->min();
+    return chart_->plotArea().bottom() -
+           (price - axisY_->min()) / range * chart_->plotArea().height();
+  };
+  const auto stopDistance =
+      stopLossPrice_.has_value()
+          ? std::fabs(scenePosition.y() - yForPrice(stopLossPrice_.value()))
+          : std::numeric_limits<double>::max();
+  const auto targetDistance =
+      takeProfitPrice_.has_value()
+          ? std::fabs(scenePosition.y() - yForPrice(takeProfitPrice_.value()))
+          : std::numeric_limits<double>::max();
+  if (std::min(stopDistance, targetDistance) > 8.0) {
+    return std::nullopt;
+  }
+  return stopDistance <= targetDistance;
+}
+
+void QtChartsCandlestickView::updateProtectionPreview(
+    const bool isStopLoss, const QPointF &scenePosition) {
+  const auto plot = chart_->plotArea();
+  if (!plot.contains(scenePosition) || plot.height() <= 0.0) {
+    return;
+  }
+  const auto fraction =
+      std::clamp((plot.bottom() - scenePosition.y()) / plot.height(), 0.0, 1.0);
+  const auto rawPrice =
+      axisY_->min() + fraction * (axisY_->max() - axisY_->min());
+  const auto snappedPrice = std::nearbyint(rawPrice * 100.0) / 100.0;
+  if (isStopLoss) {
+    stopLossPrice_ = snappedPrice;
+  } else {
+    takeProfitPrice_ = snappedPrice;
+  }
+  refreshProtectionSeries();
+  for (const auto &[paneId, pane] : indicatorPanes_) {
+    static_cast<void>(pane);
+    updateIndicatorPaneRange(paneId);
+  }
+}
+
+void QtChartsCandlestickView::cancelProtectionPreview() {
+  stopLossPrice_ = originalStopLossPrice_;
+  takeProfitPrice_ = originalTakeProfitPrice_;
+  refreshProtectionSeries();
+}
+
+void QtChartsCandlestickView::refreshProtectionSeries() {
+  const auto minimum = axisX_->min().toMSecsSinceEpoch();
+  const auto maximum = axisX_->max().toMSecsSinceEpoch();
+  const auto update = [minimum, maximum](QLineSeries &series,
+                                         const std::optional<double> price) {
+    if (!price.has_value()) {
+      series.clear();
+      series.setVisible(false);
+      return;
+    }
+    series.replace({QPointF{static_cast<qreal>(minimum), price.value()},
+                    QPointF{static_cast<qreal>(maximum), price.value()}});
+    series.setVisible(true);
+  };
+  update(*stopLossLine_, stopLossPrice_);
+  update(*takeProfitLine_, takeProfitPrice_);
+}
+
 void QtChartsCandlestickView::updateAccessibleSummary() {
   const auto reachedEnd = toSlotCoordinate(presentedBarCount_);
   const auto reachedCount = [reachedEnd](const std::vector<QPointF> &points) {
@@ -762,10 +1143,22 @@ void QtChartsCandlestickView::updateAccessibleSummary() {
   } else {
     emptyStateLabel_->setVisible(false);
     const auto &bar = bars_.at(presentedBarCount_ - 1);
-    const auto timestamp =
-        QDateTime::fromMSecsSinceEpoch(
-            static_cast<qint64>(toEpochMilliseconds(bar.ts)), QTimeZone::UTC)
-            .toString("yyyy-MM-dd HH:mm 'UTC'");
+    const auto timestamp = [&] {
+      if (blindDateMask_) {
+        const auto origin = std::chrono::floor<std::chrono::days>(
+            bars_.at(blindStartingBarIndex_).ts);
+        const auto current = std::chrono::floor<std::chrono::days>(bar.ts);
+        const auto relativeDay = (current - origin).count();
+        return tr("Day %1, bar %2")
+            .arg(relativeDay)
+            .arg(static_cast<qulonglong>(blindBarOrdinal(
+                presentedBarCount_ - 1U, blindStartingBarIndex_)));
+      }
+      return QDateTime::fromMSecsSinceEpoch(
+                 static_cast<qint64>(toEpochMilliseconds(bar.ts)),
+                 QTimeZone::UTC)
+          .toString("yyyy-MM-dd HH:mm 'UTC'");
+    }();
     const auto fillDescription = [this] {
       if (buyFillCount_ == 0U && sellFillCount_ == 0U) {
         return tr("Reached bars contain no buy or sell fills.");
@@ -798,6 +1191,15 @@ void QtChartsCandlestickView::updateAccessibleSummary() {
 
 void QtChartsCandlestickView::setBarWindow(
     const std::span<const core::Bar> visible) {
+  std::vector<std::string> indicatorIds;
+  indicatorIds.reserve(indicatorSeries_.size());
+  for (const auto &[seriesId, state] : indicatorSeries_) {
+    static_cast<void>(state);
+    indicatorIds.push_back(seriesId);
+  }
+  for (const auto &seriesId : indicatorIds) {
+    removeIndicatorSeries(seriesId);
+  }
   chartView_->resetWheelGesture();
   clearMarkers();
   candles_->clear();
@@ -899,12 +1301,21 @@ void QtChartsCandlestickView::arrangeUtcTimeLabels() {
                              : (visible.end - visible.first - 1) *
                                    static_cast<std::size_t>(index) /
                                    static_cast<std::size_t>(labelCount - 1));
-    label->setText(
-        QDateTime::fromMSecsSinceEpoch(
-            static_cast<qint64>(toEpochMilliseconds(bars_.at(slot).ts)),
-            QTimeZone::UTC)
-            .toString(format) +
-        " UTC");
+    if (blindDateMask_) {
+      const auto origin = std::chrono::floor<std::chrono::days>(
+          bars_.at(blindStartingBarIndex_).ts);
+      const auto relativeDay =
+          (std::chrono::floor<std::chrono::days>(bars_.at(slot).ts) - origin)
+              .count();
+      label->setText(tr("Day %1").arg(relativeDay));
+    } else {
+      label->setText(
+          QDateTime::fromMSecsSinceEpoch(
+              static_cast<qint64>(toEpochMilliseconds(bars_.at(slot).ts)),
+              QTimeZone::UTC)
+              .toString(format) +
+          " UTC");
+    }
     const auto center =
         volumeChart_->mapToPosition({toSlotCoordinate(slot), 0.0}, volume_).x();
     const auto textWidth = label->boundingRect().width();
@@ -939,12 +1350,30 @@ void QtChartsCandlestickView::appendMarkers(
     const auto barIndex =
         static_cast<std::size_t>(slot->second / slotIntervalMilliseconds);
     const auto &bar = bars_.at(barIndex);
+    const auto displayTime = [&] {
+      if (blindDateMask_) {
+        const auto origin = std::chrono::floor<std::chrono::days>(
+            bars_.at(blindStartingBarIndex_).ts);
+        const auto current = std::chrono::floor<std::chrono::days>(bar.ts);
+        const auto relativeDay = (current - origin).count();
+        const auto relativeBar =
+            blindBarOrdinal(barIndex, blindStartingBarIndex_);
+        return tr("Day %1 · Bar %2")
+            .arg(relativeDay)
+            .arg(static_cast<qulonglong>(relativeBar));
+      }
+      return QDateTime::fromMSecsSinceEpoch(
+                 static_cast<qint64>(toEpochMilliseconds(marker.timestamp)),
+                 QTimeZone::UTC)
+          .toString(Qt::ISODate);
+    }();
     auto *series = marker.isBuy ? buyMarkers_ : sellMarkers_;
     auto &cachedPoints =
         marker.isBuy ? cachedBuyMarkerPoints_ : cachedSellMarkerPoints_;
     cachedPoints.emplace_back(slot->second, marker.price);
     markerLayer_->append(marker, slot->second,
-                         marker.isBuy ? bar.low : bar.high, *series);
+                         marker.isBuy ? bar.low : bar.high, displayTime,
+                         *series);
   }
   updatePresentedMarkerSeries();
   markerLayer_->arrange();
@@ -1081,8 +1510,17 @@ void QtChartsCandlestickView::resetAxes() {
       maxVolume = std::max(maxVolume, bar.volume);
     }
 
+    const auto includeProtection = [&](const std::optional<double> price) {
+      if (price.has_value() && std::isfinite(*price) && *price > 0.0) {
+        minPrice = std::min(minPrice, *price);
+        maxPrice = std::max(maxPrice, *price);
+      }
+    };
+    includeProtection(stopLossPrice_);
+    includeProtection(takeProfitPrice_);
+
     // Reserve the glyph, its wick gap, and one pixel for rounding. Only visible
-    // candle prices determine this display range, never fills.
+    // candle and protective prices determine this display range, never fills.
     const auto priceSpan = maxPrice - minPrice;
     const auto maximumPixelPadding = priceSpan * 0.5;
     const auto availablePixelHeight = std::max(
@@ -1106,6 +1544,7 @@ void QtChartsCandlestickView::resetAxes() {
   volumeBarLayer_->arrange();
   markerLayer_->arrange();
   updateFutureDataMasks();
+  refreshProtectionSeries();
 }
 
 void QtChartsCandlestickView::updatePresentedMarkerSeries() {

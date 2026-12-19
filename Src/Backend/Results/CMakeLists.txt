@@ -5,6 +5,8 @@ add_library(
     Include/Bte/Results/ReproducibilityCoordinator.h
     Include/Bte/Results/ReproducibilityStore.h
     Private/ResultStore.cpp
+    Private/TradingResultCodec.cpp
+    Private/TradingResultCodec.h
     Private/ResultProvenanceCodec.cpp
     Private/ResultProvenanceCodec.h
     Private/ResultCatalogSummaryIndex.cpp

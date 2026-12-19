@@ -15,6 +15,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace bte::results {
@@ -110,6 +111,157 @@ struct ResultCapabilities {
   bool operator==(const ResultCapabilities &) const = default;
 };
 
+enum class TradingStartMode : std::uint8_t {
+  selectedDate,
+  randomDayBlind,
+};
+
+struct TradingDescriptor final {
+  std::uint32_t modeVersion = 1;
+  TradingStartMode startMode = TradingStartMode::selectedDate;
+  std::uint64_t resolvedStartBarIndex = 0;
+  core::Timestamp resolvedStartTimestamp;
+  std::int64_t initialCapitalMicrodollars = 0;
+  std::string executionTimeframe = "ohlcv-1h";
+  std::string pricePolicy = "retail-zero-fee-1bp-adverse";
+  std::string numericPolicy = "fixed-point-v1";
+
+  bool operator==(const TradingDescriptor &) const = default;
+};
+
+enum class TradingActionKind : std::uint8_t {
+  buyShares,
+  buyCashPercent,
+  sellShortShares,
+  sellShortCashPercent,
+  cancelOrder,
+  closePosition,
+  setProtection,
+  removeProtection,
+  endSession,
+};
+
+struct TradingActionRecord final {
+  std::uint64_t actionOrdinal = 0;
+  std::uint64_t sourceBarIndex = 0;
+  std::uint64_t effectiveBarIndex = 0;
+  TradingActionKind kind = TradingActionKind::buyShares;
+  std::optional<std::string> orderId;
+  std::optional<OrderSide> side;
+  std::optional<std::int64_t> quantityShares;
+  std::optional<std::int32_t> percentBasisPoints = std::nullopt;
+  std::optional<std::int64_t> stopLossNanodollars;
+  std::optional<std::int64_t> takeProfitNanodollars;
+
+  bool operator==(const TradingActionRecord &) const = default;
+};
+
+enum class TradingOrderRole : std::uint8_t {
+  entry,
+  discretionaryExit,
+  stopLoss,
+  takeProfit,
+};
+
+enum class TradingOrderType : std::uint8_t { market, stop, limit };
+enum class TradingOrderStatus : std::uint8_t {
+  working,
+  filled,
+  canceled,
+  rejected,
+};
+
+struct TradingOrderRecord final {
+  std::string orderId;
+  std::uint64_t revision = 0;
+  std::optional<std::string> ocoGroupId = std::nullopt;
+  std::optional<std::string> replacesOrderId;
+  TradingOrderRole role = TradingOrderRole::entry;
+  OrderSide side = OrderSide::none;
+  TradingOrderType type = TradingOrderType::market;
+  std::optional<std::int64_t> quantityShares;
+  std::uint64_t activationBarIndex = 0;
+  TradingOrderStatus status = TradingOrderStatus::working;
+  std::optional<std::string> reason;
+
+  bool operator==(const TradingOrderRecord &) const = default;
+};
+
+enum class TradingFillReason : std::uint8_t {
+  nextBarOpen,
+  stopOpenGap,
+  stopTouch,
+  targetOpenGap,
+  targetTouch,
+};
+
+struct TradingFillRecord final {
+  std::string fillId;
+  std::string orderId;
+  std::uint64_t sourceBarIndex = 0;
+  OrderSide side = OrderSide::none;
+  std::int64_t quantityShares = 0;
+  std::int64_t priceNanodollars = 0;
+  std::int64_t notionalMicrodollars = 0;
+  std::int64_t feeMicrodollars = 0;
+  std::int64_t slippageMicrodollars = 0;
+  TradingFillReason reason = TradingFillReason::nextBarOpen;
+
+  bool operator==(const TradingFillRecord &) const = default;
+};
+
+struct TradingPortfolioRecord final {
+  std::uint64_t sourceBarIndex = 0;
+  std::int64_t cashMicrodollars = 0;
+  std::int64_t positionShares = 0;
+  std::int64_t openBasisMicrodollars = 0;
+  std::int64_t markPriceNanodollars = 0;
+  std::int64_t marketValueMicrodollars = 0;
+  std::int64_t equityMicrodollars = 0;
+  std::int64_t realizedPnlMicrodollars = 0;
+  std::int64_t unrealizedPnlMicrodollars = 0;
+  std::int64_t totalPnlMicrodollars = 0;
+  std::int64_t returnPartsPerBillion = 0;
+
+  bool operator==(const TradingPortfolioRecord &) const = default;
+};
+
+struct TradingWarningRecord final {
+  std::uint64_t sourceBarIndex = 0;
+  std::string code;
+  std::string text;
+
+  bool operator==(const TradingWarningRecord &) const = default;
+};
+
+enum class TradingTerminalReason : std::uint8_t {
+  userEnded,
+  dataExhausted,
+  interrupted,
+  canceled,
+  failed,
+};
+
+struct TradingTerminalRecord final {
+  TradingTerminalReason reason = TradingTerminalReason::failed;
+  std::uint64_t finalBarIndex = 0;
+
+  bool operator==(const TradingTerminalRecord &) const = default;
+};
+
+using TradingRecordPayload =
+    std::variant<TradingActionRecord, TradingOrderRecord, TradingFillRecord,
+                 TradingPortfolioRecord, TradingWarningRecord,
+                 TradingTerminalRecord>;
+
+struct TradingRecord final {
+  std::uint64_t sequence = 0;
+  core::Timestamp timestamp;
+  TradingRecordPayload payload;
+
+  bool operator==(const TradingRecord &) const = default;
+};
+
 struct RunDescriptor {
   std::int64_t schemaVersion = 2;
   std::vector<std::string> universe;
@@ -119,6 +271,7 @@ struct RunDescriptor {
   std::string strategyHash;
   data::DataSelectionIdentity dataSelection;
   ResultProvenance provenance{};
+  std::optional<TradingDescriptor> trading = std::nullopt;
 
   bool operator==(const RunDescriptor &) const = default;
 };
@@ -194,6 +347,8 @@ struct OpenedResult {
   FinalSummary summary;
   ResultCapabilities capabilities;
   std::optional<MigrationSourceIdentity> migratedFrom;
+  std::optional<TradingDescriptor> trading = std::nullopt;
+  std::vector<TradingRecord> tradingRecords;
 };
 
 struct OpenedResultWithData {
@@ -233,6 +388,9 @@ public:
   [[nodiscard]] const std::string &resultId() const noexcept;
   [[nodiscard]] core::Result<void>
   append(const std::vector<CanonicalRecord> &records);
+  [[nodiscard]] core::Result<void>
+  appendTradingRecords(const std::string &requestId,
+                       const std::vector<TradingRecord> &records);
   [[nodiscard]] core::Result<FinalizedResult>
   finalizeDraft(RunStatus status, const FinalSummary &summary,
                 const std::string &terminalReason = {});
@@ -304,6 +462,9 @@ public:
   [[nodiscard]] core::Result<OpenedResultWithData>
   openResultWithData(const std::string &resultId,
                      const core::CancellationToken &cancellation = {}) const;
+  [[nodiscard]] core::Result<OpenedResultWithData>
+  openDraftWithData(const std::string &resultId,
+                    const core::CancellationToken &cancellation = {}) const;
   [[nodiscard]] core::Result<FinalizedResult>
   importResult(const std::filesystem::path &source) const;
   [[nodiscard]] core::Result<FinalizedResult>

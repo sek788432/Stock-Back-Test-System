@@ -115,6 +115,9 @@ core::Result<std::int64_t> checkedAdd(const std::int64_t left,
   if (right > 0 && left > std::numeric_limits<std::int64_t>::max() - right) {
     return invalidArgument("accounting value exceeds the supported range");
   }
+  if (right < 0 && left < std::numeric_limits<std::int64_t>::min() - right) {
+    return invalidArgument("accounting value exceeds the supported range");
+  }
   return left + right;
 }
 
@@ -424,21 +427,28 @@ core::Result<void> updatePortfolioMark(BacktestResult &result,
                                        const std::int64_t close) {
   result.finalPriceNanodollars = close;
   result.marketValueMicrodollars = 0;
-  if (result.positionShares > 0) {
-    const auto marketValue = moneyForWholeShares(close, result.positionShares);
+  if (result.positionShares != 0) {
+    const auto quantity = result.positionShares > 0 ? result.positionShares
+                                                    : -result.positionShares;
+    const auto marketValue = moneyForWholeShares(close, quantity);
     if (!marketValue.ok()) {
       return marketValue.error();
     }
-    result.marketValueMicrodollars = marketValue.value();
+    result.marketValueMicrodollars =
+        result.positionShares > 0 ? marketValue.value() : -marketValue.value();
   }
   const auto equity =
       checkedAdd(result.cashMicrodollars, result.marketValueMicrodollars);
   if (!equity.ok()) {
     return equity.error();
   }
+  const auto pnl =
+      checkedAdd(equity.value(), -result.initialCapitalMicrodollars);
+  if (!pnl.ok()) {
+    return pnl.error();
+  }
   result.equityMicrodollars = equity.value();
-  result.pnlMicrodollars =
-      result.equityMicrodollars - result.initialCapitalMicrodollars;
+  result.pnlMicrodollars = pnl.value();
   return {};
 }
 
@@ -1504,6 +1514,657 @@ core::Result<RecordedBacktestOutcome> runBacktestAndRecord(
   }
   const auto ignored = execution.value()->runToCompletion(cancellation);
   return execution.value()->finalizeRecorded();
+}
+
+} // namespace bte::engine
+
+namespace bte::engine {
+namespace {
+
+struct TradingBarPrices final {
+  std::int64_t open = 0;
+  std::int64_t high = 0;
+  std::int64_t low = 0;
+};
+
+struct TradingPendingOrder final {
+  BacktestOrderSide side = BacktestOrderSide::buy;
+  std::int64_t quantityShares = 0;
+  std::int64_t reservationMicrodollars = 0;
+};
+
+} // namespace
+
+struct TradingExecution::Impl final {
+  std::vector<core::Bar> bars;
+  BacktestResult account;
+  std::size_t currentBarIndex = 0;
+  std::int64_t openBasisMicrodollars = 0;
+  std::int64_t realizedPnlMicrodollars = 0;
+  std::optional<TradingPendingOrder> pendingOrder;
+  std::optional<std::int64_t> stopLossNanodollars;
+  std::optional<std::int64_t> takeProfitNanodollars;
+  std::size_t protectionActivationBar = 0;
+  bool protectionAmbiguityWarning = false;
+  bool lastOrderRejectedInsufficientCash = false;
+  [[nodiscard]] core::Result<void> realizeSale(const BacktestFill &fill);
+  [[nodiscard]] core::Result<std::optional<results::TradingFillReason>>
+  applyProtection(const core::Bar &bar, std::size_t nextIndex);
+  [[nodiscard]] core::Result<std::optional<results::TradingFillReason>>
+  applyShortProtection(const core::Bar &bar, const TradingBarPrices &prices);
+  [[nodiscard]] core::Result<bool> applyMarketOrder(const core::Bar &bar);
+  [[nodiscard]] core::Result<bool>
+  applyShortMarketOrder(const core::Bar &bar, const TradingPendingOrder &order,
+                        std::int64_t open, bool shortEntry);
+  [[nodiscard]] core::Result<void> enforceTargetPrice(BacktestFill &fill,
+                                                      std::int64_t level);
+  std::string terminalReason;
+};
+
+TradingExecution::TradingExecution(std::unique_ptr<Impl> impl)
+    : impl_{std::move(impl)} {}
+
+TradingExecution::~TradingExecution() = default;
+
+core::Result<std::unique_ptr<TradingExecution>>
+TradingExecution::start(std::vector<core::Bar> bars,
+                        const std::size_t startBarIndex,
+                        const std::int64_t initialCapitalMicrodollars) {
+  if (bars.empty() || startBarIndex >= bars.size() ||
+      initialCapitalMicrodollars <= 0) {
+    return invalidArgument("Simulated Trading start configuration is invalid");
+  }
+  for (std::size_t index = 0; index < bars.size(); ++index) {
+    if (!bars[index].isValid() ||
+        (index > 0U && bars[index - 1U].ts >= bars[index].ts)) {
+      return invalidArgument(
+          "Simulated Trading bars must be valid and strictly chronological");
+    }
+  }
+  auto price = checkedPriceNanodollars(bars[startBarIndex].close);
+  if (!price.ok()) {
+    return price.error();
+  }
+  auto impl = std::make_unique<Impl>();
+  impl->bars = std::move(bars);
+  impl->currentBarIndex = startBarIndex;
+  impl->account.initialCapitalMicrodollars = initialCapitalMicrodollars;
+  impl->account.cashMicrodollars = initialCapitalMicrodollars;
+  impl->account.equityMicrodollars = initialCapitalMicrodollars;
+  impl->account.finalPriceNanodollars = price.value();
+  impl->account.status = results::RunStatus::running;
+  impl->account.barsProcessed = startBarIndex + 1U;
+  return std::make_unique<TradingExecution>(std::move(impl));
+}
+
+core::Result<void> TradingExecution::buy(const std::int64_t quantityShares) {
+  if (impl_->account.status != results::RunStatus::running ||
+      impl_->pendingOrder.has_value() || impl_->account.positionShares != 0) {
+    return invalidArgument(
+        "Simulated Trading buy is unavailable in this state");
+  }
+  if (quantityShares <= 0 || quantityShares > maximumStarterQuantityShares) {
+    return invalidArgument(
+        "Simulated Trading quantity is outside the supported range");
+  }
+  if (impl_->currentBarIndex + 1U >= impl_->bars.size()) {
+    return core::makeError(core::ErrorCode::dataUnavailable,
+                           "Simulated Trading has no later bar for this order");
+  }
+  const auto estimatedFillPrice =
+      buyPriceWithDefaultSlippage(impl_->account.finalPriceNanodollars);
+  if (!estimatedFillPrice.ok()) {
+    return estimatedFillPrice.error();
+  }
+  const auto estimatedCost =
+      moneyForWholeShares(estimatedFillPrice.value(), quantityShares);
+  if (!estimatedCost.ok()) {
+    return estimatedCost.error();
+  }
+  if (estimatedCost.value() > impl_->account.cashMicrodollars) {
+    return core::makeError(
+        core::ErrorCode::insufficientCash,
+        "Simulated Trading buy exceeds available cash estimate");
+  }
+  impl_->pendingOrder =
+      TradingPendingOrder{.side = BacktestOrderSide::buy,
+                          .quantityShares = quantityShares,
+                          .reservationMicrodollars = estimatedCost.value()};
+  return {};
+}
+
+core::Result<void>
+TradingExecution::sellShort(const std::int64_t quantityShares) {
+  if (impl_->account.status != results::RunStatus::running ||
+      impl_->pendingOrder.has_value() || impl_->account.positionShares != 0) {
+    return invalidArgument("Simulated Trading short sale is unavailable");
+  }
+  if (quantityShares <= 0 || quantityShares > maximumStarterQuantityShares) {
+    return invalidArgument(
+        "Simulated Trading quantity is outside the supported range");
+  }
+  if (impl_->currentBarIndex + 1U >= impl_->bars.size()) {
+    return core::makeError(core::ErrorCode::dataUnavailable,
+                           "Simulated Trading has no later bar for this order");
+  }
+  const auto price =
+      buyPriceWithDefaultSlippage(impl_->account.finalPriceNanodollars);
+  if (!price.ok()) {
+    return price.error();
+  }
+  const auto margin = moneyForWholeShares(price.value(), quantityShares);
+  if (!margin.ok()) {
+    return margin.error();
+  }
+  if (margin.value() > impl_->account.cashMicrodollars) {
+    return core::makeError(
+        core::ErrorCode::insufficientCash,
+        "Simulated Trading short sale exceeds available margin");
+  }
+  impl_->pendingOrder =
+      TradingPendingOrder{.side = BacktestOrderSide::sell,
+                          .quantityShares = quantityShares,
+                          .reservationMicrodollars = margin.value()};
+  return {};
+}
+
+namespace {
+core::Result<std::int64_t>
+sharesForCashPercent(const BacktestResult &account,
+                     const std::int32_t percentBasisPoints) {
+  if (percentBasisPoints < 1 || percentBasisPoints > 10'000) {
+    return invalidArgument(
+        "Simulated Trading cash percentage must be between 0.01% and 100.00%");
+  }
+  const auto cash = account.cashMicrodollars;
+  if (cash <= 0) {
+    return invalidArgument("Simulated Trading has no cash available");
+  }
+  const auto budget = (cash / 10'000) * percentBasisPoints +
+                      (cash % 10'000) * percentBasisPoints / 10'000;
+  const auto price = buyPriceWithDefaultSlippage(account.finalPriceNanodollars);
+  if (!price.ok()) {
+    return price.error();
+  }
+  std::int64_t low = 0;
+  std::int64_t high = maximumStarterQuantityShares;
+  while (low < high) {
+    const auto midpoint = low + (high - low + 1) / 2;
+    const auto cost = moneyForWholeShares(price.value(), midpoint);
+    if (cost.ok() && cost.value() <= budget) {
+      low = midpoint;
+    } else {
+      high = midpoint - 1;
+    }
+  }
+  if (low == 0) {
+    return invalidArgument(
+        "Simulated Trading cash percentage rounds to zero shares");
+  }
+  return low;
+}
+} // namespace
+
+core::Result<void>
+TradingExecution::buyByCashPercent(const std::int32_t percentBasisPoints) {
+  const auto quantity =
+      sharesForCashPercent(impl_->account, percentBasisPoints);
+  if (!quantity.ok()) {
+    return quantity.error();
+  }
+  return buy(quantity.value());
+}
+
+core::Result<void> TradingExecution::sellShortByCashPercent(
+    const std::int32_t percentBasisPoints) {
+  const auto quantity =
+      sharesForCashPercent(impl_->account, percentBasisPoints);
+  if (!quantity.ok()) {
+    return quantity.error();
+  }
+  return sellShort(quantity.value());
+}
+
+core::Result<void> TradingExecution::cancelWorkingOrder() {
+  if (!impl_->pendingOrder.has_value()) {
+    return invalidArgument("Simulated Trading has no working order to cancel");
+  }
+  impl_->pendingOrder.reset();
+  return {};
+}
+
+core::Result<void> TradingExecution::closePosition() {
+  if (impl_->account.status != results::RunStatus::running ||
+      impl_->pendingOrder.has_value() || impl_->account.positionShares == 0) {
+    return invalidArgument(
+        "Simulated Trading close is unavailable in this state");
+  }
+  impl_->pendingOrder = TradingPendingOrder{
+      .side = impl_->account.positionShares > 0 ? BacktestOrderSide::sell
+                                                : BacktestOrderSide::buy,
+      .quantityShares = impl_->account.positionShares > 0
+                            ? impl_->account.positionShares
+                            : -impl_->account.positionShares,
+      .reservationMicrodollars = 0};
+  return {};
+}
+
+core::Result<void> TradingExecution::setProtection(
+    const std::optional<std::int64_t> stopLossNanodollars,
+    const std::optional<std::int64_t> takeProfitNanodollars) {
+  if (impl_->account.status != results::RunStatus::running ||
+      impl_->account.positionShares == 0 || impl_->pendingOrder.has_value()) {
+    return invalidArgument("Simulated Trading protection requires an open "
+                           "position and no pending order");
+  }
+  if (!stopLossNanodollars.has_value() && !takeProfitNanodollars.has_value()) {
+    impl_->stopLossNanodollars.reset();
+    impl_->takeProfitNanodollars.reset();
+    impl_->protectionActivationBar = impl_->currentBarIndex + 1U;
+    return {};
+  }
+  const auto close = impl_->account.finalPriceNanodollars;
+  const auto validPrice = [](const std::optional<std::int64_t> price) {
+    return !price.has_value() || price.value() > 0;
+  };
+  const bool isLong = impl_->account.positionShares > 0;
+  if (!validPrice(stopLossNanodollars) || !validPrice(takeProfitNanodollars) ||
+      (stopLossNanodollars.has_value() &&
+       (isLong ? stopLossNanodollars.value() >= close
+               : stopLossNanodollars.value() <= close)) ||
+      (takeProfitNanodollars.has_value() &&
+       (isLong ? takeProfitNanodollars.value() <= close
+               : takeProfitNanodollars.value() >= close))) {
+    return invalidArgument(
+        "Simulated Trading stop and target prices are invalid");
+  }
+  impl_->stopLossNanodollars = stopLossNanodollars;
+  impl_->takeProfitNanodollars = takeProfitNanodollars;
+  impl_->protectionActivationBar = impl_->currentBarIndex + 1U;
+  impl_->protectionAmbiguityWarning = false;
+  return {};
+}
+
+core::Result<void>
+TradingExecution::Impl::realizeSale(const BacktestFill &fill) {
+  const auto realized = fill.amountMicrodollars - openBasisMicrodollars;
+  const auto accumulated = checkedAdd(realizedPnlMicrodollars, realized);
+  if (!accumulated.ok()) {
+    return accumulated.error();
+  }
+  realizedPnlMicrodollars = accumulated.value();
+  openBasisMicrodollars = 0;
+  return {};
+}
+
+core::Result<void>
+TradingExecution::Impl::enforceTargetPrice(BacktestFill &fill,
+                                           const std::int64_t level) {
+  const auto proceeds =
+      moneyForWholeShares(level - fill.priceNanodollars, fill.quantityShares);
+  if (!proceeds.ok()) {
+    return proceeds.error();
+  }
+  const auto cash = checkedAdd(account.cashMicrodollars, proceeds.value());
+  const auto amount = checkedAdd(fill.amountMicrodollars, proceeds.value());
+  if (!cash.ok() || !amount.ok()) {
+    return invalidArgument("Simulated Trading target proceeds overflow");
+  }
+  account.cashMicrodollars = cash.value();
+  fill.priceNanodollars = level;
+  fill.amountMicrodollars = amount.value();
+  return {};
+}
+
+namespace {
+struct ProtectionFillPrices final {
+  std::int64_t open = 0;
+  std::int64_t stop = 0;
+  std::int64_t target = 0;
+};
+
+constexpr results::TradingFillReason
+protectiveFillReason(bool stopTouched, const ProtectionFillPrices &prices) {
+  using FillReason = results::TradingFillReason;
+  if (stopTouched) {
+    return prices.open <= prices.stop ? FillReason::stopOpenGap
+                                      : FillReason::stopTouch;
+  }
+  return prices.open >= prices.target ? FillReason::targetOpenGap
+                                      : FillReason::targetTouch;
+}
+} // namespace
+
+core::Result<std::optional<results::TradingFillReason>>
+TradingExecution::Impl::applyShortProtection(const core::Bar &bar,
+                                             const TradingBarPrices &prices) {
+  using FillReason = results::TradingFillReason;
+  const auto stop = stopLossNanodollars.value_or(0);
+  const auto target = takeProfitNanodollars.value_or(0);
+  const bool stopTouched = stop > 0 && prices.high >= stop;
+  const bool targetTouched = target > 0 && prices.low <= target;
+  if (!stopTouched && !targetTouched) {
+    return std::optional<FillReason>{};
+  }
+  protectionAmbiguityWarning = stopTouched && targetTouched &&
+                               prices.open < stop && prices.open > target;
+  const auto trigger =
+      stopTouched ? std::max(prices.open, stop) : std::min(prices.open, target);
+  const auto slipped = buyPriceWithDefaultSlippage(trigger);
+  if (!slipped.ok()) {
+    return slipped.error();
+  }
+  const auto price =
+      stopTouched ? slipped.value() : std::min(slipped.value(), target);
+  const auto quantity = -account.positionShares;
+  const auto amount = moneyForWholeShares(price, quantity);
+  if (!amount.ok()) {
+    return amount.error();
+  }
+  const auto cash = checkedAdd(account.cashMicrodollars, -amount.value());
+  const auto realized = checkedAdd(realizedPnlMicrodollars,
+                                   openBasisMicrodollars - amount.value());
+  if (!cash.ok() || !realized.ok()) {
+    return invalidArgument("Simulated Trading protective cover overflows");
+  }
+  account.cashMicrodollars = cash.value();
+  account.positionShares = 0;
+  realizedPnlMicrodollars = realized.value();
+  openBasisMicrodollars = 0;
+  recordFill(account, {.timestamp = bar.ts,
+                       .side = BacktestOrderSide::buy,
+                       .quantityShares = quantity,
+                       .priceNanodollars = price,
+                       .amountMicrodollars = amount.value()});
+  stopLossNanodollars.reset();
+  takeProfitNanodollars.reset();
+  pendingOrder.reset();
+  if (stopTouched) {
+    return std::optional{prices.open >= stop ? FillReason::stopOpenGap
+                                             : FillReason::stopTouch};
+  }
+  return std::optional{prices.open <= target ? FillReason::targetOpenGap
+                                             : FillReason::targetTouch};
+}
+
+core::Result<std::optional<results::TradingFillReason>>
+TradingExecution::Impl::applyProtection(const core::Bar &bar,
+                                        const std::size_t nextIndex) {
+  using FillReason = results::TradingFillReason;
+  if (account.positionShares == 0 || nextIndex < protectionActivationBar) {
+    return std::optional<FillReason>{};
+  }
+  const auto open = checkedPriceNanodollars(bar.open);
+  const auto high = checkedPriceNanodollars(bar.high);
+  const auto low = checkedPriceNanodollars(bar.low);
+  if (!open.ok() || !high.ok() || !low.ok()) {
+    return invalidArgument("Simulated Trading protection bar is invalid");
+  }
+  const auto stop = stopLossNanodollars.value_or(0);
+  const auto target = takeProfitNanodollars.value_or(0);
+  if (account.positionShares < 0) {
+    return applyShortProtection(
+        bar, {.open = open.value(), .high = high.value(), .low = low.value()});
+  }
+  const auto stopTouched =
+      stop > 0 && std::min(open.value(), low.value()) <= stop;
+  const auto targetTouched =
+      target > 0 && std::max(open.value(), high.value()) >= target;
+  if (!stopTouched && !targetTouched) {
+    return std::optional<FillReason>{};
+  }
+  protectionAmbiguityWarning = stopTouched && targetTouched &&
+                               open.value() > stop && open.value() < target;
+  auto orderOpen = stopTouched ? std::min(open.value(), stop) : open.value();
+  if (!stopTouched && orderOpen < target) {
+    const auto slippage =
+        target / slippageDivisor + (target % slippageDivisor == 0 ? 0 : 1);
+    const auto adjusted = checkedAdd(target, slippage);
+    if (!adjusted.ok()) {
+      return adjusted.error();
+    }
+    orderOpen = adjusted.value();
+  }
+  const auto execution = executePendingOrder(
+      BacktestOrderSide::sell, account, bar, account.positionShares, orderOpen);
+  if (!execution.ok()) {
+    return execution.error();
+  }
+  auto fill = execution.value().fill;
+  if (!fill.has_value()) {
+    return core::makeError(
+        core::ErrorCode::internal,
+        "Simulated Trading protection did not produce a fill");
+  }
+  if (!stopTouched && fill->priceNanodollars < target) {
+    const auto adjusted = enforceTargetPrice(*fill, target);
+    if (!adjusted.ok()) {
+      return adjusted.error();
+    }
+  }
+  recordFill(account, *fill);
+  const auto realized = realizeSale(*fill);
+  if (!realized.ok()) {
+    return realized.error();
+  }
+  stopLossNanodollars.reset();
+  takeProfitNanodollars.reset();
+  pendingOrder.reset();
+  return std::optional{protectiveFillReason(
+      stopTouched, {.open = open.value(), .stop = stop, .target = target})};
+}
+
+core::Result<bool> TradingExecution::Impl::applyShortMarketOrder(
+    const core::Bar &bar, const TradingPendingOrder &order,
+    const std::int64_t open, const bool shortEntry) {
+  const auto price = shortEntry ? sellPriceWithDefaultSlippage(open)
+                                : buyPriceWithDefaultSlippage(open);
+  if (!price.ok()) {
+    return price.error();
+  }
+  const auto amount = moneyForWholeShares(price.value(), order.quantityShares);
+  if (!amount.ok()) {
+    return amount.error();
+  }
+  if (shortEntry) {
+    const auto marginPrice = buyPriceWithDefaultSlippage(open);
+    if (!marginPrice.ok()) {
+      return marginPrice.error();
+    }
+    const auto margin =
+        moneyForWholeShares(marginPrice.value(), order.quantityShares);
+    if (!margin.ok()) {
+      return margin.error();
+    }
+    if (margin.value() > account.cashMicrodollars) {
+      pendingOrder.reset();
+      return true;
+    }
+  }
+  const auto cash = checkedAdd(account.cashMicrodollars,
+                               shortEntry ? amount.value() : -amount.value());
+  if (!cash.ok()) {
+    return cash.error();
+  }
+  account.cashMicrodollars = cash.value();
+  account.positionShares = shortEntry ? -order.quantityShares : 0;
+  recordFill(account, {.timestamp = bar.ts,
+                       .side = order.side,
+                       .quantityShares = order.quantityShares,
+                       .priceNanodollars = price.value(),
+                       .amountMicrodollars = amount.value()});
+  if (shortEntry) {
+    openBasisMicrodollars = amount.value();
+  } else {
+    const auto realized = checkedAdd(realizedPnlMicrodollars,
+                                     openBasisMicrodollars - amount.value());
+    if (!realized.ok()) {
+      return realized.error();
+    }
+    realizedPnlMicrodollars = realized.value();
+    openBasisMicrodollars = 0;
+    stopLossNanodollars.reset();
+    takeProfitNanodollars.reset();
+  }
+  pendingOrder.reset();
+  return false;
+}
+
+core::Result<bool>
+TradingExecution::Impl::applyMarketOrder(const core::Bar &bar) {
+  const auto order = pendingOrder;
+  if (!order.has_value()) {
+    return false;
+  }
+  const auto open = checkedPriceNanodollars(bar.open);
+  if (!open.ok()) {
+    return open.error();
+  }
+  const bool shortEntry =
+      order->side == BacktestOrderSide::sell && account.positionShares == 0;
+  const bool shortCover =
+      order->side == BacktestOrderSide::buy && account.positionShares < 0;
+  if (shortEntry || shortCover) {
+    return applyShortMarketOrder(bar, *order, open.value(), shortEntry);
+  }
+  const auto execution = executePendingOrder(
+      order->side, account, bar, order->quantityShares, open.value());
+  if (!execution.ok()) {
+    return execution.error();
+  }
+  const auto fill = execution.value().fill;
+  if (fill.has_value()) {
+    recordFill(account, *fill);
+    if (fill->side == BacktestOrderSide::buy) {
+      openBasisMicrodollars = fill->amountMicrodollars;
+    } else {
+      const auto realized = realizeSale(*fill);
+      if (!realized.ok()) {
+        return realized.error();
+      }
+      stopLossNanodollars.reset();
+      takeProfitNanodollars.reset();
+    }
+  }
+  pendingOrder.reset();
+  return execution.value().rejectedInsufficientCash;
+}
+
+core::Result<TradingSnapshot> TradingExecution::advance() {
+  if (impl_->account.status != results::RunStatus::running ||
+      impl_->currentBarIndex + 1U >= impl_->bars.size()) {
+    return core::makeError(core::ErrorCode::dataUnavailable,
+                           "Simulated Trading has no next actual bar");
+  }
+  const auto nextIndex = impl_->currentBarIndex + 1U;
+  const auto &bar = impl_->bars[nextIndex];
+  const auto previousFillCount = impl_->account.fills.size();
+  const auto previousAccount = impl_->account;
+  const auto previousBasis = impl_->openBasisMicrodollars;
+  const auto previousRealized = impl_->realizedPnlMicrodollars;
+  const auto previousStop = impl_->stopLossNanodollars;
+  const auto previousTarget = impl_->takeProfitNanodollars;
+  const auto previousActivation = impl_->protectionActivationBar;
+  const auto previousAmbiguity = impl_->protectionAmbiguityWarning;
+  const auto previousPending = impl_->pendingOrder;
+  const auto previousRejected = impl_->lastOrderRejectedInsufficientCash;
+  const auto restore = [this, &previousAccount, previousBasis, previousRealized,
+                        previousStop, previousTarget, previousActivation,
+                        previousAmbiguity, previousPending, previousRejected] {
+    impl_->account = previousAccount;
+    impl_->openBasisMicrodollars = previousBasis;
+    impl_->realizedPnlMicrodollars = previousRealized;
+    impl_->stopLossNanodollars = previousStop;
+    impl_->takeProfitNanodollars = previousTarget;
+    impl_->protectionActivationBar = previousActivation;
+    impl_->protectionAmbiguityWarning = previousAmbiguity;
+    impl_->pendingOrder = previousPending;
+    impl_->lastOrderRejectedInsufficientCash = previousRejected;
+  };
+  impl_->protectionAmbiguityWarning = false;
+  const auto protection = impl_->applyProtection(bar, nextIndex);
+  if (!protection.ok()) {
+    restore();
+    return protection.error();
+  }
+  const auto market = impl_->applyMarketOrder(bar);
+  if (!market.ok()) {
+    restore();
+    return market.error();
+  }
+  if (market.value()) {
+    restore();
+    impl_->pendingOrder.reset();
+  }
+  const auto close = checkedPriceNanodollars(bar.close);
+  if (!close.ok()) {
+    restore();
+    return close.error();
+  }
+  const auto marked = updatePortfolioMark(impl_->account, close.value());
+  if (!marked.ok()) {
+    restore();
+    return marked.error();
+  }
+  impl_->currentBarIndex = nextIndex;
+  impl_->account.barsProcessed = nextIndex + 1U;
+  impl_->lastOrderRejectedInsufficientCash = market.value();
+  if (nextIndex + 1U == impl_->bars.size()) {
+    impl_->account.status = results::RunStatus::completed;
+    impl_->terminalReason = "DataExhausted";
+  }
+  auto state = snapshot();
+  state.protectiveFillReason = protection.value();
+  state.newFills.assign(impl_->account.fills.begin() +
+                            static_cast<std::ptrdiff_t>(previousFillCount),
+                        impl_->account.fills.end());
+  return state;
+}
+
+core::Result<TradingSnapshot> TradingExecution::end() {
+  if (impl_->account.status != results::RunStatus::running) {
+    return invalidArgument("Simulated Trading session is already terminal");
+  }
+  impl_->pendingOrder.reset();
+  impl_->stopLossNanodollars.reset();
+  impl_->takeProfitNanodollars.reset();
+  impl_->account.status = results::RunStatus::completed;
+  impl_->terminalReason = "UserEnded";
+  return snapshot();
+}
+
+TradingSnapshot TradingExecution::snapshot() const {
+  const auto unrealized =
+      impl_->account.pnlMicrodollars - impl_->realizedPnlMicrodollars;
+  const auto order = impl_->pendingOrder;
+  return {
+      .account = {.initialCapitalMicrodollars =
+                      impl_->account.initialCapitalMicrodollars,
+                  .cashMicrodollars = impl_->account.cashMicrodollars,
+                  .marketValueMicrodollars =
+                      impl_->account.marketValueMicrodollars,
+                  .equityMicrodollars = impl_->account.equityMicrodollars,
+                  .pnlMicrodollars = impl_->account.pnlMicrodollars,
+                  .finalPriceNanodollars = impl_->account.finalPriceNanodollars,
+                  .positionShares = impl_->account.positionShares,
+                  .barsProcessed = impl_->account.barsProcessed,
+                  .status = impl_->account.status},
+      .newFills = {},
+      .currentBarIndex = impl_->currentBarIndex,
+      .realizedPnlMicrodollars = impl_->realizedPnlMicrodollars,
+      .unrealizedPnlMicrodollars = unrealized,
+      .activeStopLossNanodollars = impl_->stopLossNanodollars,
+      .activeTakeProfitNanodollars = impl_->takeProfitNanodollars,
+      .protectionAmbiguityWarning = impl_->protectionAmbiguityWarning,
+      .queuedQuantityShares = order.has_value() ? order->quantityShares : 0,
+      .reservedCashMicrodollars =
+          order.has_value() ? order->reservationMicrodollars : 0,
+      .hasWorkingOrder = order.has_value(),
+      .lastOrderRejectedInsufficientCash =
+          impl_->lastOrderRejectedInsufficientCash,
+      .hasNextBar = impl_->account.status == results::RunStatus::running &&
+                    impl_->currentBarIndex + 1U < impl_->bars.size(),
+      .terminalReason = impl_->terminalReason};
 }
 
 } // namespace bte::engine

@@ -3,7 +3,8 @@
 > **Status:** Partially implemented. The current application contains the
 > Script editor and first-milestone Python authoring workflow, the limited
 > starter and Selectable Conditions Backtest workflows, Python Validate/Run/
-> Cancel/Verify controls, Results management, and Replay. Python execution is
+> Cancel/Verify controls, Simulated Trading start-day playback, Results management,
+> and Replay. Python execution is
 > implemented behind the managed-runtime contract. The optional macOS Apple
 > Silicon build bundles the pinned profile; the default developer build omits
 > it. Complete Results management, broader engine workflows, signed installer
@@ -68,7 +69,7 @@ run the same Strategy draft save guard as closing the window.
 │ Help                                                                  │
 ├───────────────────────────────────────────────────────────────────────┤
 │ ┌─ Tabs ──────────────────────────────────────────────────────────┐   │
-│ │ [Script] [Backtest] [Results] [Replay]                   │   │
+│ │ [Script] [Backtest] [Trading] [Results] [Replay]   │   │
 │ ├─────────────────────────────────────────────────────────────────┤   │
 │ │                                                                 │   │
 │ │                  (active tab content)                           │   │
@@ -369,6 +370,71 @@ the toolbar.
 
 ---
 
+### 2.5 Trading tab — recorded simulation and blind practice
+
+The **Trading** tab is titled **Simulated Trading**. Its symbol picker shares the
+verified symbol model with Backtest, supports case-insensitive filtering, and
+remains disabled until the snapshot symbol list is available. It asynchronously
+loads the selected symbol's immutable `ohlcv-1h` snapshot, resolves
+**Select Date** to the first actual data-day bar on or after the requested UTC
+date, or chooses **Random Day (Blind)** uniformly across distinct eligible UTC
+data days. An eligible start has at least one later actual bar. Empty,
+unsupported, or exhausted selections display a status and do not enable
+playback. The chart starts with the selected bar. **Step** reveals one more
+actual bar. **Play/Pause** uses 1×, 2× or 5× presentation speed and reveals
+only the reached prefix. Snapshot loading and
+date resolution stay in Bindings. The chart labels blind bars with relative
+days and its accessible chart summary uses a relative bar ordinal. The page
+also provides a whole-share Buy, Sell Short and full-position Close order ticket.
+Buy, Sell Short and Close
+commands are admitted at the latest reached close and use the next actual bar
+open with the existing adverse-slippage policy. Entry sizing accepts whole shares
+or a percentage of available cash; percentage size floors to the largest
+affordable whole-share amount using the reached close plus estimated slippage
+and reserves that estimate. Short entries require available cash to cover the
+estimated position notional and may produce negative equity after adverse price
+movement. A working market order can be canceled before the
+next bar. The account panel reports fixed-point cash, equity, position shares,
+and realized/unrealized P&L from the Bindings adapter over the Engine. The setup
+locks after the session starts. A resizable history area shows Orders, Fills,
+Closed Trades, and the per-bar Equity Curve. Blind-session history uses relative
+day and bar labels and does not display absolute timestamps.
+Numeric Stop Loss and Take Profit
+controls accept cents and apply protection from the next actual bar. Stops sit
+below the current price for long positions and above it for short positions,
+with targets on the opposite side. Edits pause
+playback, invalid changes preserve the prior accepted levels, and removal is
+explicit. Accepted protection is drawn as draggable, color-distinct chart lines;
+the price axis includes accepted levels even when they are outside the visible
+candles, so both lines remain visible and draggable.
+Dragging pauses playback, previews a cent-snapped level, and commits on release
+inside the price pane. Escape and release outside cancel the preview. A stop wins
+if both levels touch within one bar. Optional chart indicators include SMA 20,
+SMA 50, EMA 20, Bollinger Bands, MACD, RSI, and stochastic %K/%D. Indicator
+visibility is user-controlled and saved as presentation preferences; MACD, RSI,
+and stochastic use resizable lower panes.
+
+Recorded sessions write canonical schema-4 action, order, fill, portfolio,
+warning, and terminal events while trading. **Sessions** opens saved and
+recoverable drafts in read-only review; drafts can be explicitly saved or
+discarded. Save publishes the same recorded result without rerunning the engine.
+When a Result remains valid but its pinned data is unavailable, Sessions keeps
+the entry visible with an unavailable status and explains the error on open.
+An interrupted running session is recovered as a read-only draft at its last
+committed checkpoint. Ambiguous journal-write failures freeze trading and offer
+recovery on the next app launch. Closing an active recorded session prompts the
+user to keep editing, end and save, or end and discard.
+Backtest runs and reproducibility verification share one app-wide execution
+slot with Simulated Trading sessions; a second Engine operation is rejected until
+the current run or session releases the slot.
+
+Blind dates remain hidden in playback, accessible chart summaries, axes,
+trade-marker tooltips, account history, Results rows, and generic Replay routes.
+The chart, tables, and status use relative day/bar labels.
+Revealing a terminal blind session requires confirmation; reveal preference is
+presentation metadata outside the canonical Result hash. Generic Replay rejects
+Simulated Trading results and routes them to the read-only Sessions review.
+
 ## 3. View-model seam
 
 Catalog requests carry value-owned entries and typed recovery notices from
@@ -429,7 +495,8 @@ approximately 80–85% of its
 height for price and 15–20% for volume. The default sliding viewport targets
 roughly 24 pixels per selected bar slot and a 16–20-pixel candle body; zoom
 adjusts density and body width.
-Price auto-range uses only the high and low of candles in the visible viewport;
+Price auto-range uses the high and low of candles in the visible viewport and,
+in Trading, any active protective prices;
 reached candles outside the viewport do not affect its scale. Volume auto-range
 uses only visible volume and includes zero. Flat prices, high-volume extremes,
 sparse prefixes, and zero-volume series retain finite, readable scales. Trade
