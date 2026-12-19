@@ -169,6 +169,22 @@ class CiWorkflowSecurityTest(unittest.TestCase):
 
 
 class StaticAnalysisToolTest(unittest.TestCase):
+    def test_static_analysis_allows_time_for_the_full_tool_chain(self) -> None:
+        job = WORKFLOW_TEXT.split("  static-analysis:", 1)[1].split(
+            "  coverage:", 1
+        )[0]
+        timeout = re.search(r"^\s+timeout-minutes:\s*(\d+)\s*$", job, re.MULTILINE)
+        self.assertIsNotNone(timeout)
+        self.assertGreaterEqual(int(timeout.group(1)), 60)
+        for command in (
+            "RunStaticAnalysis.py clang-tidy",
+            "RunStaticAnalysis.py cppcheck",
+            "RunStaticAnalysis.py iwyu",
+            "scan-build-18 --use-analyzer=",
+        ):
+            with self.subTest(command=command):
+                self.assertIn(command, job)
+
     def test_iwyu_maps_platform_headers_to_portable_public_includes(self) -> None:
         mappings = {tuple(entry["include"]) for entry in IWYU_MAPPINGS}
         expected = {

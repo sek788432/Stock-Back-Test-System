@@ -325,7 +325,9 @@ scan-build-18 --use-analyzer=/usr/bin/clang-18 --status-bugs --keep-empty -o Out
 
 The analysis build materializes Qt-generated translation units referenced by
 the compilation database before cppcheck loads that database. All events omit
-diff arguments, so every analyzer covers all project translation units.
+diff arguments, so every analyzer covers all project translation units. The
+static-analysis job has a 60-minute timeout to allow all four analyzers to
+finish on slower runners; a timeout still fails the aggregate check.
 
 CI pins clang/clang-format/clang-tidy/clang-tools and the Clang runtime
 `1:18.1.3-1ubuntu1`, cppcheck
