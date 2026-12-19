@@ -206,15 +206,22 @@ void QtChartsCandlestickViewTest::
   QVERIFY(!stop->isVisible());
   QVERIFY(!target->isVisible());
 
-  view.setProtectionPrices(98.5, 110.25);
+  view.setProtectionPrices(90.5, 110.25);
   QCOMPARE(stop->count(), 2);
   QCOMPARE(target->count(), 2);
-  QCOMPARE(stop->points().front().y(), 98.5);
+  QCOMPARE(stop->points().front().y(), 90.5);
   QCOMPARE(target->points().front().y(), 110.25);
   QVERIFY(stop->isVisible());
   QVERIFY(target->isVisible());
+  auto *axis = qobject_cast<QValueAxis *>(
+      price->chart()->axes(Qt::Vertical, stop).front());
+  QVERIFY(axis != nullptr);
+  QVERIFY(axis->min() < 90.5);
+  QVERIFY(axis->max() > 110.25);
 
   view.setProtectionPrices(std::nullopt, std::nullopt);
+  QVERIFY(axis->min() > 90.5);
+  QVERIFY(axis->max() < 110.25);
   QVERIFY(stop->points().empty());
   QVERIFY(target->points().empty());
   QVERIFY(!stop->isVisible());

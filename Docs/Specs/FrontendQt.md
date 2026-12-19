@@ -405,7 +405,9 @@ below the current price for long positions and above it for short positions,
 with targets on the opposite side. Edits pause
 playback, invalid changes preserve the prior accepted levels, and removal is
 explicit. Accepted protection is drawn as draggable, color-distinct chart lines;
-dragging pauses playback, previews a cent-snapped level, and commits on release
+the price axis includes accepted levels even when they are outside the visible
+candles, so both lines remain visible and draggable.
+Dragging pauses playback, previews a cent-snapped level, and commits on release
 inside the price pane. Escape and release outside cancel the preview. A stop wins
 if both levels touch within one bar. Optional chart indicators include SMA 20,
 SMA 50, EMA 20, Bollinger Bands, MACD, RSI, and stochastic %K/%D. Indicator
@@ -493,7 +495,8 @@ approximately 80–85% of its
 height for price and 15–20% for volume. The default sliding viewport targets
 roughly 24 pixels per selected bar slot and a 16–20-pixel candle body; zoom
 adjusts density and body width.
-Price auto-range uses only the high and low of candles in the visible viewport;
+Price auto-range uses the high and low of candles in the visible viewport and,
+in Trading, any active protective prices;
 reached candles outside the viewport do not affect its scale. Volume auto-range
 uses only visible volume and includes zero. Flat prices, high-volume extremes,
 sparse prefixes, and zero-volume series retain finite, readable scales. Trade

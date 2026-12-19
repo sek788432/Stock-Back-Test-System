@@ -826,7 +826,7 @@ void QtChartsCandlestickView::setProtectionPrices(
   takeProfitPrice_ = takeProfit;
   originalStopLossPrice_ = stopLoss;
   originalTakeProfitPrice_ = takeProfit;
-  refreshProtectionSeries();
+  resetAxes();
 }
 
 void QtChartsCandlestickView::setIndicatorSeries(
@@ -1510,8 +1510,17 @@ void QtChartsCandlestickView::resetAxes() {
       maxVolume = std::max(maxVolume, bar.volume);
     }
 
+    const auto includeProtection = [&](const std::optional<double> price) {
+      if (price.has_value() && std::isfinite(*price) && *price > 0.0) {
+        minPrice = std::min(minPrice, *price);
+        maxPrice = std::max(maxPrice, *price);
+      }
+    };
+    includeProtection(stopLossPrice_);
+    includeProtection(takeProfitPrice_);
+
     // Reserve the glyph, its wick gap, and one pixel for rounding. Only visible
-    // candle prices determine this display range, never fills.
+    // candle and protective prices determine this display range, never fills.
     const auto priceSpan = maxPrice - minPrice;
     const auto maximumPixelPadding = priceSpan * 0.5;
     const auto availablePixelHeight = std::max(
