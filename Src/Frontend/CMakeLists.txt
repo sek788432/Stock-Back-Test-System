@@ -2,6 +2,7 @@ add_library(
   bte_frontend
   STATIC
     Include/Bte/Frontend/BacktestTab.h
+    Include/Bte/Frontend/TradingTab.h
     Include/Bte/Frontend/IChartView.h
     Include/Bte/Frontend/QtChartsCandlestickView.h
     Include/Bte/Frontend/ReplayBarViewport.h
@@ -12,6 +13,7 @@ add_library(
     Charts/QtChartsCandlestickView.cpp
     Backtest/BacktestSnapshotSummaryWorker.h
     Backtest/BacktestTab.cpp
+    Trading/TradingTab.cpp
     Replay/ReplayCursorRestoration.h
     Replay/ReplayTab.cpp
     Replay/ReplayTabSections.cpp

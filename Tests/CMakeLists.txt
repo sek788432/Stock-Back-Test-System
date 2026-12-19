@@ -41,12 +41,14 @@ gtest_discover_tests(bte_data_tests DISCOVERY_TIMEOUT 30)
 
 add_executable(
   bte_results_tests
-  Unit/Results/UnitTest_ResultStore.cpp)
+  Unit/Results/UnitTest_ResultStore.cpp
+  Unit/Results/UnitTest_TradingResultCodec.cpp)
 
 target_link_libraries(
   bte_results_tests
   PRIVATE
     bte::results
+    bte::data
     GTest::gtest_main
     SQLite::SQLite3)
 
@@ -112,6 +114,26 @@ target_include_directories(
 
 gtest_discover_tests(bte_engine_tests DISCOVERY_TIMEOUT 30)
 
+if(BTE_BUILD_QT_APP)
+  add_executable(
+    bte_trading_tests
+    Unit/Bindings/UnitTest_TradingIndicators.cpp)
+
+  target_link_libraries(
+    bte_trading_tests
+    PRIVATE
+      bte::bindings
+      GTest::gtest_main)
+
+  target_include_directories(
+    bte_trading_tests
+    BEFORE
+    PRIVATE
+      "${googletest_SOURCE_DIR}/googletest/include")
+
+  gtest_discover_tests(bte_trading_tests DISCOVERY_TIMEOUT 30)
+endif()
+
 add_executable(
   bte_python_strategy_tests
   Unit/Bindings/UnitTest_ManagedWorkerProcess.cpp
@@ -125,7 +147,6 @@ target_link_libraries(
   PRIVATE
     bte::engine
     bte::python_strategy
-    bte::results
     GTest::gtest_main)
 
 if(BTE_BUILD_QT_APP)
@@ -138,6 +159,8 @@ if(BTE_BUILD_QT_APP)
     PRIVATE
       BTE_TEST_PYTHON_RESULT_REPLAY)
 endif()
+
+target_link_libraries(bte_python_strategy_tests PRIVATE bte::results)
 
 target_include_directories(
   bte_python_strategy_tests
@@ -392,7 +415,8 @@ if(BTE_BUILD_QT_APP)
   target_include_directories(
     bte_app_shell_tests
     PRIVATE
-      ${CMAKE_SOURCE_DIR}/Src/App)
+      ${CMAKE_SOURCE_DIR}/Src/App
+      ${CMAKE_SOURCE_DIR}/Src/Backend/Results/Private)
 
   target_link_libraries(
     bte_app_shell_tests
@@ -519,8 +543,7 @@ if(BTE_BUILD_QT_APP)
     bte_result_replay_tests
     PRIVATE
       GTest::gtest_main
-      bte::bindings
-      bte::data)
+      bte::bindings)
 
   target_include_directories(
     bte_result_replay_tests
@@ -545,8 +568,8 @@ if(BTE_BUILD_QT_APP)
     PRIVATE
       GTest::gtest_main
       bte::result_replay_bindings
-      bte::data
       bte::results
+      bte::data
       Qt6::Core)
 
   get_target_property(
@@ -621,6 +644,25 @@ if(BTE_BUILD_QT_APP)
       bte_backtest_vm_tests
       bte_python_runtime_profile)
   endif()
+
+  add_executable(
+    bte_trading_start_tests
+    Unit/Bindings/UnitTest_TradingStart.cpp)
+
+  target_link_libraries(
+    bte_trading_start_tests
+    PRIVATE
+      bte::bindings
+      GTest::gtest_main)
+
+  target_include_directories(
+    bte_trading_start_tests
+    BEFORE
+    PRIVATE
+      "${googletest_SOURCE_DIR}/googletest/include"
+      "${PROJECT_SOURCE_DIR}/Src/Backend/Results/Private")
+
+  gtest_discover_tests(bte_trading_start_tests DISCOVERY_TIMEOUT 30)
 
   add_test(
     NAME bte_backtest_vm_tests

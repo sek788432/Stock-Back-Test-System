@@ -1,4 +1,5 @@
 #include "Bte/Frontend/BacktestTab.h"
+#include "Bte/Frontend/ExecutionSlot.h"
 #include <QtCore/qjsonvalue.h>
 
 #include "BacktestSnapshotSummaryWorker.h"
@@ -871,6 +872,9 @@ struct BacktestTab::RunState final {
     publishWatcher.waitForFinished();
     draftListWatcher.waitForFinished();
     discardWatcher.waitForFinished();
+    if (executionSlot != nullptr) {
+      executionSlot->release(slotOwner);
+    }
   }
 
   RunState() = default;
@@ -895,6 +899,8 @@ struct BacktestTab::RunState final {
   QString pythonParametersJson;
   BacktestTab::VerificationRunner verificationRunner;
   BacktestTab::ConsentProvider consentProvider;
+  std::shared_ptr<ExecutionSlot> executionSlot;
+  const void *slotOwner = nullptr;
   bool dataSourceReady = true;
   SelectableConditionControls conditionControls;
 };
@@ -2066,6 +2072,9 @@ void BacktestTab::handleStrategySelectionChanged(const int index) {
 
 void BacktestTab::handleBacktestFinished(
     const std::function<void()> &beginDraftRefresh) {
+  if (runState_->executionSlot != nullptr) {
+    runState_->executionSlot->release(this);
+  }
   auto *run = findChild<QPushButton *>("backtestRunButton");
   auto *status = findChild<QLabel *>("backtestStatusLabel");
   auto *cash = findChild<QLabel *>("backtestCashLabel");
@@ -2313,6 +2322,15 @@ void BacktestTab::resetBacktestView() {
 
 void BacktestTab::startBacktest(bindings::BacktestConfiguration configuration,
                                 const BacktestRunner &runner) {
+  if (runState_->executionSlot != nullptr &&
+      !runState_->executionSlot->tryAcquire(this)) {
+    setLabelText(
+        findChild<QLabel *>("backtestStatusLabel"),
+        tr("Cannot run — another Backtest or Simulated Trading session "
+           "is using the execution slot"));
+    return;
+  }
+  resetBacktestView();
   if (runState_->runFromStrategy) {
     runState_->strategyRunStarted = true;
   }
@@ -2364,7 +2382,6 @@ void BacktestTab::handleBacktestRequested(const BacktestRunner &runner) {
     }
   }
 
-  resetBacktestView();
   auto configuration = backtestConfigurationFromWidgets();
   configuration.pythonStrategy = std::move(pythonStrategy);
   if (strategyCombo->currentIndex() == 1) {
@@ -2401,6 +2418,13 @@ void BacktestTab::handleVerificationRequested() {
   }
   auto configuration = backtestConfigurationFromWidgets();
   configuration.pythonStrategy = pythonStrategy;
+  if (runState_->executionSlot != nullptr &&
+      !runState_->executionSlot->tryAcquire(this)) {
+    setLabelText(findChild<QLabel *>("backtestStatusLabel"),
+                 tr("Cannot verify — another Backtest or Simulated Trading "
+                    "session is using the execution slot"));
+    return;
+  }
   showDiagnostics(*findChild<QGroupBox *>("backtestDiagnosticsBox"),
                   *findChild<QPlainTextEdit *>("backtestStrategyDiagnostics"),
                   QString{});
@@ -2462,6 +2486,9 @@ void BacktestTab::handleVerificationRequested() {
 
 void BacktestTab::handleVerificationFinished(
     const std::function<void()> &beginDraftRefresh) {
+  if (runState_->executionSlot != nullptr) {
+    runState_->executionSlot->release(this);
+  }
   auto *verify =
       findChild<QPushButton *>("backtestVerifyReproducibilityButton");
   auto *run = findChild<QPushButton *>("backtestRunButton");
@@ -2593,6 +2620,11 @@ void BacktestTab::setVerificationRunner(VerificationRunner runner) {
                        runState_->dataSourceReady &&
                        static_cast<bool>(runState_->verificationRunner));
   }
+}
+
+void BacktestTab::setExecutionSlot(std::shared_ptr<ExecutionSlot> slot) {
+  runState_->executionSlot = std::move(slot);
+  runState_->slotOwner = this;
 }
 
 void BacktestTab::setConsentProvider(ConsentProvider provider) {

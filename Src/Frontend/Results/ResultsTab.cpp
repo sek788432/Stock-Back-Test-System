@@ -324,7 +324,8 @@ struct ResultsTab::State final {
         !busy && !loading && catalogAvailable && selected != nullptr;
     viewButton->setEnabled(canUse && !showingTrash() && selected->available);
     openButton->setEnabled(canUse && !showingTrash() && selected->available);
-    renameButton->setEnabled(canUse && !showingTrash() && selected->available);
+    renameButton->setEnabled(canUse && !showingTrash() && selected->available &&
+                             selected->strategyId != "manual-trading");
     trashButton->setEnabled(canUse && !showingTrash());
     restoreButton->setEnabled(canUse && showingTrash() && selected->available);
   }
@@ -768,6 +769,12 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
     if (resultId.isEmpty()) {
       return;
     }
+    const auto *selected = state_->selectedSummary();
+    if (selected != nullptr && selected->strategyId == "manual-trading") {
+      state_->setDetailsText(tr("Simulated Trading sessions use the protected "
+                                "read-only review in the Trading tab."));
+      return;
+    }
     state_->setDetailsText(tr("Loading result details…"));
     state_->detailsRequests->requestDetails(
         resultId.toStdString(), [this, resultId](auto result) {
@@ -815,7 +822,13 @@ ResultsTab::ResultsTab(std::filesystem::path resultStore,
   });
   QObject::connect(state_->openButton, &QPushButton::clicked, this, [this]() {
     if (state_->openButton->isEnabled()) {
-      emit openResultInReplay(state_->selectedId());
+      const auto resultId = state_->selectedId();
+      const auto *selected = state_->selectedSummary();
+      if (selected != nullptr && selected->strategyId == "manual-trading") {
+        emit openTradingSession(resultId);
+      } else {
+        emit openResultInReplay(resultId);
+      }
     }
   });
   QObject::connect(state_->renameButton, &QPushButton::clicked, this, [this]() {

@@ -6,9 +6,13 @@
 #include <QString>
 #include <QTimer>
 #include <QtCore/qcoreapplication.h>
+#include <qsystemdetection.h> // IWYU pragma: keep
 
 int main(int argc, char *argv[]) {
   QApplication app(argc, argv);
+#if defined(Q_OS_LINUX)
+  QCoreApplication::setOrganizationName("StockBacktester");
+#endif
 
   bte::app::MainWindow window;
   window.showNormal();

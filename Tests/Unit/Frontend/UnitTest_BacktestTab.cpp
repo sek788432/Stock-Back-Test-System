@@ -1,4 +1,5 @@
 #include "Bte/Frontend/BacktestTab.h"
+#include "Bte/Frontend/ExecutionSlot.h"
 #include "Bte/Frontend/StrategyTab.h"
 
 #include <Bte/Bindings/ResultReplay.h>
@@ -1877,10 +1878,28 @@ void BacktestTabTest::backtestAndVerificationActionsRejectOverlap() {
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
   auto *verify =
       tab.findChild<QPushButton *>("backtestVerifyReproducibilityButton");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
   QVERIFY(strategy != nullptr);
   QVERIFY(run != nullptr);
   QVERIFY(verify != nullptr);
+  QVERIFY(status != nullptr);
   strategy->setCurrentIndex(2);
+
+  const auto slot = std::make_shared<bte::frontend::ExecutionSlot>();
+  tab.setExecutionSlot(slot);
+  const QObject tradingOwner;
+  QVERIFY(slot->tryAcquire(&tradingOwner));
+  QVERIFY(verify->isEnabled());
+  verify->click();
+  QVERIFY(status->text().startsWith("Cannot verify"));
+  QVERIFY(status->text().contains("execution slot"));
+  QCOMPARE(verificationCalls.load(), 0);
+  run->click();
+  QVERIFY(status->text().startsWith("Cannot run"));
+  QVERIFY(status->text().contains("execution slot"));
+  QVERIFY(run->isEnabled());
+  QCOMPARE(backtestCalls.load(), 0);
+  slot->release(&tradingOwner);
 
   QTest::mouseClick(run, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil(
@@ -1893,7 +1912,10 @@ void BacktestTabTest::backtestAndVerificationActionsRejectOverlap() {
   QCOMPARE(backtestCalls.load(), 1);
 
   allowBacktestToFinish.store(true);
-  QVERIFY(bte::test::waitUntil([run] { return run->isEnabled(); }));
+  QVERIFY(
+      bte::test::waitUntil([&] { return slot->tryAcquire(&tradingOwner); }));
+  QVERIFY(run->isEnabled());
+  slot->release(&tradingOwner);
 }
 
 void BacktestTabTest::pythonBacktestRequiresConsentBeforeStarting() {
@@ -2103,11 +2125,16 @@ void BacktestTabTest::
   QVERIFY(status != nullptr);
   QVERIFY(!verify->isHidden());
   QVERIFY(verify->isEnabled());
+  const auto slot = std::make_shared<bte::frontend::ExecutionSlot>();
+  tab.setExecutionSlot(slot);
   QTest::mouseClick(verify, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil([&calls, &progress, status, run] {
     return calls.load() == 1 && progress.load() == 2 && run->isEnabled() &&
            status->text().contains("verified across 3 fresh runs");
   }));
+  const QObject tradingOwner;
+  QVERIFY(slot->tryAcquire(&tradingOwner));
+  slot->release(&tradingOwner);
 }
 
 void BacktestTabTest::reproducibilityVerificationCanBeCanceled() {

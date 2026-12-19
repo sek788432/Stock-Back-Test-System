@@ -54,29 +54,33 @@ bool sameEntry(const bindings::ResultCatalogEntry &left,
 }
 
 QString displayName(const bindings::ResultCatalogEntry &entry) {
+  if (entry.strategyId == "manual-trading") {
+    return ResultCatalogModel::tr("Simulated Trading Session");
+  }
   return entry.displayName.empty() ? QString::fromStdString(entry.resultId)
                                    : QString::fromStdString(entry.displayName);
 }
 
 QVariant roleValue(const bindings::ResultCatalogEntry &entry, const int role) {
-  if (role == ResultCatalogModel::resultIdRole) {
+  switch (role) {
+  case ResultCatalogModel::resultIdRole: {
     return QString::fromStdString(entry.resultId);
   }
-  if (role == ResultCatalogModel::savedUtcMillisRole) {
+  case ResultCatalogModel::savedUtcMillisRole: {
     return QVariant::fromValue(qlonglong{entry.savedUtcMillis});
   }
-  if (role == ResultCatalogModel::availableRole) {
+  case ResultCatalogModel::availableRole: {
     return entry.available;
   }
-  if (role == ResultCatalogModel::statusRole) {
+  case ResultCatalogModel::statusRole: {
     return entry.available ? static_cast<int>(entry.status)
                            : ResultCatalogModel::unknownStatusFilterValue;
   }
-  if (role == ResultCatalogModel::strategyIdRole) {
+  case ResultCatalogModel::strategyIdRole: {
     return entry.available ? QString::fromStdString(entry.strategyId)
                            : QString{};
   }
-  if (role == ResultCatalogModel::universeRole) {
+  case ResultCatalogModel::universeRole: {
     QStringList symbols;
     if (entry.available) {
       symbols.reserve(static_cast<qsizetype>(entry.universe.size()));
@@ -86,19 +90,25 @@ QVariant roleValue(const bindings::ResultCatalogEntry &entry, const int role) {
     }
     return symbols;
   }
-  if (role == ResultCatalogModel::timeframeRole) {
+  case ResultCatalogModel::timeframeRole: {
     return entry.available ? QString::fromStdString(entry.timeframe)
                            : QString{};
   }
-  if (role == ResultCatalogModel::runRangeStartUtcMillisRole) {
+  case ResultCatalogModel::runRangeStartUtcMillisRole: {
     return QVariant::fromValue(
-        qlonglong{entry.available ? entry.runRangeStartUtcMillis : 0});
+        qlonglong{entry.available && entry.strategyId != "manual-trading"
+                      ? entry.runRangeStartUtcMillis
+                      : 0});
   }
-  if (role == ResultCatalogModel::runRangeEndUtcMillisRole) {
+  case ResultCatalogModel::runRangeEndUtcMillisRole: {
     return QVariant::fromValue(
-        qlonglong{entry.available ? entry.runRangeEndUtcMillis : 0});
+        qlonglong{entry.available && entry.strategyId != "manual-trading"
+                      ? entry.runRangeEndUtcMillis
+                      : 0});
   }
-  return {};
+  default:
+    return {};
+  }
 }
 
 QVariant displayValue(const bindings::ResultCatalogEntry &entry,

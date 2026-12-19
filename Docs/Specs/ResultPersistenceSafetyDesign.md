@@ -22,12 +22,17 @@ canonical identity.
 
 - Retain SQLite 3.53.4, the pinned manifest and existing module dependency graph.
 - Keep backend code Qt-independent and SQLite private to Results/Data.
-- Keep canonical result schema 2, framing, numeric policy, record order and
-  successful-run hashes unchanged. Lease metadata is operational, not canonical.
+- Keep canonical Result schemas 2 and 3, framing, numeric policy, record order
+  and successful-run hashes unchanged. Lease metadata is operational, not
+  canonical.
 - Apply the completed-bar protocol to the implemented single-symbol starter
   and selectable Engine paths. Do not claim general multi-symbol execution.
-- No new strategy execution, resume-from-crash execution, official session
-  calendar, provider integration or financial record families.
+- Do not add Simulated Trading records to schema 2/3. Schema 4 adds the separate
+  typed Simulated Trading event stream and follows the same lease, pin-before-
+  visibility, transactional commit and committed-prefix recovery guarantees
+  specified in §10 of this document.
+- No resume-from-crash execution, official session calendar or provider
+  integration is introduced by the Simulated Trading schema.
 - Preserve legacy unleased Staging and report it. Do not auto-delete, move,
   quarantine, finalize or release its references.
 - Concurrent supported processes must all use this protocol. It cannot prevent
@@ -360,3 +365,143 @@ death, plus Results/Engine/Bindings/UI fault and lifecycle tests. Native
 application use covers Save, Save & Replay, relaunch, Results lifecycle, and
 long-range Hourly/Daily presentation. Automated fault tests cover recovery and
 preservation paths.
+
+## 10. Simulated Trading schema 4
+
+**Status:** Implemented limited slice; automated and manual acceptance evidence
+is recorded in §9 and the Simulated Trading implementation commits. The supported
+scope and exclusions are listed in the product spec. Multi-symbol and
+non-hourly execution remain outside this implementation.
+
+Simulated Trading uses Result schema 4. Schemas 2 and 3 retain their current
+tables, validators, canonical hash frames, saved files, and migration behavior.
+Schema 4 is not inferred from a schema-2/3 artifact and those schemas are never
+rewritten in place.
+
+Schema 4 retains the shared Result metadata, source-selection, data-span,
+capability, and summary tables. It adds:
+
+```sql
+CREATE TABLE manual_session(canonical_json TEXT NOT NULL);
+CREATE TABLE manual_records(
+  sequence INTEGER PRIMARY KEY,
+  record_type TEXT NOT NULL,
+  timestamp_ms INTEGER NOT NULL,
+  canonical_json TEXT NOT NULL
+);
+CREATE TABLE manual_request_outcomes(
+  request_id TEXT PRIMARY KEY,
+  payload_hash TEXT NOT NULL,
+  first_sequence INTEGER NOT NULL,
+  last_sequence INTEGER NOT NULL
+);
+```
+
+`manual_session` contains one canonical JSON object declaring `modeVersion`,
+`startMode` (`selectedDate` or `randomDayBlind`), resolved start bar index and
+UTC timestamp, initial capital in microdollars, execution timeframe, price and
+numeric policy versions, and pinned source coverage. The shared run descriptor
+identifies the one symbol and immutable Data Selection. `manual_records` is the
+only functional event stream for schema 4; schema-2/3 canonical rows are not
+duplicated.
+
+Each event is canonical JSON with an exact `recordType` discriminator. V1 event
+types and required values are:
+
+New sessions use mode version 2, which adds short selling. Readers continue to
+accept mode version 1 records created by the long-only implementation. Short
+entry actions use `sellShortShares` or `sellShortCashPercent`. A
+negative position and negative market value represent an open short, and its
+open basis is recorded as a negative amount. Cover fills use the buy side.
+Existing long-session records and hash domains remain unchanged.
+
+| Type | Required values |
+|---|---|
+| `action` | Stable accepted-action ordinal, source and effective bar indexes, action kind, requested side/quantity or percent, and optional protection prices. |
+| `order` | Stable order ID, revision, optional OCO group and replaced-order IDs, role, side, order type, quantity, activation bar index, status, and terminal/cancel reason. |
+| `fill` | Stable fill and order IDs, source bar index and timestamp, side, whole-share quantity, fixed-point execution price, notional, fee, slippage attribution, and execution reason. |
+| `portfolio` | Source bar index and timestamp, cash, position, open basis, mark, market value, equity, realized and unrealized P&L, total P&L, and return in fixed-point units. |
+| `warning` | Source bar index and timestamp, stable warning code, and display text. |
+| `terminal` | Terminal reason (`UserEnded`, `DataExhausted`, `Interrupted`, `Canceled`, or `Failed`) and final committed bar index. |
+
+Fixed-point amounts are decimal JSON strings. Bar indexes, ordinals, and
+revisions are nonnegative JSON integers no greater than 2^53−1. Optional IDs
+and price levels are explicit `null` values. Readers reject unknown keys,
+missing required keys, noncanonical JSON, unsupported record types, invalid
+enums or numbers, broken cross-record links, duplicate IDs/revisions, invalid
+state transitions, and out-of-order sequence or bar indexes.
+`manual_request_outcomes` is durable operational deduplication data excluded
+from canonical identity.
+
+### 10.1 Canonical hash
+
+Schema 4 uses domain bytes `BTE-MANUAL-TRADING-RESULT`, followed by one zero
+byte. Tagged frames use the existing Results encoding: one ASCII tag, an
+unsigned 64-bit big-endian payload length, and the payload bytes.
+
+1. `h`: canonical JSON with schema version 4, mode version, start mode,
+   resolved start index and timestamp, execution timeframe, initial capital,
+   numeric and cost policies, universe, run range, complete immutable Data
+   Selection identity, and ordered segment spans.
+2. `s`: the canonical JSON stored in `manual_session`.
+3. `m`: each `manual_records` payload in contiguous sequence order.
+4. `t`: terminal status, terminal reason, and final fixed-point summary.
+
+Result ID, display name, wall-clock times, file paths, request IDs, UI layout,
+indicator visibility and settings, playback speed, blind reveal consent, and
+SQLite page bytes are excluded. Actual UTC timestamps and the resolved blind
+start are included. Different random draws resolving to the same functional
+session therefore produce the same canonical identity.
+
+### 10.2 Transaction and recovery boundaries
+
+Pin source segments before Staging becomes visible. The initial transaction
+stores the session descriptor and starting portfolio checkpoint. Every
+accepted action commits the action and all resulting order revisions atomically
+before acknowledgement. Every bar transition commits its fills, order
+outcomes, warnings, and exactly one portfolio checkpoint atomically before the
+execution cursor is acknowledged. Terminal finalization records the final
+reason and summary and changes `running` to a terminal status.
+
+Recovery validates SQLite integrity, schema, session descriptor, record
+sequence, event order, order/fill links, checkpoint arithmetic, referenced
+segments, and the committed canonical prefix. A transaction tail without a
+commit is rolled back by SQLite. A validated running Staging artifact becomes
+an `Interrupted` draft at its last committed checkpoint; when durable actions
+or order revisions follow that checkpoint, recovery preserves them as pending,
+repeats the last committed portfolio state, and appends the terminal record.
+It never becomes Completed and is never resumed. Invalid or missing references
+use the existing quarantine and recovery-notice policy.
+
+An ambiguous write failure stops execution and reports the last acknowledged
+checkpoint. The client does not retry with a new request ID. Reusing a
+committed request ID with an identical payload returns its known outcome; a
+conflicting payload is rejected. Request IDs and payload hashes are operational
+data and do not affect the Result hash.
+
+Explicit Save publishes the same validated Result ID without rerunning Engine.
+Save failure leaves the recoverable draft and pins intact. Discard is explicit
+and releases pins only after validated artifact removal. Saved review reads the
+committed prefix and never starts Engine.
+
+### 10.3 Review routing and blind presentation
+
+Schema 4 routes to Simulated Trading's read-only Sessions review. Generic Backtest
+Replay rejects schema 4 before rendering. Shared Results rows may show a
+Simulated Trading type label, but blind rows do not expose absolute timestamps, raw event
+JSON, source ranges, or unmasked tooltips. Review constructs candles only from
+the committed prefix and pinned spans.
+
+Blind masking applies to chart axes, crosshair, hover details, accessibility,
+orders, fills, closed trades, equity rows, status and error text, catalog
+metadata, window title, and copy/export paths. It remains after restart.
+Terminal blind sessions may be revealed only after explicit confirmation.
+Reveal metadata stays outside the canonical Result hash. Missing or invalid
+reveal metadata means dates remain hidden. Engine and canonical Results retain
+actual UTC timestamps in every mode.
+
+Tests preserve schema-2/3 golden hashes while covering schema-4 round trips,
+unknown versions, malformed canonical JSON, event ordering, order revision and
+OCO links, fixed-point arithmetic, cross-speed hashes, request deduplication,
+transaction failure boundaries, crash recovery, missing data, explicit
+publication, blind-route guards, and read-only review without Engine.

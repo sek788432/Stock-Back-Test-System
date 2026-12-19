@@ -55,6 +55,7 @@ public:
   void cancelPythonRun();
   void setVerificationRunner(VerificationRunner runner);
   void setConsentProvider(ConsentProvider provider);
+  void setExecutionSlot(std::shared_ptr<class ExecutionSlot> slot);
   ~BacktestTab() override;
   BacktestTab(const BacktestTab &) = delete;
   BacktestTab &operator=(const BacktestTab &) = delete;

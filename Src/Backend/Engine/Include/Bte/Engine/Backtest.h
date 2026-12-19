@@ -8,6 +8,7 @@
 #include "Bte/Strategy/SelectableStrategy.h"
 #include "Bte/Strategy/Strategy.h"
 
+#include <algorithm> // IWYU pragma: keep
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -166,6 +167,72 @@ private:
   runBacktestAndRecord(const BacktestRequest &request,
                        results::ResultWriter &writer,
                        const core::CancellationToken &cancellation);
+  std::unique_ptr<Impl> impl_;
+};
+
+struct TradingAccountState final {
+  std::int64_t initialCapitalMicrodollars = 0;
+  std::int64_t cashMicrodollars = 0;
+  std::int64_t marketValueMicrodollars = 0;
+  std::int64_t equityMicrodollars = 0;
+  std::int64_t pnlMicrodollars = 0;
+  std::int64_t finalPriceNanodollars = 0;
+  std::int64_t positionShares = 0;
+  std::size_t barsProcessed = 0;
+  results::RunStatus status = results::RunStatus::running;
+};
+
+struct TradingSnapshot final {
+  TradingAccountState account;
+  std::vector<BacktestFill> newFills;
+  std::size_t currentBarIndex = 0;
+  std::int64_t realizedPnlMicrodollars = 0;
+  std::int64_t unrealizedPnlMicrodollars = 0;
+  std::optional<std::int64_t> activeStopLossNanodollars;
+  std::optional<std::int64_t> activeTakeProfitNanodollars;
+  std::optional<results::TradingFillReason> protectiveFillReason = std::nullopt;
+  bool protectionAmbiguityWarning = false;
+  std::int64_t queuedQuantityShares = 0;
+  std::int64_t reservedCashMicrodollars = 0;
+  bool hasWorkingOrder = false;
+  bool lastOrderRejectedInsufficientCash = false;
+  bool hasNextBar = false;
+  std::string terminalReason;
+};
+
+/// Advances a whole-share long or short practice account through actual bars.
+/// Orders accepted at a reached bar close are eligible at the next open.
+class TradingExecution final {
+private:
+  struct Impl;
+
+public:
+  explicit TradingExecution(std::unique_ptr<Impl> impl);
+  ~TradingExecution();
+  TradingExecution(const TradingExecution &) = delete;
+  TradingExecution &operator=(const TradingExecution &) = delete;
+  TradingExecution(TradingExecution &&) = delete;
+  TradingExecution &operator=(TradingExecution &&) = delete;
+
+  [[nodiscard]] static core::Result<std::unique_ptr<TradingExecution>>
+  start(std::vector<core::Bar> bars, std::size_t startBarIndex,
+        std::int64_t initialCapitalMicrodollars);
+  [[nodiscard]] core::Result<void> buy(std::int64_t quantityShares);
+  [[nodiscard]] core::Result<void> sellShort(std::int64_t quantityShares);
+  [[nodiscard]] core::Result<void>
+  sellShortByCashPercent(std::int32_t percentBasisPoints);
+  [[nodiscard]] core::Result<void>
+  buyByCashPercent(std::int32_t percentBasisPoints);
+  [[nodiscard]] core::Result<void> cancelWorkingOrder();
+  [[nodiscard]] core::Result<void> closePosition();
+  [[nodiscard]] core::Result<void>
+  setProtection(std::optional<std::int64_t> stopLossNanodollars,
+                std::optional<std::int64_t> takeProfitNanodollars);
+  [[nodiscard]] core::Result<TradingSnapshot> advance();
+  [[nodiscard]] core::Result<TradingSnapshot> end();
+  [[nodiscard]] TradingSnapshot snapshot() const;
+
+private:
   std::unique_ptr<Impl> impl_;
 };
 

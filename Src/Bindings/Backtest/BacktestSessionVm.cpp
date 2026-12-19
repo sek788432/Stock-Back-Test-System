@@ -401,6 +401,7 @@ results::RunDescriptor makePythonRunDescriptor(
               .runtime = resultRuntimeProvenance(runtime),
               .provenanceAvailability = recordedProvenance,
           },
+      .trading = std::nullopt,
   };
 }
 
@@ -759,6 +760,7 @@ recordPersistedBacktest(const BacktestConfiguration &configuration,
           strategy::canonicalStrategyHash(configuration.selectableStrategy),
       .dataSelection = data.selection.identity,
       .provenance = {},
+      .trading = std::nullopt,
   };
   auto recorded = engine::runBacktestAndRecord(
       {.bars = std::move(data.bars),
