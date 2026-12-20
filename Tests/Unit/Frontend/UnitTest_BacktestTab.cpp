@@ -11,6 +11,7 @@
 #include "WaitUntil.h"
 
 #include <QAbstractButton>
+#include <QAbstractItemModel>
 #include <QApplication>
 #include <QByteArray>
 #include <QCalendarWidget>
@@ -19,6 +20,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateEdit>
+#include <QDebug>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -27,6 +29,8 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMetaObject>
+#include <QModelIndex>
+#include <QObject>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
@@ -36,13 +40,15 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QStandardPaths>
-#include <QTableWidget>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
 #include <QTimer>
 #include <QToolButton>
+#include <QVariant>
 
 #include <algorithm>
 #include <array>
@@ -311,6 +317,7 @@ private slots:
   void draftNoticesRemainSeparateFromValidRunActionsAndClearOnRefresh();
   void calendarYearsAreDirectlySelectable();
   void runExecutesOffTheUiThreadAndDisplaysFill();
+  void largeBacktestFillLogDoesNotBlockEventLoop();
   void runningBacktestKeepsStatusAndCancelReachableAtCompactAndWideSizes();
   void failedRunClearsPriorResultAndPreservesError();
   void presentsRejectedAndCancelledOutcomes();
@@ -1283,7 +1290,7 @@ void BacktestTabTest::runExecutesOffTheUiThreadAndDisplaysFill() {
   auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
   auto *equity = tab.findChild<QLabel *>("backtestEquityLabel");
   auto *pnl = tab.findChild<QLabel *>("backtestPnlLabel");
-  auto *trades = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *trades = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(run != nullptr);
   QVERIFY(status != nullptr);
   QVERIFY(equity != nullptr);
@@ -1300,7 +1307,88 @@ void BacktestTabTest::runExecutesOffTheUiThreadAndDisplaysFill() {
   QVERIFY(!pnl->text().contains("--"));
   QCOMPARE(equity->accessibleName(), equity->text());
   QCOMPARE(status->accessibleName(), status->text());
-  QCOMPARE(trades->rowCount(), 1);
+  QCOMPARE(trades->model()->rowCount(), 1);
+}
+
+void BacktestTabTest::largeBacktestFillLogDoesNotBlockEventLoop() {
+  constexpr auto barCount = 315'578;
+  bte::frontend::BacktestTab tab{
+      [](const bte::bindings::BacktestConfiguration &,
+         const bte::core::CancellationToken &cancellation) {
+        std::vector<bte::core::Bar> bars;
+        bars.reserve(barCount);
+        for (int index = 0; index < barCount; ++index) {
+          const auto close = index % 2 == 0 ? 101.0 : 99.0;
+          bars.push_back({.ts = bte::core::Timestamp{std::chrono::hours{index}},
+                          .open = 100.0,
+                          .high = 102.0,
+                          .low = 98.0,
+                          .close = close,
+                          .volume = 1000.0});
+        }
+        const bte::strategy::SelectableStrategyPlan plan{
+            .buy = {.conditions = {{.comparison =
+                                        bte::strategy::Comparison::greaterThan,
+                                    .threshold = 100.0}}},
+            .sell = {.conditions = {
+                         {.comparison = bte::strategy::Comparison::lessThan,
+                          .threshold = 100.0}}}};
+        return bte::bindings::runBacktestSession(std::move(bars), 100'000.0, 1,
+                                                 plan, cancellation);
+      }};
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *tradeLog = tab.findChild<QTableView *>("backtestTradeLogTable");
+  QVERIFY(run && tradeLog);
+  tab.show();
+  auto insertions = 0;
+  QObject::connect(tradeLog->model(), &QAbstractItemModel::rowsInserted, &tab,
+                   [&insertions] { ++insertions; });
+  auto lastTick = std::chrono::steady_clock::now();
+  auto longestGap = std::chrono::steady_clock::duration::zero();
+  QTimer heartbeat;
+  heartbeat.setInterval(10);
+  QObject::connect(&heartbeat, &QTimer::timeout, &tab, [&] {
+    const auto now = std::chrono::steady_clock::now();
+    longestGap = std::max(longestGap, now - lastTick);
+    lastTick = now;
+  });
+  heartbeat.start();
+  run->click();
+  QVERIFY(bte::test::waitUntil(
+      [&] { return tradeLog->model()->rowCount() == barCount - 1; },
+      std::chrono::seconds{60}));
+  QTest::qWait(30);
+  const auto delay =
+      std::chrono::duration_cast<std::chrono::milliseconds>(longestGap);
+  qInfo() << "Longest GUI heartbeat gap (ms):" << delay.count()
+          << "Rows inserted signals:" << insertions;
+  QVERIFY2(delay < std::chrono::milliseconds{500},
+           "GUI event loop stalled while displaying fills");
+  QVERIFY(insertions <= 1);
+  QCOMPARE(tradeLog->model()->index(0, 1).data().toString(), QString{"Buy"});
+  QCOMPARE(tradeLog->model()->index(barCount - 2, 1).data().toString(),
+           QString{"Buy"});
+  const auto *model = tradeLog->model();
+  QCOMPARE(model->columnCount(), 5);
+  QCOMPARE(model->headerData(4, Qt::Horizontal).toString(), QString{"Amount"});
+  QCOMPARE(model->index(0, 0).data().toString(),
+           QString{"1970-01-01T01:00:00Z"});
+  QCOMPARE(model->index(0, 2).data().toString(), QString{"$100.0100"});
+  QCOMPARE(model->index(0, 3).data().toString(), QString{"1"});
+  QCOMPARE(model->index(0, 4).data().toString(), QString{"$100.01"});
+  QCOMPARE(model->index(1, 1).data().toString(), QString{"Sell"});
+  QVERIFY(!model->index(barCount - 1, 0).isValid());
+  QVERIFY(!model->data(QModelIndex{}).isValid());
+  QVERIFY(!model->data(model->index(0, 0), Qt::EditRole).isValid());
+  const QStandardItemModel unrelatedModel{1, 1};
+  QVERIFY(unrelatedModel.index(0, 0).isValid());
+  QVERIFY(!model->data(unrelatedModel.index(0, 0)).isValid());
+  QVERIFY(!model->headerData(5, Qt::Horizontal).isValid());
+  QVERIFY(!model->headerData(-1, Qt::Horizontal).isValid());
+  QVERIFY(!model->headerData(0, Qt::Horizontal, Qt::EditRole).isValid());
+  QVERIFY(!model->headerData(0, Qt::Vertical).isValid());
+  QCOMPARE(model->rowCount(model->index(0, 0)), 0);
+  QCOMPARE(model->columnCount(model->index(0, 0)), 0);
 }
 
 void BacktestTabTest::
@@ -1372,7 +1460,7 @@ void BacktestTabTest::failedRunClearsPriorResultAndPreservesError() {
   auto *equity = tab.findChild<QLabel *>("backtestEquityLabel");
   auto *pnl = tab.findChild<QLabel *>("backtestPnlLabel");
   auto *bars = tab.findChild<QLabel *>("backtestBarsLabel");
-  auto *trades = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *trades = tab.findChild<QTableView *>("backtestTradeLogTable");
   auto *scroll = tab.findChild<QScrollArea *>("backtestScrollArea");
   auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
   auto *saveAndReplay =
@@ -1392,13 +1480,14 @@ void BacktestTabTest::failedRunClearsPriorResultAndPreservesError() {
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
 
   QTest::mouseClick(run, Qt::LeftButton);
-  QVERIFY(bte::test::waitUntil([&trades] { return trades->rowCount() == 1; }));
-  QCOMPARE(trades->rowCount(), 1);
+  QVERIFY(bte::test::waitUntil(
+      [&trades] { return trades->model()->rowCount() == 1; }));
+  QCOMPARE(trades->model()->rowCount(), 1);
   QTest::mouseClick(run, Qt::LeftButton);
 
   QVERIFY(bte::test::waitUntil(
       [&status] { return status->text().contains("source file is missing"); }));
-  QCOMPARE(trades->rowCount(), 0);
+  QCOMPARE(trades->model()->rowCount(), 0);
   QVERIFY(cash->text().contains("--"));
   QVERIFY(equity->text().contains("--"));
   QVERIFY(pnl->text().contains("--"));
@@ -1426,7 +1515,7 @@ void BacktestTabTest::presentsRejectedAndCancelledOutcomes() {
         }};
     auto *run = tab.findChild<QPushButton *>("backtestRunButton");
     auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
-    auto *trades = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+    auto *trades = tab.findChild<QTableView *>("backtestTradeLogTable");
     QVERIFY(run != nullptr);
     QVERIFY(status != nullptr);
     QVERIFY(trades != nullptr);
@@ -1435,7 +1524,7 @@ void BacktestTabTest::presentsRejectedAndCancelledOutcomes() {
     QVERIFY(bte::test::waitUntil([&status, expectedText] {
       return status->text().contains(expectedText);
     }));
-    QCOMPARE(trades->rowCount(), 0);
+    QCOMPARE(trades->model()->rowCount(), 0);
   };
 
   runOutcome(bte::bindings::BacktestOutcome::rejectedInsufficientCash,
@@ -3650,7 +3739,7 @@ void BacktestTabTest::selectableControlsPresentNoSignalAndSellFill() {
       tab.findChild<QDoubleSpinBox *>("backtestSellSecondThresholdSpinBox");
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
   auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
-  auto *trades = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *trades = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(strategy != nullptr);
   QVERIFY(sellSecond != nullptr);
   QVERIFY(sellLogic != nullptr);
@@ -3695,9 +3784,10 @@ void BacktestTabTest::selectableControlsPresentNoSignalAndSellFill() {
   }
 
   QTest::mouseClick(run, Qt::LeftButton);
-  QVERIFY(bte::test::waitUntil([&trades] { return trades->rowCount() == 1; }));
-  QCOMPARE(trades->rowCount(), 1);
-  QCOMPARE(trades->item(0, 1)->text(), QString{"Sell"});
+  QVERIFY(bte::test::waitUntil(
+      [&trades] { return trades->model()->rowCount() == 1; }));
+  QCOMPARE(trades->model()->rowCount(), 1);
+  QCOMPARE(trades->model()->index(0, 1).data().toString(), QString{"Sell"});
 }
 
 void BacktestTabTest::
@@ -3711,7 +3801,7 @@ void BacktestTabTest::
   auto *summary = tab.findChild<QGroupBox *>("backtestSummaryBox");
   auto *diagnosticsBox = tab.findChild<QGroupBox *>("backtestDiagnosticsBox");
   auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
-  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *tradeLog = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(run != nullptr);
   QVERIFY(cancel != nullptr);
   QVERIFY(save != nullptr);
@@ -3751,7 +3841,7 @@ void BacktestTabTest::backtestRunningStateEmphasizesCancellation() {
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
   auto *cancel = tab.findChild<QPushButton *>("backtestCancelOperationButton");
   auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
-  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *tradeLog = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(run != nullptr);
   QVERIFY(cancel != nullptr);
   QVERIFY(emptyState != nullptr);
@@ -3786,7 +3876,7 @@ void BacktestTabTest::failedBacktestRevealsCompactDiagnostics() {
       tab.findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
   auto *summary = tab.findChild<QGroupBox *>("backtestSummaryBox");
   auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
-  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *tradeLog = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(run != nullptr);
   QVERIFY(status != nullptr);
   QVERIFY(diagnosticsBox != nullptr);
@@ -3842,7 +3932,7 @@ void BacktestTabTest::completedBacktestEmphasizesResultAndFinancialSummary() {
   auto *diagnostics =
       tab.findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
   auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
-  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *tradeLog = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(run != nullptr);
   QVERIFY(save != nullptr);
   QVERIFY(saveAndReplay != nullptr);
@@ -3919,7 +4009,7 @@ void BacktestTabTest::completedBacktestWithoutFillsShowsCompactEmptyState() {
   auto *summary = tab.findChild<QGroupBox *>("backtestSummaryBox");
   auto *diagnosticsBox = tab.findChild<QGroupBox *>("backtestDiagnosticsBox");
   auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
-  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *tradeLog = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(run != nullptr);
   QVERIFY(save != nullptr);
   QVERIFY(saveAndReplay != nullptr);
@@ -4038,7 +4128,7 @@ def create_strategy(params):
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
   auto *saveAndReplay =
       tab.findChild<QPushButton *>("backtestSaveAndReplayButton");
-  auto *trades = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *trades = tab.findChild<QTableView *>("backtestTradeLogTable");
   auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
   QVERIFY(start != nullptr);
   QVERIFY(end != nullptr);
@@ -4075,10 +4165,11 @@ def create_strategy(params):
                std::chrono::milliseconds{75'000}),
            qPrintable(status->text()));
   QVERIFY2(saveAndReplay->isEnabled(), qPrintable(status->text()));
-  QVERIFY2(bte::test::waitUntil([trades] { return trades->rowCount() == 1; },
-                                std::chrono::milliseconds{5'000}),
+  QVERIFY2(bte::test::waitUntil(
+               [trades] { return trades->model()->rowCount() == 1; },
+               std::chrono::milliseconds{5'000}),
            qPrintable(status->text()));
-  QCOMPARE(trades->item(0, 1)->text(), QString{"Buy"});
+  QCOMPARE(trades->model()->index(0, 1).data().toString(), QString{"Buy"});
   QTest::mouseClick(saveAndReplay, Qt::LeftButton);
   QVERIFY2(bte::test::waitUntil([&opened] { return opened.count() == 1; },
                                 std::chrono::milliseconds{10'000}),

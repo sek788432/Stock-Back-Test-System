@@ -47,11 +47,12 @@
 #include <QStandardPaths>
 #include <QString>
 #include <QStyle>
-#include <QTableWidget>
+#include <QTableView>
 #include <QToolButton>
 #include <QVariant>
 #include <QtConcurrentRun>
 #include <QtCore/Qt>
+#include <QtCore/qabstractitemmodel.h>
 #include <QtCore/qbytearray.h>
 #include <QtCore/qchar.h>
 #include <QtCore/qjsondocument.h>
@@ -216,9 +217,69 @@ QString formatMoney(const double value) {
       value, "$", 2);
 }
 
-QTableWidgetItem *makeItem(const QString &text) {
-  return std::make_unique<QTableWidgetItem>(text).release();
-}
+// Format only the cells requested by the view, even for long trading histories.
+class BacktestFillModel final : public QAbstractTableModel {
+public:
+  explicit BacktestFillModel(QObject *parent) : QAbstractTableModel{parent} {}
+
+  void replaceFills(std::vector<bindings::BacktestFillSnapshot> fills) {
+    beginResetModel();
+    fills_ = std::move(fills);
+    endResetModel();
+  }
+
+  [[nodiscard]] int rowCount(const QModelIndex &parent = {}) const override {
+    return parent.isValid() ? 0 : static_cast<int>(fills_.size());
+  }
+
+  [[nodiscard]] int columnCount(const QModelIndex &parent = {}) const override {
+    return parent.isValid() ? 0 : 5;
+  }
+
+  [[nodiscard]] QVariant headerData(int section, Qt::Orientation orientation,
+                                    int role) const override {
+    if (orientation != Qt::Horizontal || role != Qt::DisplayRole ||
+        section < 0 || section >= columnCount()) {
+      return {};
+    }
+    const std::array headers{BacktestTab::tr("Time"), BacktestTab::tr("Side"),
+                             BacktestTab::tr("Price"),
+                             BacktestTab::tr("Shares"),
+                             BacktestTab::tr("Amount")};
+    return headers.at(static_cast<std::size_t>(section));
+  }
+
+  [[nodiscard]] QVariant data(const QModelIndex &index,
+                              int role) const override {
+    if (role != Qt::DisplayRole || !index.isValid() || index.model() != this ||
+        index.row() >= rowCount() || index.column() >= columnCount()) {
+      return {};
+    }
+    const auto &fill = fills_.at(static_cast<std::size_t>(index.row()));
+    switch (index.column()) {
+    case 0:
+      return QDateTime::fromMSecsSinceEpoch(
+                 std::chrono::duration_cast<std::chrono::milliseconds>(
+                     fill.timestamp.time_since_epoch())
+                     .count(),
+                 QTimeZone::UTC)
+          .toString(Qt::ISODate);
+    case 1:
+      return fill.side == bindings::BacktestFillSide::buy
+                 ? BacktestTab::tr("Buy")
+                 : BacktestTab::tr("Sell");
+    case 2:
+      return QString{"$%1"}.arg(fill.price, 0, 'f', 4);
+    case 3:
+      return QString::number(fill.quantityShares);
+    default:
+      return formatMoney(fill.amount);
+    }
+  }
+
+private:
+  std::vector<bindings::BacktestFillSnapshot> fills_;
+};
 
 enum class RunStrategy : std::uint8_t { starter, selectable, python };
 
@@ -903,6 +964,7 @@ struct BacktestTab::RunState final {
   const void *slotOwner = nullptr;
   bool dataSourceReady = true;
   SelectableConditionControls conditionControls;
+  BacktestFillModel *fillModel = nullptr;
 };
 
 namespace {
@@ -1925,11 +1987,12 @@ BacktestTab::BacktestTab(BacktestRunner runner, ResultPublisher publisher,
   emptyState->setMaximumHeight(64);
   root->addWidget(emptyState);
 
-  auto *tradeLog = std::make_unique<QTableWidget>(0, 5, this).release();
+  auto *tradeLog = std::make_unique<QTableView>(this).release();
   tradeLog->setObjectName("backtestTradeLogTable");
   tradeLog->setAccessibleName("Backtest fill log");
-  tradeLog->setHorizontalHeaderLabels(
-      {tr("Time"), tr("Side"), tr("Price"), tr("Shares"), tr("Amount")});
+  runState_->fillModel =
+      std::make_unique<BacktestFillModel>(tradeLog).release();
+  tradeLog->setModel(runState_->fillModel);
   tradeLog->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   tradeLog->verticalHeader()->hide();
   tradeLog->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -2083,7 +2146,7 @@ void BacktestTab::handleBacktestFinished(
   auto *equity = findChild<QLabel *>("backtestEquityLabel");
   auto *pnl = findChild<QLabel *>("backtestPnlLabel");
   auto *bars = findChild<QLabel *>("backtestBarsLabel");
-  auto *tradeLog = findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *tradeLog = findChild<QTableView *>("backtestTradeLogTable");
   auto *summary = findChild<QGroupBox *>("backtestSummaryBox");
   auto *emptyState = findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
   auto *drafts = findChild<QComboBox *>("backtestUnsavedRunsCombo");
@@ -2106,7 +2169,7 @@ void BacktestTab::handleBacktestFinished(
   verify->setEnabled(strategyCombo->currentIndex() == 2 &&
                      runState_->dataSourceReady &&
                      static_cast<bool>(runState_->verificationRunner));
-  const auto result = runState_->watcher.result();
+  auto result = runState_->watcher.result();
   if (!result.ok()) {
     const auto message = QString::fromStdString(result.error().message);
     setLabelText(status, tr("Cannot run — %1").arg(message));
@@ -2125,7 +2188,7 @@ void BacktestTab::handleBacktestFinished(
     return;
   }
 
-  const auto &snapshot = result.value();
+  auto snapshot = std::move(result).value();
   auto diagnostics = QString{};
   for (const auto &message : snapshot.strategyDiagnostics) {
     if (!diagnostics.isEmpty()) {
@@ -2201,26 +2264,7 @@ void BacktestTab::handleBacktestFinished(
     tradeLog->setVisible(true);
   }
 
-  for (const auto &fill : snapshot.fills) {
-    const auto milliseconds =
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            fill.timestamp.time_since_epoch())
-            .count();
-    const auto row = tradeLog->rowCount();
-    tradeLog->insertRow(row);
-    tradeLog->setItem(
-        row, 0,
-        makeItem(QDateTime::fromMSecsSinceEpoch(milliseconds, QTimeZone::UTC)
-                     .toString(Qt::ISODate)));
-    tradeLog->setItem(row, 1,
-                      makeItem(fill.side == bindings::BacktestFillSide::buy
-                                   ? tr("Buy")
-                                   : tr("Sell")));
-    tradeLog->setItem(row, 2,
-                      makeItem(QString{"$%1"}.arg(fill.price, 0, 'f', 4)));
-    tradeLog->setItem(row, 3, makeItem(QString::number(fill.quantityShares)));
-    tradeLog->setItem(row, 4, makeItem(formatMoney(fill.amount)));
-  }
+  runState_->fillModel->replaceFills(std::move(snapshot.fills));
   if (runState_->runFromStrategy) {
     runState_->runFromStrategy = false;
     emit pythonRunUpdated(status->text(), false, diagnostics);
@@ -2276,8 +2320,8 @@ void BacktestTab::addSelectableConditions(
 }
 
 void BacktestTab::resetBacktestView() {
-  auto *tradeLog = findChild<QTableWidget *>("backtestTradeLogTable");
-  tradeLog->setRowCount(0);
+  auto *tradeLog = findChild<QTableView *>("backtestTradeLogTable");
+  runState_->fillModel->replaceFills({});
   tradeLog->setVisible(false);
   auto *summary = findChild<QGroupBox *>("backtestSummaryBox");
   summary->setVisible(false);
