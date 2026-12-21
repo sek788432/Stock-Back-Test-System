@@ -13,6 +13,7 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 
+@unittest.skipUnless(os.name == "posix", "The GCC and Clang coverage probes use the supported Unix quality toolchains")
 class CoverageConfigurationTest(unittest.TestCase):
     def run_coverage_probe(self, compiler: str, expected_format: str) -> None:
         with tempfile.TemporaryDirectory(prefix="coverage-configuration-") as temporary_directory:

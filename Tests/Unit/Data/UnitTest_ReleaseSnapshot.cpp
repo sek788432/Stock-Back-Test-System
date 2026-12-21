@@ -722,6 +722,10 @@ TEST(SegmentRetentionTest,
 
 TEST(SegmentRetentionTest,
      releaseReportsActiveSegmentDirectoryInspectionErrors) {
+#if defined(_WIN32)
+  GTEST_SKIP()
+      << "POSIX directory mode bits do not deny Windows directory traversal.";
+#endif
   ScopedSnapshotFixture fixture{"release-active-directory-inspection-error"};
   fixture.writeSymbol("SYN", threeHourlyRows);
   auto request = fixture.buildRequest();
@@ -755,6 +759,10 @@ TEST(SegmentRetentionTest,
 
 TEST(SegmentRetentionTest,
      releaseReportsTrashDirectoryInspectionErrorsAndRetainsReferences) {
+#if defined(_WIN32)
+  GTEST_SKIP()
+      << "POSIX directory mode bits do not deny Windows directory traversal.";
+#endif
   ScopedSnapshotFixture fixture{"release-trash-directory-inspection-error"};
   fixture.writeSymbol("SYN", threeHourlyRows);
   auto request = fixture.buildRequest();

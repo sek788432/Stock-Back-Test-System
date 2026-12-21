@@ -1,4 +1,5 @@
 #include "Bte/Results/ResultStore.h"
+#include "Bte/Core/Path.h"
 
 #include "Bte/Core/CanonicalJson.h"
 #include "Bte/Core/Digest.h"
@@ -385,8 +386,8 @@ public:
                              "SQLite 3.53.4 is required");
     }
     // GCOVR_EXCL_STOP
-    if (sqlite3_open_v2(path.string().c_str(), &handle_, flags, nullptr) !=
-        SQLITE_OK) {
+    if (sqlite3_open_v2(core::pathUtf8(path).c_str(), &handle_, flags,
+                        nullptr) != SQLITE_OK) {
       return error("Unable to open Result database");
     }
     sqlite3_busy_timeout(handle_, 5'000);
@@ -2084,7 +2085,7 @@ private:
     const auto flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX |
                        (create ? SQLITE_OPEN_CREATE : 0);
     const auto status =
-        sqlite3_open_v2(path.string().c_str(), &raw, flags, nullptr);
+        sqlite3_open_v2(core::pathUtf8(path).c_str(), &raw, flags, nullptr);
     database_.reset(raw);
     if (status != SQLITE_OK) {
       return error("Unable to open Result lease");

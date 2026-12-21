@@ -3,6 +3,7 @@ add_executable(
   Unit/Core/UnitTest_Bar.cpp
   Unit/Core/UnitTest_CanonicalJson.cpp
   Unit/Core/UnitTest_Cancellation.cpp
+  Unit/Core/UnitTest_Path.cpp
   Unit/Core/UnitTest_Result.cpp
   Unit/Core/UnitTest_Time.cpp)
 
@@ -613,6 +614,25 @@ if(BTE_BUILD_QT_APP)
   gtest_discover_tests(
     bte_replay_backtest_determinism_tests
     DISCOVERY_TIMEOUT 30)
+
+  add_executable(
+    bte_canonical_exchange_tests
+    Unit/Replay/UnitTest_CanonicalExchange.cpp)
+  target_link_libraries(
+    bte_canonical_exchange_tests
+    PRIVATE
+      GTest::gtest_main
+      bte::result_replay_bindings
+      bte::results
+      Qt6::Core)
+  add_test(
+    NAME bte_canonical_exchange
+    COMMAND
+      "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/Tools/VerifyCanonicalExchange.py"
+      --producer "$<TARGET_FILE:bte_replay_backtest_determinism_tests>"
+      --consumer "$<TARGET_FILE:bte_canonical_exchange_tests>")
+  set_tests_properties(bte_canonical_exchange PROPERTIES TIMEOUT 130)
 
   add_executable(
     bte_backtest_vm_tests

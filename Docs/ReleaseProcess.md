@@ -60,7 +60,10 @@ There is no emergency bypass. A bad release is withdrawn or followed by a tested
 
 ## Not implemented yet
 
-- Windows CI and complete supported-platform release matrix.
+- Native Windows 11 x64 desktop baseline verification and complete
+  supported-platform release acceptance. Hosted Windows Server development CI
+  and canonical Result exchange are part of the pre-merge workflow described
+  in [CI and Development Flow](Specs/CiDevFlow.md).
 - Installer generation and clean-machine smoke automation.
 - Code signing, notarization, and signed manifest flow.
 - Release acceptance of the managed runtime on clean supported machines and

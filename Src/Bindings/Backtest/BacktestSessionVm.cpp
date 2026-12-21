@@ -233,10 +233,10 @@ struct PreparedPythonBacktest final {
 std::filesystem::path applicationResourcesRoot() {
   const auto overrideRoot = qEnvironmentVariable("BTE_PYTHON_RESOURCES_ROOT");
   if (!overrideRoot.isEmpty()) {
-    return std::filesystem::path{overrideRoot.toStdString()};
+    return std::filesystem::path{overrideRoot.toStdU16String()};
   }
   auto applicationPath = std::filesystem::path{
-      QCoreApplication::applicationDirPath().toStdString()};
+      QCoreApplication::applicationDirPath().toStdU16String()};
   if (applicationPath.filename() == "MacOS" &&
       applicationPath.parent_path().filename() == "Contents") {
     return applicationPath.parent_path() / "Resources";
@@ -248,7 +248,7 @@ std::filesystem::path
 applicationWorkerBootstrapPath(const std::filesystem::path &resourcesRoot) {
   const auto overridePath = qEnvironmentVariable("BTE_PYTHON_WORKER_BOOTSTRAP");
   if (!overridePath.isEmpty()) {
-    return std::filesystem::path{overridePath.toStdString()};
+    return std::filesystem::path{overridePath.toStdU16String()};
   }
   auto packaged = resourcesRoot / "Python" / "worker_bootstrap.py";
   if (std::filesystem::is_regular_file(packaged)) {

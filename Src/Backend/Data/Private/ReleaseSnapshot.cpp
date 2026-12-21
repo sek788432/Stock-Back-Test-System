@@ -1,6 +1,7 @@
 #include "Bte/Data/ReleaseSnapshot.h"
 
 #include "Bte/Core/Digest.h"
+#include "Bte/Core/Path.h"
 
 #include "Bte/Data/SegmentRetention.h"
 
@@ -63,7 +64,7 @@ lockSnapshotPublication(const std::filesystem::path &storeDirectory) {
   sqlite3 *raw = nullptr;
   const auto path = storeDirectory / "SnapshotOperations.sqlite3";
   const auto opened = sqlite3_open_v2(
-      path.string().c_str(), &raw,
+      core::pathUtf8(path).c_str(), &raw,
       SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
       nullptr);
   lock->database.reset(raw);

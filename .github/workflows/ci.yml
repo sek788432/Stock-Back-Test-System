@@ -20,13 +20,14 @@ jobs:
   all-tests:
     name: All tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os:
-          - ubuntu-latest
-          - macos-latest
+          - ubuntu-22.04
+          - ubuntu-24.04
+          - macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -90,10 +91,11 @@ jobs:
         env:
           BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
           QT_DEBUG_PLUGINS: "1"
+          BTE_CANONICAL_ARTIFACT: ${{ github.workspace }}/Output/CanonicalArtifact
         run: ctest --preset qt-dev --no-tests=error --output-on-failure --timeout 600 --output-junit Output/qt-dev/CTestResults.xml
 
       - name: Repeat macOS spawn setup failure test
-        if: matrix.os == 'macos-latest'
+        if: matrix.os == 'macos-15'
         run: >-
           ctest --preset qt-dev
           --tests-regex '^ManagedWorkerProcessTest\.reportsSpawnSetupFailuresAndReleasesEveryDescriptor$'
@@ -113,6 +115,13 @@ jobs:
             Output/qt-dev/CMakeCache.txt
             Output/qt-dev/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
+
+      - name: Upload canonical result fixture
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: canonical-${{ matrix.os }}-${{ github.sha }}
+          path: Output/CanonicalArtifact
+          if-no-files-found: error
 
   windows-tests:
     name: All tests (Windows Server 2025 x64)
@@ -179,6 +188,7 @@ jobs:
         env:
           BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
           QT_DEBUG_PLUGINS: "1"
+          BTE_CANONICAL_ARTIFACT: ${{ github.workspace }}/Output/CanonicalArtifact
         run: ctest --preset qt-dev-windows --no-tests=error --timeout 600 --output-on-failure --output-junit Output/qt-dev-windows/CTestResults.xml
 
       - name: Upload Windows test evidence
@@ -193,6 +203,103 @@ jobs:
             Output/qt-dev-windows/CMakeCache.txt
             Output/qt-dev-windows/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
+
+      - name: Upload canonical result fixture
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: canonical-windows-2025-${{ github.sha }}
+          path: Output/CanonicalArtifact
+          if-no-files-found: error
+
+  canonical-exchange:
+    name: Canonical result exchange (${{ matrix.os }})
+    needs: [all-tests, windows-tests]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Bootstrap pinned vcpkg registry (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          git clone --branch 2026.07.29 --depth 1 https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
+          test "$(git -C "$RUNNER_TEMP/vcpkg" rev-parse HEAD)" = 9e593bb18ea69cc5095e012465dcd675a822ed0d
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: Bootstrap pinned vcpkg registry (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          git clone --branch 2026.07.29 --depth 1 https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP/vcpkg"
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg clone failed' }
+          if ((git -C "$env:RUNNER_TEMP/vcpkg" rev-parse HEAD) -ne '9e593bb18ea69cc5095e012465dcd675a822ed0d') { throw 'Unexpected vcpkg revision' }
+          & "$env:RUNNER_TEMP/vcpkg/bootstrap-vcpkg.bat" -disableMetrics
+
+      - name: Install Qt (Unix)
+        if: runner.os != 'Windows'
+        uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730 # v4.3.1
+        with:
+          version: '6.9.*'
+          modules: qtcharts
+          cache: true
+
+      - name: Install Qt (Windows)
+        if: runner.os == 'Windows'
+        uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730 # v4.3.1
+        with:
+          version: '6.9.*'
+          arch: win64_msvc2022_64
+          modules: qtcharts
+          cache: true
+
+      - name: Build replay-only consumer (Unix)
+        if: runner.os != 'Windows'
+        env:
+          VCPKG_ROOT: ${{ runner.temp }}/vcpkg
+        run: |
+          cmake --preset qt-dev -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          cmake --build --preset qt-dev --target bte_canonical_exchange_tests --parallel
+
+      - name: Build replay-only consumer (Windows)
+        if: runner.os == 'Windows'
+        env:
+          VCPKG_ROOT: ${{ runner.temp }}/vcpkg
+        run: |
+          cmake --preset qt-dev-windows -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          if ($LASTEXITCODE -ne 0) { throw 'Configuration failed' }
+          cmake --build --preset qt-dev-windows --target bte_canonical_exchange_tests --parallel
+
+      - name: Download every producer fixture
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          pattern: canonical-*-${{ github.sha }}
+          path: Output/CanonicalImports
+
+      - name: Reopen and replay every platform fixture (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          for platform in ubuntu-22.04 ubuntu-24.04 macos-15 windows-2025; do
+            python Tools/VerifyCanonicalExchange.py --consumer Output/qt-dev/Tests/bte_canonical_exchange_tests --import-directory "Output/CanonicalImports/canonical-$platform-$GITHUB_SHA"
+          done
+
+      - name: Reopen and replay every platform fixture (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          foreach ($platform in @('ubuntu-22.04', 'ubuntu-24.04', 'macos-15', 'windows-2025')) {
+            python Tools/VerifyCanonicalExchange.py --consumer Output/qt-dev-windows/Tests/Debug/bte_canonical_exchange_tests.exe --import-directory "Output/CanonicalImports/canonical-$platform-$env:GITHUB_SHA"
+            if ($LASTEXITCODE -ne 0) { throw "Canonical import failed: $platform" }
+          }
 
   project-standards:
     name: Project standards review
@@ -435,17 +542,19 @@ jobs:
     needs:
       - project-standards
       - all-tests
+      - windows-tests
+      - canonical-exchange
       - static-analysis
       - coverage
       - sanitizers
     runs-on: ubuntu-latest
     steps:
       - name: Reject failed or cancelled checks
-        if: needs.all-tests.result != 'success' || needs.project-standards.result != 'success' || needs.static-analysis.result != 'success' || needs.coverage.result != 'success' || needs.sanitizers.result != 'success'
+        if: needs.all-tests.result != 'success' || needs.windows-tests.result != 'success' || needs.canonical-exchange.result != 'success' || needs.project-standards.result != 'success' || needs.static-analysis.result != 'success' || needs.coverage.result != 'success' || needs.sanitizers.result != 'success'
         run: |
-          echo "Tests, standards, analysis, sanitizers, and changed-code coverage must pass before merge."
+          echo "Platform tests, canonical result exchange, standards, analysis, sanitizers, and changed-code coverage must pass before merge."
           exit 1
 
       - name: Approve successful checks
-        if: needs.all-tests.result == 'success' && needs.project-standards.result == 'success' && needs.static-analysis.result == 'success' && needs.coverage.result == 'success' && needs.sanitizers.result == 'success'
-        run: echo "Tests, standards, analysis, sanitizers, and changed-code coverage passed."
+        if: needs.all-tests.result == 'success' && needs.windows-tests.result == 'success' && needs.canonical-exchange.result == 'success' && needs.project-standards.result == 'success' && needs.static-analysis.result == 'success' && needs.coverage.result == 'success' && needs.sanitizers.result == 'success'
+        run: echo "Platform tests, canonical result exchange, standards, analysis, sanitizers, and changed-code coverage passed."

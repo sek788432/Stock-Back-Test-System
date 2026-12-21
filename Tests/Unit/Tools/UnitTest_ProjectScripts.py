@@ -16,6 +16,7 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 
+@unittest.skipUnless(os.name == "posix", "Unix developer shell entry points and executable permissions")
 class ProjectScriptsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()

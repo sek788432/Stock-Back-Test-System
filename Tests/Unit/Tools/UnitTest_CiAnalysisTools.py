@@ -152,7 +152,7 @@ class CiWorkflowSecurityTest(unittest.TestCase):
             "  project-standards:", 1
         )[0]
 
-        self.assertIn("if: matrix.os == 'macos-latest'", all_tests)
+        self.assertIn("if: matrix.os == 'macos-15'", all_tests)
         self.assertIn("name: Repeat macOS spawn setup failure test", all_tests)
         self.assertIn(
             "--tests-regex '^ManagedWorkerProcessTest\\."
@@ -203,6 +203,26 @@ class CiWorkflowSecurityTest(unittest.TestCase):
         ):
             with self.subTest(required=required):
                 self.assertIn(required, windows_job)
+
+    def test_all_platforms_and_exchange_are_required_by_the_aggregate(self) -> None:
+        platform_job = self.workflow.split("  all-tests:", 1)[1].split(
+            "  windows-tests:", 1
+        )[0]
+        exchange_job = self.workflow.split("  canonical-exchange:", 1)[1].split(
+            "  project-standards:", 1
+        )[0]
+        merge_gate = self.workflow.split("  merge-gate:", 1)[1]
+        for platform in ("ubuntu-22.04", "ubuntu-24.04", "macos-15"):
+            self.assertIn(f"- {platform}", platform_job)
+            self.assertIn(platform, exchange_job)
+        self.assertIn("windows-2025", exchange_job)
+        self.assertIn("needs: [all-tests, windows-tests]", exchange_job)
+        self.assertIn("if: always()", merge_gate)
+        for job in ("all-tests", "windows-tests", "canonical-exchange"):
+            with self.subTest(job=job):
+                self.assertIn(f"- {job}", merge_gate)
+                self.assertIn(f"needs.{job}.result != 'success'", merge_gate)
+                self.assertIn(f"needs.{job}.result == 'success'", merge_gate)
 
 
 class StaticAnalysisToolTest(unittest.TestCase):

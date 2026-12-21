@@ -173,11 +173,11 @@ std::filesystem::path defaultApplicationStore(const char *environmentName,
                                               const char *leaf) {
   const auto configured = qEnvironmentVariable(environmentName);
   if (!configured.isEmpty()) {
-    return std::filesystem::path{configured.toStdString()};
+    return std::filesystem::path{configured.toStdU16String()};
   }
   return std::filesystem::path{QStandardPaths::writableLocation(
                                    QStandardPaths::AppLocalDataLocation)
-                                   .toStdString()} /
+                                   .toStdU16String()} /
          leaf;
 }
 

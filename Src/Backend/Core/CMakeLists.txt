@@ -5,6 +5,7 @@ add_library(
     Include/Bte/Core/CanonicalJson.h
     Include/Bte/Core/Cancellation.h
     Include/Bte/Core/Digest.h
+    Include/Bte/Core/Path.h
     Include/Bte/Core/Result.h
     Include/Bte/Core/Time.h
     Private/Bar.cpp

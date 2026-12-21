@@ -9,6 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 
 
+@unittest.skipUnless(os.name == "posix", "RunTest.sh is the Unix developer entry point")
 class RunTestScriptTest(unittest.TestCase):
     def runScript(self, *arguments: str) -> str:
         with tempfile.TemporaryDirectory(prefix="bte-run-test-") as temporary:
