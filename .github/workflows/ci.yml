@@ -90,7 +90,7 @@ jobs:
         env:
           BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
           QT_DEBUG_PLUGINS: "1"
-        run: ctest --preset qt-dev --no-tests=error --timeout 600 --output-on-failure --output-junit Output/qt-dev/CTestResults.xml
+        run: ctest --preset qt-dev --no-tests=error --output-on-failure --timeout 600 --output-junit Output/qt-dev/CTestResults.xml
 
       - name: Repeat macOS spawn setup failure test
         if: matrix.os == 'macos-latest'

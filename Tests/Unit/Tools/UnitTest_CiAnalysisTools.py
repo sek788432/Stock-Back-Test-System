@@ -167,6 +167,43 @@ class CiWorkflowSecurityTest(unittest.TestCase):
             all_tests.index("name: Repeat macOS spawn setup failure test"),
         )
 
+    def test_windows_development_job_uses_consistent_native_configuration(self) -> None:
+        windows_job = self.workflow.split("  windows-tests:", 1)[1].split(
+            "  project-standards:", 1
+        )[0]
+        presets = json.loads((REPOSITORY_ROOT / "CMakePresets.json").read_text())
+        configure = next(
+            preset for preset in presets["configurePresets"]
+            if preset["name"] == "qt-dev-windows"
+        )
+        build = next(
+            preset for preset in presets["buildPresets"]
+            if preset["name"] == "qt-dev-windows"
+        )
+        test = next(
+            preset for preset in presets["testPresets"]
+            if preset["name"] == "qt-dev-windows"
+        )
+
+        self.assertEqual(configure["generator"], "Visual Studio 17 2022")
+        self.assertEqual(configure["architecture"], "x64")
+        self.assertEqual(configure["cacheVariables"]["VCPKG_TARGET_TRIPLET"], "x64-windows")
+        self.assertEqual(build["configuration"], test["configuration"])
+        self.assertEqual(test["execution"]["noTestsAction"], "error")
+        for required in (
+            "runs-on: windows-2025",
+            "bootstrap-vcpkg.bat",
+            "win64_msvc2022_64",
+            "-DCMAKE_COMPILE_WARNING_AS_ERROR=ON",
+            "cmake --build --preset qt-dev-windows",
+            "ctest --preset qt-dev-windows --no-tests=error",
+            "BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES",
+            "if: always()",
+            "CTestResults.xml",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, windows_job)
+
 
 class StaticAnalysisToolTest(unittest.TestCase):
     def test_static_analysis_allows_time_for_the_full_tool_chain(self) -> None:
