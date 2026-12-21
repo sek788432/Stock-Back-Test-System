@@ -92,7 +92,12 @@ jobs:
           BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
           QT_DEBUG_PLUGINS: "1"
           BTE_CANONICAL_ARTIFACT: ${{ github.workspace }}/Output/CanonicalArtifact
-        run: ctest --preset qt-dev --no-tests=error --output-on-failure --timeout 600 --output-junit Output/qt-dev/CTestResults.xml
+        run: |
+          ctest --preset qt-dev --show-only=json-v1 > Output/qt-dev/CTestInventory.json
+          ctest --preset qt-dev --no-tests=error --output-on-failure --timeout 600 --output-junit Output/qt-dev/CTestResults.xml
+
+      - name: Verify platform test inventory and skips
+        run: python Tools/CheckPlatformTestReport.py --inventory Output/qt-dev/CTestInventory.json --report Output/qt-dev/CTestResults.xml --platform "$RUNNER_OS"
 
       - name: Repeat macOS spawn setup failure test
         if: matrix.os == 'macos-15'
@@ -111,6 +116,7 @@ jobs:
           path: |
             Output/PlatformEvidence/Runner.txt
             Output/qt-dev/CTestResults.xml
+            Output/qt-dev/CTestInventory.json
             Output/qt-dev/Testing/Temporary/*.log
             Output/qt-dev/CMakeCache.txt
             Output/qt-dev/CMakeFiles/CMakeConfigureLog.yaml
@@ -189,7 +195,13 @@ jobs:
           BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
           QT_DEBUG_PLUGINS: "1"
           BTE_CANONICAL_ARTIFACT: ${{ github.workspace }}/Output/CanonicalArtifact
-        run: ctest --preset qt-dev-windows --no-tests=error --timeout 600 --output-on-failure --output-junit Output/qt-dev-windows/CTestResults.xml
+        run: |
+          ctest --preset qt-dev-windows --show-only=json-v1 > Output/qt-dev-windows/CTestInventory.json
+          if ($LASTEXITCODE -ne 0) { throw 'CTest discovery failed' }
+          ctest --preset qt-dev-windows --no-tests=error --timeout 600 --output-on-failure --output-junit Output/qt-dev-windows/CTestResults.xml
+
+      - name: Verify platform test inventory and skips
+        run: python Tools/CheckPlatformTestReport.py --inventory Output/qt-dev-windows/CTestInventory.json --report Output/qt-dev-windows/CTestResults.xml --platform Windows
 
       - name: Upload Windows test evidence
         if: always()
@@ -199,6 +211,7 @@ jobs:
           path: |
             Output/WindowsEvidence/Runner.txt
             Output/qt-dev-windows/CTestResults.xml
+            Output/qt-dev-windows/CTestInventory.json
             Output/qt-dev-windows/Testing/Temporary/*.log
             Output/qt-dev-windows/CMakeCache.txt
             Output/qt-dev-windows/CMakeFiles/CMakeConfigureLog.yaml

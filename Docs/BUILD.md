@@ -81,13 +81,26 @@ $testPython = (Resolve-Path Output/DataFetcherTestVenv/Scripts/python.exe).Path
 cmake --preset qt-dev-windows -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DPython3_EXECUTABLE=$testPython"
 cmake --build --preset qt-dev-windows --parallel
 $env:BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES = '1'
-ctest --preset qt-dev-windows --output-on-failure
+ctest --preset qt-dev-windows --show-only=json-v1 > Output/qt-dev-windows/CTestInventory.json
+ctest --preset qt-dev-windows --output-on-failure --output-junit Output/qt-dev-windows/CTestResults.xml
+& $testPython Tools/CheckPlatformTestReport.py --inventory Output/qt-dev-windows/CTestInventory.json --report Output/qt-dev-windows/CTestResults.xml --platform Windows
 ```
 
 Set `CMAKE_PREFIX_PATH` to the Qt installation prefix and add its `bin`
 directory to `PATH` for CTest so Qt libraries and plugins can be discovered.
 The preset uses the Debug configuration for both build and test. Windows
 validation remains planned until the platform tests execute successfully.
+
+To verify an exchanged synthetic Result artifact, use the replay-only test
+executable from the same build and an extracted fixture directory:
+
+```powershell
+& $testPython Tools/VerifyCanonicalExchange.py --consumer Output/qt-dev-windows/Tests/Debug/bte_canonical_exchange_tests.exe --import-directory Output/CanonicalImports/Fixture
+```
+
+The Windows hosted CI job uses Windows Server 2025 x64. Native Windows 11
+x64 desktop acceptance requires executing the build and test sequence on that
+operating system. Headless automated Qt tests run with the offscreen plugin.
 
 ## Root developer scripts
 

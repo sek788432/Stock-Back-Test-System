@@ -235,6 +235,7 @@ add_test(
   NAME bte_project_standards_tests
   COMMAND
     ${Python3_EXECUTABLE} -m unittest discover
+    -v
     -s ${CMAKE_CURRENT_SOURCE_DIR}/Unit/Tools
     -p UnitTest_*.py)
 set_tests_properties(

@@ -136,19 +136,7 @@ public:
     static_cast<void>(other);
 #endif
   }
-  VerificationFileLock &operator=(VerificationFileLock &&other) noexcept {
-    if (this != &other) {
-      release();
-#if defined(__APPLE__) || defined(__linux__)
-      descriptor_ = std::exchange(other.descriptor_, -1);
-#elif defined(_WIN32)
-      handle_ = std::exchange(other.handle_, INVALID_HANDLE_VALUE);
-#else
-      static_cast<void>(other);
-#endif
-    }
-    return *this;
-  }
+  VerificationFileLock &operator=(VerificationFileLock &&) = delete;
 
   [[nodiscard]] static core::Result<VerificationFileLock>
   acquire(const std::filesystem::path &directory) {

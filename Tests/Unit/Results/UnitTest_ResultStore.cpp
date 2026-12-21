@@ -2119,7 +2119,7 @@ TEST_F(ResultStoreFixture,
 }
 
 TEST_F(ResultStoreFixture, verificationStoreRejectsSymlinkedLockFile) {
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
   const auto resultStoreRoot = root_ / "VerificationSymlinkLock";
   const auto directory = resultStoreRoot / "Verifications";
   std::filesystem::create_directories(directory);
@@ -2143,7 +2143,7 @@ TEST_F(ResultStoreFixture, verificationStoreRejectsSymlinkedLockFile) {
                   std::istreambuf_iterator<char>{}};
   EXPECT_EQ(preservedContents, "preserve target");
 #else
-  GTEST_SKIP() << "The verification lock uses O_NOFOLLOW on POSIX.";
+  GTEST_SKIP() << "Native no-follow verification locks require a supported OS.";
 #endif
 }
 

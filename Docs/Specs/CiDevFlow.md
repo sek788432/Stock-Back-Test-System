@@ -57,7 +57,11 @@ must allow creation of symbolic links for filesystem corruption regressions.
 
 The Windows and existing platform test jobs upload commit-identified runner
 information, the CMake configuration cache, available CTest JUnit and log
-files, and configure diagnostics even when a test fails.
+files, the discovered CTest inventory, and configure diagnostics even when a
+test fails. `Tools/CheckPlatformTestReport.py` checks the inventory against the
+JUnit report, requires representative application and lifecycle tests, and
+rejects unrecognized CTest, Qt, and Python skips. The Unix developer scripts
+and the Windows preset can run the same registered test inventory locally.
 
 The workflow does **not** currently require DataFetcher pytest, mutation
 testing, ruff, Clazy, CodeQL, a custom Clang AST policy plugin, or a determinism
