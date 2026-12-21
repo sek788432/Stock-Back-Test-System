@@ -37,7 +37,18 @@ run reports the same aggregate checks as `Post-merge verification`, making
 post-merge failures visible as follow-up evidence without changing the already
 completed merge decision.
 
-The workflow does **not** currently run Windows, DataFetcher pytest, mutation
+The `windows-tests` job is a development diagnostic on the Windows Server 2025
+x64 hosted runner. It uses the `qt-dev-windows` MSVC 2022 Debug preset,
+the pinned vcpkg registry and Qt 6.9, and attempts the full registered CTest
+suite. It is not yet an implemented merge-blocking Windows validation or
+evidence for the Windows 11 x64 release baseline. Windows compatibility
+remains planned until the complete platform validation passes.
+
+The Windows and existing platform test jobs upload commit-identified runner
+information, the CMake configuration cache, available CTest JUnit and log
+files, and configure diagnostics even when a test fails.
+
+The workflow does **not** currently require Windows, DataFetcher pytest, mutation
 testing, ruff, Clazy, CodeQL, a custom Clang AST policy plugin, or a determinism
 fixture comparison.
 

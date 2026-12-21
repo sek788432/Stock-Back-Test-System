@@ -15,7 +15,7 @@ remaining canonical result families described in
 
 - **CMake** 3.24 or newer
 - **Make** or **Ninja** — presets use **Unix Makefiles** by default so Xcode Command Line Tools are enough; install Ninja (`brew install ninja`) if you prefer it.
-- A **C++20** compiler (Apple Clang, upstream Clang, or GCC 10+)
+- A **C++20** compiler (Apple Clang, upstream Clang, GCC 10+, or MSVC 2022)
 - **Git** and the pinned **vcpkg** checkout below for SQLite 3.53.4. GoogleTest
   also uses Git on the first test configure.
 
@@ -60,6 +60,34 @@ For example, configure with `cmake --preset dev -B Output/ManifestDev`, then
 build with `cmake --build Output/ManifestDev` and test with
 `ctest --test-dir Output/ManifestDev --output-on-failure`. The root scripts and
 other commands below inherit `VCPKG_ROOT`; no Homebrew SQLite probe is used.
+
+### Windows x64 development build
+
+The Windows preset is configured for Visual Studio 2022 with the Desktop
+development with C++ workload, the Windows SDK, and the `x64-windows` vcpkg
+triplet. Install CMake 3.24+, Git, Python 3.12, and Qt 6.9 for MSVC 2022 x64
+including Qt Charts. Open PowerShell in the repository root and set the Qt
+prefix to the actual installation directory before configuring.
+
+```powershell
+git clone --branch 2026.07.29 --depth 1 https://github.com/microsoft/vcpkg.git Output/Vcpkg
+if ((git -C Output/Vcpkg rev-parse HEAD) -ne '9e593bb18ea69cc5095e012465dcd675a822ed0d') { throw 'Unexpected vcpkg revision' }
+& .\Output\Vcpkg\bootstrap-vcpkg.bat -disableMetrics
+if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed' }
+$env:VCPKG_ROOT = (Resolve-Path Output/Vcpkg).Path
+python -m venv Output/DataFetcherTestVenv
+$testPython = (Resolve-Path Output/DataFetcherTestVenv/Scripts/python.exe).Path
+& $testPython -m pip install --requirement DataFetcher/requirements.txt
+cmake --preset qt-dev-windows -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DPython3_EXECUTABLE=$testPython"
+cmake --build --preset qt-dev-windows --parallel
+$env:BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES = '1'
+ctest --preset qt-dev-windows --output-on-failure
+```
+
+Set `CMAKE_PREFIX_PATH` to the Qt installation prefix and add its `bin`
+directory to `PATH` for CTest so Qt libraries and plugins can be discovered.
+The preset uses the Debug configuration for both build and test. Windows
+validation remains planned until the platform tests execute successfully.
 
 ## Root developer scripts
 
@@ -255,7 +283,7 @@ configuring.
 | Path                         | Role                                              |
 | ---------------------------- | ------------------------------------------------- |
 | `CMakeLists.txt`             | Root project, optional tests, FetchContent (GTest) |
-| `CMakePresets.json`        | `dev`, `qt-dev`, `dev-sanitize`, `dev-tsan`, `analysis`, `coverage`, `release` |
+| `CMakePresets.json`        | `dev`, `qt-dev`, `qt-dev-windows`, `dev-sanitize`, `dev-tsan`, `analysis`, `coverage`, `release` |
 | `Output/<preset>/`        | CMake binary directory (gitignored; e.g. `Output/dev`) |
 | `CMake/CompilerWarnings.cmake` | Shared warning flags                            |
 | `CMake/Sanitizers.cmake`   | ASan/UBSan or TSan instrumentation                 |

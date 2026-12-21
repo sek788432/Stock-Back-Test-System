@@ -59,6 +59,20 @@ jobs:
           modules: qtcharts
           cache: true
 
+      - name: Record runner and toolchain evidence
+        run: |
+          mkdir -p Output/PlatformEvidence
+          {
+            printf 'Commit: %s\nRunner image: %s %s\nArchitecture: %s\n' "$GITHUB_SHA" "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$RUNNER_ARCH"
+            uname -a
+            if [[ "$RUNNER_OS" == macOS ]]; then sw_vers; else cat /etc/os-release; fi
+            c++ --version
+            cmake --version
+            qmake -query
+            "$RUNNER_TEMP/datafetcher-test-venv/bin/python" -m pip freeze
+            git -C "$RUNNER_TEMP/vcpkg" rev-parse HEAD
+          } > Output/PlatformEvidence/Runner.txt
+
       - name: Configure all tests
         env:
           VCPKG_ROOT: ${{ runner.temp }}/vcpkg
@@ -75,7 +89,8 @@ jobs:
       - name: Run every registered test
         env:
           BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
-        run: ctest --preset qt-dev --no-tests=error --output-on-failure
+          QT_DEBUG_PLUGINS: "1"
+        run: ctest --preset qt-dev --no-tests=error --timeout 600 --output-on-failure --output-junit Output/qt-dev/CTestResults.xml
 
       - name: Repeat macOS spawn setup failure test
         if: matrix.os == 'macos-latest'
@@ -85,6 +100,99 @@ jobs:
           --no-tests=error
           --repeat until-fail:3
           --output-on-failure
+
+      - name: Upload platform test evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: platform-tests-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            Output/PlatformEvidence/Runner.txt
+            Output/qt-dev/CTestResults.xml
+            Output/qt-dev/Testing/Temporary/*.log
+            Output/qt-dev/CMakeCache.txt
+            Output/qt-dev/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: warn
+
+  windows-tests:
+    name: All tests (Windows Server 2025 x64)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned DataFetcher test dependencies
+        run: |
+          python -m venv "$env:RUNNER_TEMP/datafetcher-test-venv"
+          & "$env:RUNNER_TEMP/datafetcher-test-venv/Scripts/python.exe" -m pip install --disable-pip-version-check --requirement DataFetcher/requirements.txt
+
+      - name: Bootstrap pinned vcpkg registry
+        run: |
+          git clone --branch 2026.07.29 --depth 1 https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP/vcpkg"
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg clone failed' }
+          if ((git -C "$env:RUNNER_TEMP/vcpkg" rev-parse HEAD) -ne '9e593bb18ea69cc5095e012465dcd675a822ed0d') { throw 'Unexpected vcpkg revision' }
+          & "$env:RUNNER_TEMP/vcpkg/bootstrap-vcpkg.bat" -disableMetrics
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730 # v4.3.1
+        with:
+          version: '6.9.*'
+          arch: win64_msvc2022_64
+          modules: qtcharts
+          cache: true
+
+      - name: Record Windows runner and toolchain evidence
+        run: |
+          New-Item -ItemType Directory -Force Output/WindowsEvidence | Out-Null
+          @(
+            "Commit: $env:GITHUB_SHA"
+            "Runner image: $env:ImageOS $env:ImageVersion"
+            "Runner architecture: $env:RUNNER_ARCH"
+            (Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, BuildNumber, OSArchitecture | Out-String)
+            (cmake --version | Out-String)
+            (qmake -query | Out-String)
+            (& "$env:RUNNER_TEMP/datafetcher-test-venv/Scripts/python.exe" -m pip freeze | Out-String)
+            (git -C "$env:RUNNER_TEMP/vcpkg" rev-parse HEAD)
+          ) | Set-Content Output/WindowsEvidence/Runner.txt
+
+      - name: Configure all tests
+        env:
+          VCPKG_ROOT: ${{ runner.temp }}/vcpkg
+        run: |
+          cmake --preset qt-dev-windows -DBTE_BUILD_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DPython3_EXECUTABLE=$env:RUNNER_TEMP/datafetcher-test-venv/Scripts/python.exe" "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+
+      - name: Build all tests
+        run: cmake --build --preset qt-dev-windows --parallel
+
+      - name: Run every registered test
+        env:
+          BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
+          QT_DEBUG_PLUGINS: "1"
+        run: ctest --preset qt-dev-windows --no-tests=error --timeout 600 --output-on-failure --output-junit Output/qt-dev-windows/CTestResults.xml
+
+      - name: Upload Windows test evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: windows-tests-${{ github.sha }}
+          path: |
+            Output/WindowsEvidence/Runner.txt
+            Output/qt-dev-windows/CTestResults.xml
+            Output/qt-dev-windows/Testing/Temporary/*.log
+            Output/qt-dev-windows/CMakeCache.txt
+            Output/qt-dev-windows/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: warn
 
   project-standards:
     name: Project standards review
