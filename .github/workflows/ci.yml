@@ -94,7 +94,7 @@ jobs:
           BTE_CANONICAL_ARTIFACT: ${{ github.workspace }}/Output/CanonicalArtifact
         run: |
           ctest --preset qt-dev --show-only=json-v1 > Output/qt-dev/CTestInventory.json
-          ctest --preset qt-dev --no-tests=error --output-on-failure --timeout 600 --output-junit Output/qt-dev/CTestResults.xml
+          ctest --preset qt-dev --no-tests=error --output-on-failure --timeout 600 --output-junit "$GITHUB_WORKSPACE/Output/qt-dev/CTestResults.xml"
 
       - name: Verify platform test inventory and skips
         run: python Tools/CheckPlatformTestReport.py --inventory Output/qt-dev/CTestInventory.json --report Output/qt-dev/CTestResults.xml --platform "$RUNNER_OS"
@@ -185,7 +185,7 @@ jobs:
         env:
           VCPKG_ROOT: ${{ runner.temp }}/vcpkg
         run: |
-          cmake --preset qt-dev-windows -DBTE_BUILD_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DPython3_EXECUTABLE=$env:RUNNER_TEMP/datafetcher-test-venv/Scripts/python.exe" "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+          cmake --preset qt-dev-windows -G 'Visual Studio 18 2026' -DBTE_BUILD_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DPython3_EXECUTABLE=$env:RUNNER_TEMP/datafetcher-test-venv/Scripts/python.exe" "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 
       - name: Build all tests
         run: cmake --build --preset qt-dev-windows --parallel
@@ -198,7 +198,7 @@ jobs:
         run: |
           ctest --preset qt-dev-windows --show-only=json-v1 > Output/qt-dev-windows/CTestInventory.json
           if ($LASTEXITCODE -ne 0) { throw 'CTest discovery failed' }
-          ctest --preset qt-dev-windows --no-tests=error --timeout 600 --output-on-failure --output-junit Output/qt-dev-windows/CTestResults.xml
+          ctest --preset qt-dev-windows --no-tests=error --timeout 600 --output-on-failure --output-junit "$env:GITHUB_WORKSPACE/Output/qt-dev-windows/CTestResults.xml"
 
       - name: Verify platform test inventory and skips
         run: python Tools/CheckPlatformTestReport.py --inventory Output/qt-dev-windows/CTestInventory.json --report Output/qt-dev-windows/CTestResults.xml --platform Windows
@@ -289,7 +289,7 @@ jobs:
         env:
           VCPKG_ROOT: ${{ runner.temp }}/vcpkg
         run: |
-          cmake --preset qt-dev-windows -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          cmake --preset qt-dev-windows -G 'Visual Studio 18 2026' -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
           if ($LASTEXITCODE -ne 0) { throw 'Configuration failed' }
           cmake --build --preset qt-dev-windows --target bte_canonical_exchange_tests --parallel
 

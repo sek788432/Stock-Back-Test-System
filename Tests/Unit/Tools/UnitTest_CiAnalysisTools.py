@@ -192,6 +192,7 @@ class CiWorkflowSecurityTest(unittest.TestCase):
         self.assertEqual(test["execution"]["noTestsAction"], "error")
         for required in (
             "runs-on: windows-2025",
+            "-G 'Visual Studio 18 2026'",
             "bootstrap-vcpkg.bat",
             "win64_msvc2022_64",
             "-DCMAKE_COMPILE_WARNING_AS_ERROR=ON",

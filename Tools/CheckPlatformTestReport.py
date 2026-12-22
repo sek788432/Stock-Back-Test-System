@@ -26,6 +26,8 @@ DEBUG_SKIPS = {
 }
 
 WINDOWS_SKIPS = {
+    "RuntimeProfileTest.reportsRuntimeFileOpenStatAndMappingFailuresWithoutLeakingDescriptors":
+        "Runtime file system calls are unavailable on this platform.",
     "SegmentRetentionTest.releaseReportsActiveSegmentDirectoryInspectionErrors":
         "POSIX directory mode bits do not deny Windows directory traversal.",
     "SegmentRetentionTest.releaseReportsTrashDirectoryInspectionErrorsAndRetainsReferences":
@@ -57,6 +59,8 @@ WINDOWS_PYTHON_SKIP_REASONS = {
 def expected_ctest_skip(name: str, output: str, platform: str) -> bool:
     if name in DEBUG_SKIPS:
         return DEBUG_SKIPS[name] in output
+    if name == "RuntimeProfileTest.discoversTheInstalledProfileFromApplicationResources":
+        return platform != "macOS" and "Managed runtime discovery requires macOS arm64." in output
     if name.startswith("ManagedWorkerProcessTest."):
         if platform != "macOS" and "Descriptor-scoped SIGPIPE suppression is Darwin-specific." in output:
             return True

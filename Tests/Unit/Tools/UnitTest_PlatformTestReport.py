@@ -46,6 +46,13 @@ class PlatformTestReportTest(unittest.TestCase):
         self.add_case("UnexpectedTest.skipped", "unexplained")
         self.assertIn("Unexpected CTest skip: UnexpectedTest.skipped", report_tool.validate(self.inventory, self.report, "Windows"))
 
+    def test_managed_runtime_platform_skip_is_explicit(self):
+        name = "RuntimeProfileTest.discoversTheInstalledProfileFromApplicationResources"
+        self.add_case(name, "Managed runtime discovery requires macOS arm64.")
+        self.assertEqual(report_tool.validate(self.inventory, self.report, "Linux"), [])
+        self.assertEqual(report_tool.validate(self.inventory, self.report, "Windows"), [])
+        self.assertIn(f"Unexpected CTest skip: {name}", report_tool.validate(self.inventory, self.report, "macOS"))
+
     def test_empty_or_missing_report_cannot_pass(self):
         self.assertTrue(report_tool.validate({"tests": []}, ET.Element("testsuite"), "Linux"))
         self.report.remove(self.report[0])

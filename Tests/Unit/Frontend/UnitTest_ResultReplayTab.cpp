@@ -431,6 +431,22 @@ void ResultReplayTabTest::resultWithoutFramesCannotFallBackToPreview() {
                [&] { return status->text().startsWith("Bar-only preview —"); },
                std::chrono::seconds{15}),
            qPrintable(status->text()));
+  if (scenario == "missing") {
+    auto store =
+        bte::results::ResultStore::open(root_ / "Store", root_ / "Data");
+    QVERIFY(store.ok());
+    const auto renamed = QString{"Renamed during preview"};
+    QVERIFY(store.value()
+                ->renameResult(secondResultId_, renamed.toStdString())
+                .ok());
+    tab.show();
+    QVERIFY(bte::test::waitUntil([&] {
+      const auto index =
+          selector->findData(QString::fromStdString(secondResultId_));
+      return index >= 0 && selector->itemText(index).startsWith(renamed);
+    }));
+    QVERIFY(status->text().startsWith("Bar-only preview —"));
+  }
   QVERIFY(load->isEnabled());
   step->click();
   QCOMPARE(chart->candleCount(), 1U);

@@ -82,7 +82,7 @@ cmake --preset qt-dev-windows -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DPython3_EXE
 cmake --build --preset qt-dev-windows --parallel
 $env:BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES = '1'
 ctest --preset qt-dev-windows --show-only=json-v1 > Output/qt-dev-windows/CTestInventory.json
-ctest --preset qt-dev-windows --output-on-failure --output-junit Output/qt-dev-windows/CTestResults.xml
+ctest --preset qt-dev-windows --output-on-failure --output-junit "$(Get-Location)/Output/qt-dev-windows/CTestResults.xml"
 & $testPython Tools/CheckPlatformTestReport.py --inventory Output/qt-dev-windows/CTestInventory.json --report Output/qt-dev-windows/CTestResults.xml --platform Windows
 ```
 
@@ -101,6 +101,9 @@ executable from the same build and an extracted fixture directory:
 The Windows hosted CI job uses Windows Server 2025 x64. Native Windows 11
 x64 desktop acceptance requires executing the build and test sequence on that
 operating system. Headless automated Qt tests run with the offscreen plugin.
+The hosted runner includes Visual Studio 2026, so its configure command adds
+`-G 'Visual Studio 18 2026'` to the same preset (requires CMake 4.2 or newer).
+The MSVC 2022 Qt binary package is compatible with the newer MSVC linker.
 
 ## Root developer scripts
 
