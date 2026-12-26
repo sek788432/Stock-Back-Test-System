@@ -5478,7 +5478,7 @@ TEST_F(ResultStoreFixture,
        releaseAppendReportsPrepareWriteAndDurableCommitAtScale) {
 #if !defined(NDEBUG)
   GTEST_SKIP() << "P05 performance sampling runs in the Release profile";
-#endif
+#else
   constexpr auto warmupCount = 2;
   constexpr auto measuredCount = 20;
   RecordProperty("appendWarmupCount", warmupCount);
@@ -5584,6 +5584,7 @@ TEST_F(ResultStoreFixture,
     EXPECT_EQ(canonicalHashes[0], canonicalHashes[1]);
     RecordProperty(prefix + "CanonicalHash", canonicalHashes.front());
   }
+#endif
 }
 
 TEST_F(ResultStoreFixture,

@@ -70,6 +70,7 @@
 
 namespace {
 
+#if defined(NDEBUG)
 constexpr std::size_t p03WarmupCount = 2;
 constexpr std::size_t p03MeasuredSampleCount = 20;
 
@@ -98,6 +99,7 @@ void logP03Samples(const QString &fixture, const QString &operation,
           .arg(rawSamples.join(','));
   qInfo().noquote() << line;
 }
+#endif
 
 class ScopedEnvironmentRestore final {
 public:
@@ -1978,7 +1980,7 @@ void ResultReplayTabTest::p03ReleaseInteractionSamples_data() {
 void ResultReplayTabTest::p03ReleaseInteractionSamples() {
 #if !defined(NDEBUG)
   QSKIP("P03 timing measurements require an optimized Release build.");
-#endif
+#else
   if (qEnvironmentVariableIsEmpty("BTE_RUN_P03_BENCHMARK")) {
     QSKIP("Set BTE_RUN_P03_BENCHMARK=1 to run P03 timing measurements.");
   }
@@ -2252,6 +2254,7 @@ void ResultReplayTabTest::p03ReleaseInteractionSamples() {
                 releasePresentationSamples, measuredSampleCount);
   logP03Samples(fixtureName, "pan", panSamples, measuredSampleCount);
   logP03Samples(fixtureName, "zoom", zoomSamples, measuredSampleCount);
+#endif
 }
 
 void ResultReplayTabTest::
@@ -2497,7 +2500,7 @@ void ResultReplayTabTest::
     fiftyThousandBarClusteredFillReplayReportsReleaseTimings() {
 #if !defined(NDEBUG)
   QSKIP("P03 performance sampling runs in the Release profile");
-#endif
+#else
   const auto sourceRoot = root_ / "FiftyThousandSource";
   const auto dataRoot = root_ / "FiftyThousandData";
   const auto resultRoot = root_ / "FiftyThousandResults";
@@ -2692,6 +2695,7 @@ void ResultReplayTabTest::
   report("release-to-presentation", releaseMicroseconds);
   report("pan", panMicroseconds);
   report("zoom", zoomMicroseconds);
+#endif
 }
 
 void ResultReplayTabTest::resultSeekSliderCoalescesDragAndKeepsKeyboardSeek() {
