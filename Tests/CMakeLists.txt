@@ -199,6 +199,8 @@ add_dependencies(bte_python_strategy_tests bte_python_worker_fixture)
 target_compile_features(bte_python_strategy_tests PRIVATE cxx_std_20)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+cmake_path(CONVERT "${Python3_EXECUTABLE}" TO_CMAKE_PATH_LIST
+           bte_test_python_executable NORMALIZE)
 
 add_custom_command(
   OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/IndicatorReference/Bars.csv"
@@ -218,7 +220,7 @@ target_compile_definitions(
   bte_python_strategy_tests
   PRIVATE
     BTE_ENABLE_TEST_HOOKS
-    BTE_TEST_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}"
+    BTE_TEST_PYTHON_EXECUTABLE="${bte_test_python_executable}"
     BTE_PYTHON_WORKER_BOOTSTRAP_PATH="${PROJECT_SOURCE_DIR}/Src/Bindings/Python/worker_bootstrap.py")
 
 if(BTE_BUNDLE_MANAGED_PYTHON_RUNTIME)
@@ -370,7 +372,7 @@ if(BTE_BUILD_QT_APP)
     bte_strategy_frontend_tests
     PRIVATE
       BTE_ENABLE_TEST_HOOKS
-      BTE_TEST_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}"
+      BTE_TEST_PYTHON_EXECUTABLE="${bte_test_python_executable}"
       BTE_PYTHON_WORKER_BOOTSTRAP_PATH="${PROJECT_SOURCE_DIR}/Src/Bindings/Python/worker_bootstrap.py")
 
   add_test(
