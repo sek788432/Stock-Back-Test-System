@@ -1,0 +1,133 @@
+"""Fail a platform check when registered tests or applicable cases are missing."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+
+REQUIRED_TESTS = {
+    "bte_app_startup_smoke",
+    "bte_canonical_exchange",
+    "bte_backtest_frontend_tests",
+    "bte_result_replay_frontend_tests",
+    "bte_project_standards_tests",
+    "bte_result_process_tests",
+    "PathTest.encodesNonAsciiNativePathsAsUtf8",
+}
+
+DEBUG_SKIPS = {
+    "ReleaseSnapshotTest.releaseSnapshotSelectionReportsOpenSelectHistoryAndSpanMetrics":
+        "P04 performance sampling runs in the Release profile",
+    "ResultStoreFixture.releaseAppendReportsPrepareWriteAndDurableCommitAtScale":
+        "P05 performance sampling runs in the Release profile",
+}
+
+WINDOWS_SKIPS = {
+    "RuntimeProfileTest.reportsRuntimeFileOpenStatAndMappingFailuresWithoutLeakingDescriptors":
+        "Runtime file system calls are unavailable on this platform.",
+    "SegmentRetentionTest.releaseReportsActiveSegmentDirectoryInspectionErrors":
+        "POSIX directory mode bits do not deny Windows directory traversal.",
+    "SegmentRetentionTest.releaseReportsTrashDirectoryInspectionErrorsAndRetainsReferences":
+        "POSIX directory mode bits do not deny Windows directory traversal.",
+}
+
+QT_SKIP_REASONS = {
+    "Managed Python runtime is only available in the managed profile.",
+    "The managed Python runtime profile is not enabled in this build.",
+    "P03 timing measurements require an optimized Release build.",
+    "P03 performance sampling runs in the Release profile",
+    "Set BTE_RUN_P03_BENCHMARK=1 to run P03 timing measurements.",
+}
+
+PYTHON_SKIP_REASONS = {
+    "Clang is not installed",
+    "clang++ resolves to a non-Clang compiler",
+    "GNU C++ is not installed",
+}
+
+WINDOWS_PYTHON_SKIP_REASONS = {
+    "Unix developer shell entry points and executable permissions",
+    "RunTest.sh is the Unix developer entry point",
+    "The GCC and Clang coverage probes use the supported Unix quality toolchains",
+    "Atomic directory exchange requires POSIX",
+}
+
+
+def expected_ctest_skip(name: str, output: str, platform: str) -> bool:
+    if name in DEBUG_SKIPS:
+        return DEBUG_SKIPS[name] in output
+    if name == "RuntimeProfileTest.discoversTheInstalledProfileFromApplicationResources":
+        return platform != "macOS" and "Managed runtime discovery requires macOS arm64." in output
+    if name.startswith("ManagedWorkerProcessTest."):
+        if platform != "macOS" and "Descriptor-scoped SIGPIPE suppression is Darwin-specific." in output:
+            return True
+    if platform != "Windows":
+        return False
+    if name in WINDOWS_SKIPS:
+        return WINDOWS_SKIPS[name] in output
+    if name.startswith(("ManagedWorkerProcessTest.", "PythonWorkerBootstrapTest.", "PythonWorkerStrategyTest.")):
+        return any(reason in output for reason in (
+            "POSIX worker process fixture is unavailable on this platform.",
+            "POSIX shared memory is unavailable on this platform.",
+            "POSIX worker process setup is unavailable on this platform.",
+            "POSIX process-group support is unavailable on this platform.",
+            "POSIX process support is unavailable on this platform.",
+            "POSIX worker process support is unavailable on this platform.",
+            "Python worker bootstrap requires POSIX descriptor passing.",
+            "Python Strategy workers require POSIX descriptor passing.",
+        ))
+    return False
+
+
+def validate(inventory: dict, report: ET.Element, platform: str) -> list[str]:
+    errors = []
+    registered = [test["name"] for test in inventory["tests"]]
+    cases = report.findall(".//testcase")
+    reported = [case.get("name", "") for case in cases]
+    if not registered or len(set(registered)) != len(registered):
+        errors.append("CTest inventory is empty or contains duplicate names")
+    if not REQUIRED_TESTS.issubset(registered):
+        errors.append(f"Missing required tests: {sorted(REQUIRED_TESTS - set(registered))}")
+    if len(set(reported)) != len(reported) or set(registered) != set(reported):
+        errors.append(f"CTest report differs from inventory (missing: {sorted(set(registered) - set(reported))}; unexpected: {sorted(set(reported) - set(registered))})")
+    for case in cases:
+        name = case.get("name", "")
+        output = case.findtext("system-out", "")
+        if case.find("failure") is not None or case.find("error") is not None:
+            errors.append(f"Failed test: {name}")
+        if case.find("skipped") is not None or case.get("status") != "run":
+            if not expected_ctest_skip(name, output, platform):
+                errors.append(f"Unexpected CTest skip: {name}")
+        for reason in re.findall(r"^SKIP\s*:\s+.*?\) (.+)$", output, re.MULTILINE):
+            if reason not in QT_SKIP_REASONS:
+                errors.append(f"Unexpected Qt test skip in {name}: {reason}")
+        if name == "bte_project_standards_tests":
+            for reason in re.findall(r"\.\.\. skipped ['\"](.+)['\"]\s*$", output, re.MULTILINE):
+                if (reason not in PYTHON_SKIP_REASONS
+                        and not reason.startswith("offline runtime artifacts are not cached:")
+                        and not (platform == "Windows" and reason in WINDOWS_PYTHON_SKIP_REASONS)):
+                    errors.append(f"Unexpected Python test skip: {reason}")
+    return errors
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--inventory", required=True, type=Path)
+    parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--platform", required=True, choices=("Linux", "macOS", "Windows"))
+    args = parser.parse_args()
+    inventory = json.loads(args.inventory.read_text(encoding="utf-8-sig"))
+    report = ET.parse(args.report).getroot()
+    errors = validate(inventory, report, args.platform)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    print(f"Every registered platform test is accounted for ({len(inventory['tests'])} tests).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

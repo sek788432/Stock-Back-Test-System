@@ -1,0 +1,3 @@
+# Preserve the exact source bytes used by snapshot and fixture identities.
+StockData/Extracted/** -text
+Tests/Fixtures/** -text

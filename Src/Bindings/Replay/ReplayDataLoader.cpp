@@ -77,7 +77,7 @@ std::filesystem::path findCsvDataDir() {
     searchRoots.push_back(currentDirectory);
   }
   searchRoots.emplace_back(
-      QCoreApplication::applicationDirPath().toStdString());
+      QCoreApplication::applicationDirPath().toStdU16String());
 #ifdef BTE_SOURCE_DIR
   searchRoots.emplace_back(BTE_SOURCE_DIR);
 #endif

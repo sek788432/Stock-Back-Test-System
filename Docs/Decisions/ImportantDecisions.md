@@ -491,7 +491,16 @@ IWYU/scan-build analysis, separate ASan/UBSan/LSan and TSan jobs, and 98 percent
 changed-line plus 90 percent changed-branch coverage. On macOS, the merge gate
 also repeats `ManagedWorkerProcessTest.reportsSpawnSetupFailuresAndReleasesEveryDescriptor`
 three times after the full CTest suite to catch intermittent process setup
-failures. `RunQuality.sh` is the matching local entry point. The CI coverage job
+failures. The application test matrix uses explicit Ubuntu 22.04 and 24.04
+x64, macOS 15 arm64, and Windows Server 2025 x64 hosted runners. Every
+platform must build with warnings as errors and pass registered tests. Each
+platform exports the same verified synthetic Selectable Conditions Result
+and retained Data Segments, and each replay-only consumer must reopen every
+producer artifact and validate the frozen canonical hash and replay assertions.
+Failure, cancellation, skipped required jobs, and missing or invalid exchanged
+artifacts cannot satisfy the aggregate. Windows Server evidence is supplemental
+to the supported Windows 11 x64 desktop baseline, whose native verification
+remains required. `RunQuality.sh` is the matching local entry point. The CI coverage job
 uses its Clang source-based profile and report pipeline on the supported macOS
 arm64 target, with verified locked managed Python runtime artifacts so
 successful Python Strategy paths are measured. Changed-line and branch
@@ -546,6 +555,11 @@ supply-chain exposure. Committed generated reports were rejected because they
 can be stale and create merge noise. Treating regular expressions as proof of
 design, performance, or ownership was rejected because those judgments require
 AST/runtime evidence and review.
+
+A compile-only Windows job and comparing physical SQLite file hashes were
+rejected because they cannot demonstrate the persisted functional contract or
+replay compatibility. Windows Server development evidence cannot establish
+the Windows 11 desktop release baseline.
 
 Blanket removal of zero-hit or compiler-unmapped records was rejected because
 it could hide executable code or decision evidence. Inferring multiline C++

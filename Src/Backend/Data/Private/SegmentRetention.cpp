@@ -1,6 +1,7 @@
 #include "Bte/Data/SegmentRetention.h"
 
 #include "Bte/Core/Digest.h"
+#include "Bte/Core/Path.h"
 #include "Bte/Core/Result.h"
 
 #include "PublishedSnapshotSegments.h"
@@ -87,7 +88,7 @@ public:
     }
     // GCOVR_EXCL_STOP
     if (consumeFailure(testing::RetentionFailurePoint::databaseOpen) ||
-        sqlite3_open_v2(path.string().c_str(), &handle_,
+        sqlite3_open_v2(core::pathUtf8(path).c_str(), &handle_,
                         SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE |
                             SQLITE_OPEN_FULLMUTEX,
                         nullptr) != SQLITE_OK) {

@@ -173,11 +173,11 @@ std::filesystem::path defaultApplicationStore(const char *environmentName,
                                               const char *leaf) {
   const auto configured = qEnvironmentVariable(environmentName);
   if (!configured.isEmpty()) {
-    return std::filesystem::path{configured.toStdString()};
+    return std::filesystem::path{configured.toStdU16String()};
   }
   return std::filesystem::path{QStandardPaths::writableLocation(
                                    QStandardPaths::AppLocalDataLocation)
-                                   .toStdString()} /
+                                   .toStdU16String()} /
          leaf;
 }
 
@@ -1277,10 +1277,12 @@ ReplayTab::ReplayTab(std::filesystem::path resultStore,
           appendResultCatalogEntries(setup.resultCombo,
                                      catalog.value().entries);
           if (!state_->resultRequestMade) {
-            setLabelText(setup.resultStatusLabel,
-                         catalog.value().entries.empty()
-                             ? tr("No saved Backtest results")
-                             : tr("Select a saved Backtest result"));
+            if (state_->resultMode) {
+              setLabelText(setup.resultStatusLabel,
+                           catalog.value().entries.empty()
+                               ? tr("No saved Backtest results")
+                               : tr("Select a saved Backtest result"));
+            }
             updateReplayModeSource();
           } else {
             const auto index =

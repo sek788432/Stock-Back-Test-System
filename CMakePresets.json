@@ -32,6 +32,23 @@
       }
     },
     {
+      "name": "qt-dev-windows",
+      "inherits": "qt-dev",
+      "displayName": "Windows x64 development + Qt app shell",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": null,
+        "CMAKE_EXPORT_COMPILE_COMMANDS": null,
+        "VCPKG_TARGET_TRIPLET": "x64-windows"
+      }
+    },
+    {
       "name": "dev-sanitize",
       "inherits": "base",
       "displayName": "Development + sanitizers (Clang/GNU)",
@@ -83,6 +100,11 @@
       "configurePreset": "qt-dev"
     },
     {
+      "name": "qt-dev-windows",
+      "configurePreset": "qt-dev-windows",
+      "configuration": "Debug"
+    },
+    {
       "name": "dev-sanitize",
       "configurePreset": "dev-sanitize"
     },
@@ -116,6 +138,17 @@
       "configurePreset": "qt-dev",
       "output": {
         "outputOnFailure": true
+      }
+    },
+    {
+      "name": "qt-dev-windows",
+      "configurePreset": "qt-dev-windows",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
       }
     },
     {

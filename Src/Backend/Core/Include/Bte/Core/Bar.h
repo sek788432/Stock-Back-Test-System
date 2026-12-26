@@ -1,10 +1,8 @@
 #pragma once
 
-// IWYU pragma: no_include <math>
-
 #include <algorithm>
 #include <chrono>
-#include <cmath>
+#include <limits>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -26,8 +24,12 @@ struct Bar {
   bool operator==(const Bar &) const = default;
 
   [[nodiscard]] constexpr bool isValid() const noexcept {
-    return std::isfinite(open) && std::isfinite(high) && std::isfinite(low) &&
-           std::isfinite(close) && std::isfinite(volume) && open > 0.0 &&
+    const auto isFinite = [](const double value) {
+      return value >= std::numeric_limits<double>::lowest() &&
+             value <= std::numeric_limits<double>::max();
+    };
+    return isFinite(open) && isFinite(high) && isFinite(low) &&
+           isFinite(close) && isFinite(volume) && open > 0.0 &&
            high >= std::max({open, close, low}) && low > 0.0 &&
            low <= std::min({open, close, high}) && volume >= 0.0 && high >= low;
   }

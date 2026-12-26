@@ -152,7 +152,7 @@ class CiWorkflowSecurityTest(unittest.TestCase):
             "  project-standards:", 1
         )[0]
 
-        self.assertIn("if: matrix.os == 'macos-latest'", all_tests)
+        self.assertIn("if: matrix.os == 'macos-15'", all_tests)
         self.assertIn("name: Repeat macOS spawn setup failure test", all_tests)
         self.assertIn(
             "--tests-regex '^ManagedWorkerProcessTest\\."
@@ -166,6 +166,64 @@ class CiWorkflowSecurityTest(unittest.TestCase):
             all_tests.index("ctest --preset qt-dev --no-tests=error --output-on-failure"),
             all_tests.index("name: Repeat macOS spawn setup failure test"),
         )
+
+    def test_windows_development_job_uses_consistent_native_configuration(self) -> None:
+        windows_job = self.workflow.split("  windows-tests:", 1)[1].split(
+            "  project-standards:", 1
+        )[0]
+        presets = json.loads((REPOSITORY_ROOT / "CMakePresets.json").read_text())
+        configure = next(
+            preset for preset in presets["configurePresets"]
+            if preset["name"] == "qt-dev-windows"
+        )
+        build = next(
+            preset for preset in presets["buildPresets"]
+            if preset["name"] == "qt-dev-windows"
+        )
+        test = next(
+            preset for preset in presets["testPresets"]
+            if preset["name"] == "qt-dev-windows"
+        )
+
+        self.assertEqual(configure["generator"], "Visual Studio 17 2022")
+        self.assertEqual(configure["architecture"], "x64")
+        self.assertEqual(configure["cacheVariables"]["VCPKG_TARGET_TRIPLET"], "x64-windows")
+        self.assertEqual(build["configuration"], test["configuration"])
+        self.assertEqual(test["execution"]["noTestsAction"], "error")
+        for required in (
+            "runs-on: windows-2025",
+            "-G 'Visual Studio 18 2026'",
+            "bootstrap-vcpkg.bat",
+            "win64_msvc2022_64",
+            "-DCMAKE_COMPILE_WARNING_AS_ERROR=ON",
+            "cmake --build --preset qt-dev-windows",
+            "ctest --preset qt-dev-windows --no-tests=error",
+            "BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES",
+            "if: always()",
+            "CTestResults.xml",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, windows_job)
+
+    def test_all_platforms_and_exchange_are_required_by_the_aggregate(self) -> None:
+        platform_job = self.workflow.split("  all-tests:", 1)[1].split(
+            "  windows-tests:", 1
+        )[0]
+        exchange_job = self.workflow.split("  canonical-exchange:", 1)[1].split(
+            "  project-standards:", 1
+        )[0]
+        merge_gate = self.workflow.split("  merge-gate:", 1)[1]
+        for platform in ("ubuntu-22.04", "ubuntu-24.04", "macos-15"):
+            self.assertIn(f"- {platform}", platform_job)
+            self.assertIn(platform, exchange_job)
+        self.assertIn("windows-2025", exchange_job)
+        self.assertIn("needs: [all-tests, windows-tests]", exchange_job)
+        self.assertIn("if: always()", merge_gate)
+        for job in ("all-tests", "windows-tests", "canonical-exchange"):
+            with self.subTest(job=job):
+                self.assertIn(f"- {job}", merge_gate)
+                self.assertIn(f"needs.{job}.result != 'success'", merge_gate)
+                self.assertIn(f"needs.{job}.result == 'success'", merge_gate)
 
 
 class StaticAnalysisToolTest(unittest.TestCase):

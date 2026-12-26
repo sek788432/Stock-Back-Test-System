@@ -5,8 +5,10 @@
 #include "Bte/Core/Time.h"
 #include "Bte/Data/ReleaseSnapshot.h"
 
-#if defined(BTE_ENABLE_TEST_HOOKS)
+#if defined(BTE_ENABLE_TEST_HOOKS) || defined(_WIN32)
 #include "ReproducibilityStoreTestHooks.h"
+#endif
+#if defined(BTE_ENABLE_TEST_HOOKS)
 #include <atomic>
 #endif
 
@@ -43,6 +45,9 @@
 #include <sys/file.h>  // IWYU pragma: keep
 #include <sys/types.h> // IWYU pragma: keep
 #include <unistd.h>
+#elif defined(_WIN32)
+#include <memory>
+#include <windows.h>
 #endif
 
 namespace bte::results {
@@ -95,6 +100,26 @@ std::mutex &storeMutex() {
 
 core::Error fileError(std::string operation, std::string_view detail);
 
+#if defined(_WIN32)
+[[nodiscard]] DWORD windowsInjectedFailure(
+    const testing::ReproducibilitySystemCall systemCall) noexcept {
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  if (injectedReproducibilitySystemCallError(systemCall) != 0) {
+    return ERROR_WRITE_FAULT;
+  }
+#else
+  static_cast<void>(systemCall);
+#endif
+  return ERROR_SUCCESS;
+}
+
+core::Error windowsFileError(std::string operation, const DWORD code) {
+  return fileError(std::move(operation), std::error_code{static_cast<int>(code),
+                                                         std::system_category()}
+                                             .message());
+}
+#endif
+
 class VerificationFileLock final {
 public:
   VerificationFileLock() = default;
@@ -105,21 +130,13 @@ public:
   VerificationFileLock(VerificationFileLock &&other) noexcept {
 #if defined(__APPLE__) || defined(__linux__)
     descriptor_ = std::exchange(other.descriptor_, -1);
+#elif defined(_WIN32)
+    handle_ = std::exchange(other.handle_, INVALID_HANDLE_VALUE);
 #else
     static_cast<void>(other);
 #endif
   }
-  VerificationFileLock &operator=(VerificationFileLock &&other) noexcept {
-    if (this != &other) {
-      release();
-#if defined(__APPLE__) || defined(__linux__)
-      descriptor_ = std::exchange(other.descriptor_, -1);
-#else
-      static_cast<void>(other);
-#endif
-    }
-    return *this;
-  }
+  VerificationFileLock &operator=(VerificationFileLock &&) = delete;
 
   [[nodiscard]] static core::Result<VerificationFileLock>
   acquire(const std::filesystem::path &directory) {
@@ -199,6 +216,45 @@ private:
           "Unable to lock " + std::string{lockName},
           std::error_code{savedError, std::generic_category()}.message());
     }
+#elif defined(_WIN32)
+    auto error =
+        windowsInjectedFailure(testing::ReproducibilitySystemCall::openLock);
+    if (error == ERROR_SUCCESS) {
+      lock.handle_ =
+          ::CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                        OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+      if (lock.handle_ == INVALID_HANDLE_VALUE) {
+        error = ::GetLastError();
+      }
+    }
+    if (error != ERROR_SUCCESS) {
+      return windowsFileError("Unable to open " + std::string{lockName}, error);
+    }
+    BY_HANDLE_FILE_INFORMATION information{};
+    if (::GetFileInformationByHandle(lock.handle_, &information) == 0) {
+      return windowsFileError("Unable to inspect " + std::string{lockName},
+                              ::GetLastError());
+    }
+    if ((information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+      return fileError("Unable to open " + std::string{lockName},
+                       "Lock file is a reparse point");
+    }
+    const auto flags = static_cast<DWORD>(
+        LOCKFILE_EXCLUSIVE_LOCK | (blocking ? 0 : LOCKFILE_FAIL_IMMEDIATELY));
+    OVERLAPPED offset{};
+    error = windowsInjectedFailure(
+        testing::ReproducibilitySystemCall::lockExclusive);
+    if (error == ERROR_SUCCESS &&
+        ::LockFileEx(lock.handle_, flags, 0, 1, 0, &offset) == 0) {
+      error = ::GetLastError();
+    }
+    if (error != ERROR_SUCCESS) {
+      if (!blocking && error == ERROR_LOCK_VIOLATION) {
+        return std::optional<VerificationFileLock>{};
+      }
+      return windowsFileError("Unable to lock " + std::string{lockName}, error);
+    }
 #else
     static_cast<void>(path);
     static_cast<void>(blocking);
@@ -214,11 +270,20 @@ private:
       static_cast<void>(::close(descriptor_));
       descriptor_ = -1;
     }
+#elif defined(_WIN32)
+    if (handle_ != INVALID_HANDLE_VALUE) {
+      OVERLAPPED offset{};
+      static_cast<void>(::UnlockFileEx(handle_, 0, 1, 0, &offset));
+      static_cast<void>(::CloseHandle(handle_));
+      handle_ = INVALID_HANDLE_VALUE;
+    }
 #endif
   }
 
 #if defined(__APPLE__) || defined(__linux__)
   int descriptor_ = -1;
+#elif defined(_WIN32)
+  HANDLE handle_ = INVALID_HANDLE_VALUE;
 #endif
 };
 
@@ -841,6 +906,81 @@ core::Result<void> writeAtomic(const std::filesystem::path &path,
   if (directoryDescriptor >= 0) {
     static_cast<void>(::fsync(directoryDescriptor));
     static_cast<void>(::close(directoryDescriptor));
+  }
+  return {};
+#elif defined(_WIN32)
+  using testing::ReproducibilitySystemCall;
+  auto error =
+      windowsInjectedFailure(ReproducibilitySystemCall::openStagingFile);
+  auto raw = INVALID_HANDLE_VALUE;
+  if (error == ERROR_SUCCESS) {
+    raw = ::CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr,
+                        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (raw == INVALID_HANDLE_VALUE) {
+      error = ::GetLastError();
+    }
+  }
+  if (error != ERROR_SUCCESS) {
+    return windowsFileError("Unable to create verification staging file",
+                            error);
+  }
+  auto handle =
+      std::unique_ptr<void, decltype(&::CloseHandle)>{raw, &::CloseHandle};
+  const auto cleanup = [&] {
+    handle.reset();
+    static_cast<void>(::DeleteFileW(temporary.c_str()));
+  };
+  DWORD written = 0;
+  const auto length = static_cast<DWORD>(bytes.size());
+  error = windowsInjectedFailure(ReproducibilitySystemCall::writeStagingFile);
+  if (error == ERROR_SUCCESS) {
+    if (::WriteFile(handle.get(), bytes.data(), length, &written, nullptr) ==
+        0) {
+      error = ::GetLastError();
+    } else if (written != length) {
+      error = ERROR_WRITE_FAULT;
+    }
+  }
+  if (error != ERROR_SUCCESS) {
+    cleanup();
+    return windowsFileError("Unable to write verification staging file", error);
+  }
+  error = windowsInjectedFailure(ReproducibilitySystemCall::flushStagingFile);
+  if (error == ERROR_SUCCESS && ::FlushFileBuffers(handle.get()) == 0) {
+    error = ::GetLastError();
+  }
+  if (error != ERROR_SUCCESS) {
+    cleanup();
+    return windowsFileError("Unable to flush verification staging file", error);
+  }
+  error = windowsInjectedFailure(ReproducibilitySystemCall::closeStagingFile);
+  if (::CloseHandle(handle.release()) == 0 && error == ERROR_SUCCESS) {
+    error = ::GetLastError();
+  }
+  if (error != ERROR_SUCCESS) {
+    cleanup();
+    return windowsFileError("Unable to close verification staging file", error);
+  }
+  error = windowsInjectedFailure(
+      createOnly ? ReproducibilitySystemCall::installEvidence
+                 : ReproducibilitySystemCall::replaceEvidence);
+  const auto flags = static_cast<DWORD>(
+      MOVEFILE_WRITE_THROUGH | (createOnly ? 0 : MOVEFILE_REPLACE_EXISTING));
+  if (error == ERROR_SUCCESS &&
+      ::MoveFileExW(temporary.c_str(), path.c_str(), flags) == 0) {
+    error = ::GetLastError();
+  }
+  if (error != ERROR_SUCCESS) {
+    cleanup();
+    if (createOnly &&
+        (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS)) {
+      return core::makeError(core::ErrorCode::resourceBusy,
+                             "Verification identity already exists");
+    }
+    return windowsFileError(createOnly
+                                ? "Unable to install verification evidence"
+                                : "Unable to replace verification evidence",
+                            error);
   }
   return {};
 #else

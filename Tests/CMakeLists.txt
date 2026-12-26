@@ -3,6 +3,7 @@ add_executable(
   Unit/Core/UnitTest_Bar.cpp
   Unit/Core/UnitTest_CanonicalJson.cpp
   Unit/Core/UnitTest_Cancellation.cpp
+  Unit/Core/UnitTest_Path.cpp
   Unit/Core/UnitTest_Result.cpp
   Unit/Core/UnitTest_Time.cpp)
 
@@ -198,6 +199,8 @@ add_dependencies(bte_python_strategy_tests bte_python_worker_fixture)
 target_compile_features(bte_python_strategy_tests PRIVATE cxx_std_20)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+cmake_path(CONVERT "${Python3_EXECUTABLE}" TO_CMAKE_PATH_LIST
+           bte_test_python_executable NORMALIZE)
 
 add_custom_command(
   OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/IndicatorReference/Bars.csv"
@@ -217,7 +220,7 @@ target_compile_definitions(
   bte_python_strategy_tests
   PRIVATE
     BTE_ENABLE_TEST_HOOKS
-    BTE_TEST_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}"
+    BTE_TEST_PYTHON_EXECUTABLE="${bte_test_python_executable}"
     BTE_PYTHON_WORKER_BOOTSTRAP_PATH="${PROJECT_SOURCE_DIR}/Src/Bindings/Python/worker_bootstrap.py")
 
 if(BTE_BUNDLE_MANAGED_PYTHON_RUNTIME)
@@ -234,6 +237,7 @@ add_test(
   NAME bte_project_standards_tests
   COMMAND
     ${Python3_EXECUTABLE} -m unittest discover
+    -v
     -s ${CMAKE_CURRENT_SOURCE_DIR}/Unit/Tools
     -p UnitTest_*.py)
 set_tests_properties(
@@ -368,7 +372,7 @@ if(BTE_BUILD_QT_APP)
     bte_strategy_frontend_tests
     PRIVATE
       BTE_ENABLE_TEST_HOOKS
-      BTE_TEST_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}"
+      BTE_TEST_PYTHON_EXECUTABLE="${bte_test_python_executable}"
       BTE_PYTHON_WORKER_BOOTSTRAP_PATH="${PROJECT_SOURCE_DIR}/Src/Bindings/Python/worker_bootstrap.py")
 
   add_test(
@@ -613,6 +617,25 @@ if(BTE_BUILD_QT_APP)
   gtest_discover_tests(
     bte_replay_backtest_determinism_tests
     DISCOVERY_TIMEOUT 30)
+
+  add_executable(
+    bte_canonical_exchange_tests
+    Unit/Replay/UnitTest_CanonicalExchange.cpp)
+  target_link_libraries(
+    bte_canonical_exchange_tests
+    PRIVATE
+      GTest::gtest_main
+      bte::result_replay_bindings
+      bte::results
+      Qt6::Core)
+  add_test(
+    NAME bte_canonical_exchange
+    COMMAND
+      "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/Tools/VerifyCanonicalExchange.py"
+      --producer "$<TARGET_FILE:bte_replay_backtest_determinism_tests>"
+      --consumer "$<TARGET_FILE:bte_canonical_exchange_tests>")
+  set_tests_properties(bte_canonical_exchange PROPERTIES TIMEOUT 130)
 
   add_executable(
     bte_backtest_vm_tests

@@ -446,12 +446,12 @@ StrategyTab::StrategyTab(QWidget *parent)
     : StrategyTab(
           std::filesystem::path{QStandardPaths::writableLocation(
                                     QStandardPaths::AppLocalDataLocation)
-                                    .toStdString()} /
+                                    .toStdU16String()} /
               "Strategies" / "PythonDraft",
           [](const bindings::PythonStrategyConfiguration &configuration,
              const core::CancellationToken &cancellation) {
             const auto applicationPath = std::filesystem::path{
-                QCoreApplication::applicationDirPath().toStdString()};
+                QCoreApplication::applicationDirPath().toStdU16String()};
             auto resources = applicationPath / "Resources";
             if (applicationPath.filename() == "MacOS" &&
                 applicationPath.parent_path().filename() == "Contents") {
@@ -874,7 +874,7 @@ void StrategyTab::chooseSourceFile() {
   const auto path = QFileDialog::getOpenFileName(this, tr("Load Python source"),
                                                  {}, tr("Python files (*.py)"));
   if (!path.isEmpty()) {
-    static_cast<void>(loadSourceFile(path.toStdString()));
+    static_cast<void>(loadSourceFile(path.toStdU16String()));
   }
 }
 
@@ -883,7 +883,7 @@ void StrategyTab::chooseExportSourceFile() {
       QFileDialog::getSaveFileName(this, tr("Export Python source"),
                                    "strategy.py", tr("Python files (*.py)"));
   if (!path.isEmpty()) {
-    static_cast<void>(exportSourceFile(path.toStdString()));
+    static_cast<void>(exportSourceFile(path.toStdU16String()));
   }
 }
 
