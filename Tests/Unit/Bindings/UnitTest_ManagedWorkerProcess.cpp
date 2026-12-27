@@ -735,12 +735,10 @@ TEST(ManagedWorkerProcessTest,
     EXPECT_EQ(started.error().message, failure.message);
     EXPECT_TRUE(noNewOpenDescriptors(descriptorsBefore))
         << "Worker startup failure left a descriptor open.";
-    constexpr auto reservedChildDescriptors = std::array{0, 1, 2, 3, 4, 5};
-    EXPECT_TRUE(std::ranges::all_of(reservedChildDescriptors,
-                                    [](const int descriptor) {
-                                      return ::fcntl(descriptor, F_GETFD) != -1;
-                                    }))
-        << "Worker startup failure closed a reserved child descriptor.";
+    // Only the descriptors opened by this fixture have a stable lifetime.
+    // CTest and the test framework may close their own inherited descriptors.
+    EXPECT_TRUE(reserved.allRemainOpen())
+        << "Worker startup failure closed a fixture-owned descriptor.";
     EXPECT_NE(::fcntl(source.descriptor(), F_GETFD), -1)
         << "Worker startup failure closed the caller-owned source descriptor.";
     EXPECT_NE(::fcntl(history.descriptor(), F_GETFD), -1)

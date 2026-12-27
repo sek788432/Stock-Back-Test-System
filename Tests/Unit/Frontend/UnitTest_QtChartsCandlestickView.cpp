@@ -2017,57 +2017,23 @@ void QtChartsCandlestickViewTest::
   QVERIFY(bte::test::waitUntil(
       [&] { return (clearAndVisible(/*requireExactClearance=*/true)); }));
 
-  const auto waitForPlotAreaToSettle = [&] {
-    QTest::qWait(10);
-    auto previousHeight = viewport->chart()->plotArea().height();
-    auto stableSamples = 0;
+  // Qt's automatic layout can quantize plot heights differently across
+  // platforms. Set the plot boundary directly to exercise both sides exactly.
+  const auto setPlotHeight = [&](const qreal height) {
+    auto plot = viewport->chart()->plotArea();
+    plot.setHeight(height);
+    viewport->chart()->setPlotArea(plot);
     return bte::test::waitUntil([&] {
-      QTest::qWait(5);
-      const auto currentHeight = viewport->chart()->plotArea().height();
-      stableSamples = std::abs(currentHeight - previousHeight) < 0.01
-                          ? stableSamples + 1
-                          : 0;
-      previousHeight = currentHeight;
-      return stableSamples >= 2;
+      return std::abs(viewport->chart()->plotArea().height() - height) < 0.01;
     });
   };
-  auto reachedBoundary = false;
-  for (auto widgetHeight = view.height() - 1; widgetHeight >= 150;
-       --widgetHeight) {
-    view.resize(900, widgetHeight);
-    QVERIFY(waitForPlotAreaToSettle());
-    const auto plotHeight = viewport->chart()->plotArea().height();
-    if (plotHeight < 132.0) {
-      view.resize(900, widgetHeight + 1);
-      QVERIFY(waitForPlotAreaToSettle());
-      reachedBoundary = true;
-      break;
-    }
-  }
-  QVERIFY(reachedBoundary);
-  QVERIFY2(viewport->chart()->plotArea().height() >= 132.0,
-           qPrintable(QString{"plot height=%1"}.arg(
-               viewport->chart()->plotArea().height())));
-  QVERIFY(viewport->chart()->plotArea().height() < 134.0);
+  QVERIFY(setPlotHeight(132.0));
   QVERIFY(bte::test::waitUntil(
-      [&] { return (clearAndVisible(/*requireExactClearance=*/true)); }));
-
-  auto reachedShortPlot = false;
-  for (auto widgetHeight = view.height() - 1; widgetHeight >= 150;
-       --widgetHeight) {
-    view.resize(900, widgetHeight);
-    QVERIFY(waitForPlotAreaToSettle());
-    if (viewport->chart()->plotArea().height() < 128.0) {
-      reachedShortPlot = true;
-      break;
-    }
-  }
-  QVERIFY(reachedShortPlot);
-  QVERIFY(viewport->chart()->plotArea().height() >= 126.0);
-  QVERIFY(viewport->chart()->plotArea().height() < 128.0);
+      [&] { return clearAndVisible(/*requireExactClearance=*/true); }));
+  QVERIFY(setPlotHeight(127.0));
   QVERIFY(bte::test::waitUntil([&] {
-    return (clearAndVisible(/*requireExactClearance=*/false,
-                            /*expectReducedClearance=*/true));
+    return clearAndVisible(/*requireExactClearance=*/false,
+                           /*expectReducedClearance=*/true);
   }));
   QCOMPARE(view.markerCount(), 2U);
   QCOMPARE(view.candleCount(), 1U);
