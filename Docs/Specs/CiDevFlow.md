@@ -45,7 +45,9 @@ verification on that operating system. The macOS 15 arm64 hosted runner
 supplies evidence within the macOS 14+ support range; macOS 14 baseline and
 native GUI acceptance remain separate verification requirements. Headless Qt
 tests use the existing `offscreen` platform plugin. Standard CTest execution
-has a 600-second per-test timeout and rejects zero discovered tests.
+has a 600-second per-test timeout and rejects zero discovered tests. On Windows,
+the result replay suite allows 1,200 seconds for the full suite and 600 seconds
+per Qt test function to accommodate native file I/O in the clustered-fill replay.
 
 Tests for Unix shell entry points, Unix compiler coverage probes, POSIX
 directory-mode permission failures, and the POSIX managed-worker process

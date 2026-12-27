@@ -25,6 +25,7 @@
 #include <QLineSeries>
 #include <QList>
 #include <QMap>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPoint>
@@ -334,12 +335,16 @@ void QtChartsCandlestickViewTest::oscillatorPaneResizeRestoresSavedRatio() {
   bte::frontend::QtChartsCandlestickView original;
   auto *splitter = setup(original);
   QVERIFY(splitter && splitter->count() == 3);
-  auto *handle = splitter->handle(1);
   const auto before = splitter->sizes();
-  const auto center = handle->rect().center();
-  QTest::mousePress(handle, Qt::LeftButton, {}, center);
-  QTest::mouseMove(handle, center - QPoint{0, 55});
-  QTest::mouseRelease(handle, Qt::LeftButton, {}, center - QPoint{0, 55});
+  // Exercise the persistence connection without relying on the offscreen
+  // platform's native mouse delivery to emit splitterMoved.
+  auto requested = before;
+  requested[0] -= 55;
+  requested[1] += 55;
+  splitter->setSizes(requested);
+  QVERIFY(QMetaObject::invokeMethod(splitter, "splitterMoved",
+                                    Qt::DirectConnection, Q_ARG(int, 0),
+                                    Q_ARG(int, 1)));
   QCoreApplication::processEvents();
   const auto resized = splitter->sizes();
   QVERIFY(resized.at(1) > before.at(1));

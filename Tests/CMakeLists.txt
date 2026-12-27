@@ -316,6 +316,12 @@ if(BTE_BUILD_QT_APP)
     bte_result_replay_frontend_tests
     PROPERTIES
       WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  if(WIN32)
+    # The clustered-fill replay performs substantial native Windows file I/O.
+    set_tests_properties(bte_result_replay_frontend_tests PROPERTIES TIMEOUT 1200)
+    set_property(TEST bte_result_replay_frontend_tests APPEND PROPERTY
+      ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=600000")
+  endif()
 
   add_executable(
     bte_backtest_frontend_tests
