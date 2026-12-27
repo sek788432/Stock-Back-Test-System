@@ -197,8 +197,13 @@ jobs:
           QT_SCALE_FACTOR: "1"
           QT_FONT_DPI: "96"
           QT_STYLE_OVERRIDE: "Fusion"
+          QT_QPA_FONTDIR: ${{ runner.temp }}/qt-headless-fonts
           BTE_CANONICAL_ARTIFACT: ${{ github.workspace }}/Output/CanonicalArtifact
         run: |
+          New-Item -ItemType Directory -Force $env:QT_QPA_FONTDIR | Out-Null
+          foreach ($font in @('segoeui.ttf', 'segoeuib.ttf', 'segoeuii.ttf', 'segoeuiz.ttf')) {
+            Copy-Item (Join-Path $env:WINDIR "Fonts/$font") $env:QT_QPA_FONTDIR -ErrorAction Stop
+          }
           ctest --preset qt-dev-windows --show-only=json-v1 > Output/qt-dev-windows/CTestInventory.json
           if ($LASTEXITCODE -ne 0) { throw 'CTest discovery failed' }
           ctest --preset qt-dev-windows --no-tests=error --timeout 600 --output-on-failure --output-junit "$env:GITHUB_WORKSPACE/Output/qt-dev-windows/CTestResults.xml"
