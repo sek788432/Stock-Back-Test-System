@@ -303,6 +303,10 @@ void QtChartsCandlestickViewTest::
 }
 
 void QtChartsCandlestickViewTest::oscillatorPaneResizeRestoresSavedRatio() {
+  const auto previousOrganization = QCoreApplication::organizationName();
+  QCoreApplication::setOrganizationName("StockBacktesterChartPaneTest");
+  const auto restoreOrganization = qScopeGuard(
+      [&] { QCoreApplication::setOrganizationName(previousOrganization); });
   const std::array bars{makeBar(2, 100.0, 102.0), makeBar(3, 102.0, 104.0)};
   const auto setup = [&bars](bte::frontend::QtChartsCandlestickView &view) {
     view.resize(1100, 800);
@@ -345,6 +349,15 @@ void QtChartsCandlestickViewTest::oscillatorPaneResizeRestoresSavedRatio() {
   QVERIFY(QMetaObject::invokeMethod(splitter, "splitterMoved",
                                     Qt::DirectConnection, Q_ARG(int, 0),
                                     Q_ARG(int, 1)));
+  const auto savedSizes = splitter->sizes();
+  settings.sync();
+  QCOMPARE(settings.status(), QSettings::NoError);
+  for (int index = 0; index < savedSizes.size(); ++index) {
+    const auto key =
+        QString{"%1/%2"}.arg(group, splitter->widget(index)->objectName());
+    QVERIFY(settings.contains(key));
+    QCOMPARE(settings.value(key).toInt(), savedSizes.at(index));
+  }
   QCoreApplication::processEvents();
   const auto resized = splitter->sizes();
   QVERIFY(resized.at(1) > before.at(1));

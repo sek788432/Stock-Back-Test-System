@@ -10,7 +10,7 @@
 
 int main(int argc, char *argv[]) {
   QApplication app(argc, argv);
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
   QCoreApplication::setOrganizationName("StockBacktester");
 #endif
 
