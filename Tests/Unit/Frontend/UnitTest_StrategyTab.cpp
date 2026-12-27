@@ -1847,6 +1847,7 @@ void StrategyTabTest::preservesUnrecoverableDraftsWhenTheTabCloses() {
     QFile current{QString::fromStdString(currentPath.string())};
     QVERIFY(current.open(QIODevice::ReadOnly));
     QCOMPARE(current.readAll(), currentBytes);
+    current.close();
     QVERIFY(tab.saveDraft());
   }
   QFile replaced{QString::fromStdString(currentPath.string())};

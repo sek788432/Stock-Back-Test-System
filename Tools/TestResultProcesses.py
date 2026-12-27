@@ -2,11 +2,12 @@
 
 import pathlib
 import os
-import selectors
+import queue
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -157,18 +158,15 @@ class ResultProcessTests(unittest.TestCase):
                 text=False,
             )
             try:
-                with selectors.DefaultSelector() as ready:
-                    ready.register(child.stdout, selectors.EVENT_READ)
-                    deadline = time.monotonic() + 10
-                    identity_line = bytearray()
-                    while b"\n" not in identity_line:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0 or not ready.select(timeout=remaining):
-                            break
-                        chunk = os.read(child.stdout.fileno(), 4096)
-                        if not chunk:
-                            break
-                        identity_line.extend(chunk)
+                lines = queue.Queue()
+                reader = threading.Thread(
+                    target=lambda: lines.put(child.stdout.readline()), daemon=True
+                )
+                reader.start()
+                try:
+                    identity_line = lines.get(timeout=10)
+                except queue.Empty:
+                    identity_line = b""
                 if b"\n" not in identity_line:
                     child.kill()
                     child.wait(timeout=10)

@@ -5454,24 +5454,30 @@ ResultStore::importResult(const std::filesystem::path &source) const {
     return database.error();
   }
   auto databaseOwner = std::move(database).value();
-  Statement metadata;
-  auto prepared = metadata.prepare(
-      *databaseOwner,
-      "UPDATE result_meta SET result_id=?1,created_utc_ms=?2,saved_utc_ms=?2");
   const auto saved = nowUtcMillis();
-  if (!prepared.ok() || !metadata.text(1, importedId).ok() ||
-      !metadata.integer(2, saved).ok()) {
-    return databaseOwner->error("Unable to bind imported Result identity");
+  {
+    Statement metadata;
+    auto prepared = metadata.prepare(
+        *databaseOwner, "UPDATE result_meta SET "
+                        "result_id=?1,created_utc_ms=?2,saved_utc_ms=?2");
+    if (!prepared.ok() || !metadata.text(1, importedId).ok() ||
+        !metadata.integer(2, saved).ok()) {
+      return databaseOwner->error("Unable to bind imported Result identity");
+    }
+    auto updated = metadata.done();
+    if (!updated.ok()) {
+      return updated.error();
+    }
+    auto checkpointed =
+        databaseOwner->execute("PRAGMA wal_checkpoint(TRUNCATE)");
+    if (!checkpointed.ok()) {
+      return checkpointed.error();
+    }
   }
-  auto updated = metadata.done();
-  if (!updated.ok()) {
-    return updated.error();
+  auto closed = databaseOwner->close();
+  if (!closed.ok()) {
+    return closed.error();
   }
-  auto checkpointed = databaseOwner->execute("PRAGMA wal_checkpoint(TRUNCATE)");
-  if (!checkpointed.ok()) {
-    return checkpointed.error();
-  }
-  databaseOwner.reset();
 
   auto validated = readResultFile(stagingPath, dataStore_,
                                   DataValidationPolicy::validateExact);

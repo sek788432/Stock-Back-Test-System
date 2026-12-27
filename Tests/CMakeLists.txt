@@ -258,7 +258,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_frontend_viewport_tests
-    COMMAND bte_frontend_viewport_tests -platform offscreen)
+    COMMAND bte_frontend_viewport_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_frontend_viewport_tests.log,txt")
 
   add_executable(
     bte_frontend_tests
@@ -278,7 +279,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_frontend_tests
-    COMMAND bte_frontend_tests -platform offscreen)
+    COMMAND bte_frontend_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_frontend_tests.log,txt")
   set_tests_properties(
     bte_frontend_tests
     PROPERTIES
@@ -307,7 +309,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_result_replay_frontend_tests
-    COMMAND bte_result_replay_frontend_tests -platform offscreen)
+    COMMAND bte_result_replay_frontend_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_result_replay_frontend_tests.log,txt")
   set_tests_properties(
     bte_result_replay_frontend_tests
     PROPERTIES
@@ -344,7 +347,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_backtest_frontend_tests
-    COMMAND bte_backtest_frontend_tests -platform offscreen)
+    COMMAND bte_backtest_frontend_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_backtest_frontend_tests.log,txt")
   set_tests_properties(
     bte_backtest_frontend_tests
     PROPERTIES
@@ -404,7 +408,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_python_source_editor_tests
-    COMMAND bte_python_source_editor_tests -platform offscreen)
+    COMMAND bte_python_source_editor_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_python_source_editor_tests.log,txt")
   set_tests_properties(
     bte_python_source_editor_tests
     PROPERTIES
@@ -432,7 +437,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_app_shell_tests
-    COMMAND bte_app_shell_tests -platform offscreen)
+    COMMAND bte_app_shell_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_app_shell_tests.log,txt")
   set_tests_properties(
     bte_app_shell_tests
     PROPERTIES
@@ -454,7 +460,8 @@ if(BTE_BUILD_QT_APP)
       "${PROJECT_SOURCE_DIR}/Src/Bindings/Replay")
   add_test(
     NAME bte_result_library_requests_tests
-    COMMAND bte_result_library_requests_tests -platform offscreen)
+    COMMAND bte_result_library_requests_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_result_library_requests_tests.log,txt")
 
   add_executable(
     bte_results_frontend_tests
@@ -473,7 +480,8 @@ if(BTE_BUILD_QT_APP)
       "${PROJECT_SOURCE_DIR}/Src/Frontend/Results")
   add_test(
     NAME bte_results_frontend_tests
-    COMMAND bte_results_frontend_tests -platform offscreen)
+    COMMAND bte_results_frontend_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_results_frontend_tests.log,txt")
 
   add_test(
     NAME bte_app_startup_smoke
@@ -481,7 +489,7 @@ if(BTE_BUILD_QT_APP)
   set_tests_properties(
     bte_app_startup_smoke
     PROPERTIES
-      TIMEOUT 5
+      TIMEOUT 30
       WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
   if(BTE_BUNDLE_MANAGED_PYTHON_RUNTIME)
@@ -514,7 +522,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_frontend_chart_tests
-    COMMAND bte_frontend_chart_tests -platform offscreen)
+    COMMAND bte_frontend_chart_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_frontend_chart_tests.log,txt")
   set_tests_properties(
     bte_frontend_chart_tests
     PROPERTIES

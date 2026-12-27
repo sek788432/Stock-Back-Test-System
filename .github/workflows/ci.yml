@@ -200,11 +200,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'CTest discovery failed' }
           ctest --preset qt-dev-windows --no-tests=error --timeout 600 --output-on-failure --output-junit "$env:GITHUB_WORKSPACE/Output/qt-dev-windows/CTestResults.xml"
 
-      - name: Report Strategy test diagnostics
+      - name: Report Qt test diagnostics
         if: failure()
         run: |
-          $log = 'Output/qt-dev-windows/Tests/StrategyTest.log'
-          if (Test-Path $log) { Get-Content $log -Tail 100 }
+          Get-ChildItem Output/qt-dev-windows/Tests/*.log -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Output $_.Name
+            Get-Content $_.FullName -Tail 80
+          }
 
       - name: Verify platform test inventory and skips
         run: python Tools/CheckPlatformTestReport.py --inventory Output/qt-dev-windows/CTestInventory.json --report Output/qt-dev-windows/CTestResults.xml --platform Windows
@@ -219,7 +221,7 @@ jobs:
             Output/qt-dev-windows/CTestResults.xml
             Output/qt-dev-windows/CTestInventory.json
             Output/qt-dev-windows/Testing/Temporary/*.log
-            Output/qt-dev-windows/Tests/StrategyTest.log
+            Output/qt-dev-windows/Tests/*.log
             Output/qt-dev-windows/CMakeCache.txt
             Output/qt-dev-windows/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
