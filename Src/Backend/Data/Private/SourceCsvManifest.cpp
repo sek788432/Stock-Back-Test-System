@@ -1,4 +1,5 @@
 #include "SourceCsvManifest.h"
+#include "CsvBarStreamTestHooks.h"
 
 #include "Bte/Core/Path.h"
 
@@ -130,6 +131,7 @@ readSourceManifest(const std::filesystem::path &sourceDirectory) {
                              "Source manifest contains a duplicate file");
     }
   }
+  testing::applyCsvFailure(input, testing::CsvFailurePoint::manifestRead);
   if (input.bad()) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Unable to read source manifest: " +

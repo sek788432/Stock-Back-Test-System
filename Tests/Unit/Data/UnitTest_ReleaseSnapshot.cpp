@@ -7,6 +7,7 @@
 
 #include "Bte/Core/Cancellation.h"
 #include "Bte/Core/Digest.h"
+#include "Bte/Core/Path.h"
 #include "Bte/Core/Time.h"
 
 #include <gtest/gtest.h>
@@ -1292,6 +1293,38 @@ TEST(ReleaseSnapshotTest,
 
   ASSERT_TRUE(retried.ok()) << retried.error().message;
   EXPECT_EQ(retried.value().snapshotId, expected.value().snapshotId);
+}
+
+TEST(ReleaseSnapshotTest, reportsFileFailuresWithUnicodePaths) {
+  using bte::data::testing::SnapshotFailurePoint;
+  ScopedSnapshotFixture fixture{"unicode-file-failures"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto source = fixture.source() / std::filesystem::path{u"\u8cc7\u6599"};
+  std::filesystem::create_directory(source);
+  std::filesystem::copy_file(fixture.source() / "SYN.csv", source / "SYN.csv");
+  auto request = fixture.buildRequest();
+  request.sourceDirectory = source;
+  request.storeDirectory =
+      fixture.store() / std::filesystem::path{u"\u7d50\u679c"};
+
+  bte::data::testing::failSnapshotAt(SnapshotFailurePoint::sourceRead);
+  const auto read = bte::data::buildReleaseSnapshot(request);
+  bte::data::testing::clearSnapshotFailure();
+  ASSERT_FALSE(read.ok());
+  EXPECT_EQ(read.error().code, bte::core::ErrorCode::schemaMismatch);
+  EXPECT_NE(read.error().message.find(bte::core::pathUtf8(source / "SYN.csv")),
+            std::string::npos);
+
+  bte::data::testing::failSnapshotAt(SnapshotFailurePoint::artifactOpen);
+  const auto open = bte::data::buildReleaseSnapshot(request);
+  bte::data::testing::clearSnapshotFailure();
+  ASSERT_FALSE(open.ok());
+  EXPECT_EQ(open.error().code, bte::core::ErrorCode::permissionDenied);
+  EXPECT_NE(
+      open.error().message.find(bte::core::pathUtf8(request.storeDirectory)),
+      std::string::npos);
+  const auto retried = bte::data::buildReleaseSnapshot(request);
+  EXPECT_TRUE(retried.ok()) << retried.error().message;
 }
 
 TEST(ReleaseSnapshotTest, snapshotBuildReportsNonEmptySegmentStagingPath) {

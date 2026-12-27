@@ -9,6 +9,8 @@ enum class SnapshotFailurePoint : std::uint8_t {
   none,
   buildCancellation,
   artifactWrite,
+  artifactOpen,
+  sourceRead,
   artifactInspection,
   artifactRead,
   manifestWrite,

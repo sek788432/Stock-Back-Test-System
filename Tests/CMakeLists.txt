@@ -31,6 +31,7 @@ target_link_libraries(
 target_compile_definitions(
   bte_data_tests
   PRIVATE
+    BTE_ENABLE_TEST_HOOKS
     BTE_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Fixtures")
 
 target_include_directories(

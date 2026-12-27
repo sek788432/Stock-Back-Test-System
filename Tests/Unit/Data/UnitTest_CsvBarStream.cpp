@@ -4,6 +4,7 @@
 #include "Bte/Core/Cancellation.h"
 #include "Bte/Core/Digest.h"
 #include "Bte/Core/Path.h"
+#include "CsvBarStreamTestHooks.h"
 
 #include <gtest/gtest.h>
 
@@ -486,6 +487,50 @@ TEST(CsvBarStreamTest, inspectSourceReportsEmptyCsvUnderUnicodeDirectory) {
   ASSERT_FALSE(source.ok());
   EXPECT_EQ(source.error().code, bte::core::ErrorCode::schemaMismatch);
   EXPECT_NE(source.error().message.find(bte::core::pathUtf8(csvPath)),
+            std::string::npos);
+}
+
+TEST(CsvBarStreamTest, reportsFileFailuresWithUnicodePaths) {
+  using bte::data::testing::CsvFailurePoint;
+  bte::test_support::ScopedTemporaryDirectory temporary{"csv-file-failures"};
+  const auto root = temporary.path() / std::filesystem::path{u"\u8cc7\u6599"};
+  const auto directory = root / "Extracted";
+  std::filesystem::create_directories(directory);
+  const auto csvPath = directory / "AAPL.csv";
+  {
+    std::ofstream csv{csvPath};
+    csv << "symbol,ts,open,high,low,close,volume,schemaName\n"
+           "AAPL,2024-01-01 00:00:00+00:00,100,105,99,104,1000,ohlcv-1h\n";
+    std::ofstream symbols{root / "Symbols.txt"};
+    symbols << "AAPL\n";
+  }
+  const auto request = bte::data::StreamRequest{
+      .symbol = "AAPL", .schemaName = "ohlcv-1h", .csvDir = directory};
+  for (const auto point : {CsvFailurePoint::looseRead, CsvFailurePoint::open,
+                           CsvFailurePoint::empty, CsvFailurePoint::read}) {
+    bte::data::testing::failCsvAt(point);
+    const auto result = bte::data::CsvBarStream::open(request);
+    bte::data::testing::clearCsvFailure();
+    ASSERT_FALSE(result.ok());
+    EXPECT_NE(result.error().message.find(bte::core::pathUtf8(csvPath)),
+              std::string::npos);
+  }
+  bte::data::testing::failCsvAt(CsvFailurePoint::symbolRead);
+  const auto catalog = bte::data::CsvBarStream::availableSources(directory);
+  bte::data::testing::clearCsvFailure();
+  ASSERT_FALSE(catalog.ok());
+  EXPECT_NE(
+      catalog.error().message.find(bte::core::pathUtf8(root / "Symbols.txt")),
+      std::string::npos);
+
+  const auto manifestPath = directory / "SourceManifest.btesource";
+  std::ofstream{manifestPath} << "BTE-SOURCE-MANIFEST-V1\n";
+  bte::data::testing::failCsvAt(CsvFailurePoint::manifestRead);
+  const auto manifest =
+      bte::data::CsvBarStream::inspectSource(directory, "AAPL");
+  bte::data::testing::clearCsvFailure();
+  ASSERT_FALSE(manifest.ok());
+  EXPECT_NE(manifest.error().message.find(bte::core::pathUtf8(manifestPath)),
             std::string::npos);
 }
 

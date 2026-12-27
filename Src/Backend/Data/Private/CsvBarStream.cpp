@@ -7,6 +7,7 @@
 #include "Bte/Core/Result.h"
 #include "Bte/Core/Time.h"
 
+#include "CsvBarStreamTestHooks.h"
 #include "SourceCsvManifest.h"
 
 #include <algorithm>
@@ -301,6 +302,7 @@ readLooseCsvTimeframe(const std::filesystem::path &path) {
       break;
     }
   }
+  testing::applyCsvFailure(input, testing::CsvFailurePoint::looseRead);
   if (input.bad()) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Unable to read CSV source: " +
@@ -385,6 +387,7 @@ appendSymbolCatalog(std::istream &input,
                                  core::pathUtf8(source.value()));
     }
   }
+  testing::applyCsvFailure(input, testing::CsvFailurePoint::symbolRead);
   if (input.bad()) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Unable to read symbol catalog: " +
@@ -461,6 +464,7 @@ CsvBarStream::open(const StreamRequest &request,
   }
 
   std::ifstream input{source.value().path, std::ios::binary};
+  testing::applyCsvFailure(input, testing::CsvFailurePoint::open);
   if (!input) {
     return core::makeError(core::ErrorCode::notFound,
                            "CSV file not found: " +
@@ -469,6 +473,7 @@ CsvBarStream::open(const StreamRequest &request,
 
   core::Sha256Accumulator sourceHash;
   std::string line;
+  testing::applyCsvFailure(input, testing::CsvFailurePoint::empty);
   if (!std::getline(input, line)) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "CSV file is empty: " +
@@ -504,6 +509,7 @@ CsvBarStream::open(const StreamRequest &request,
     }
   }
 
+  testing::applyCsvFailure(input, testing::CsvFailurePoint::read);
   if (input.bad()) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Unable to read CSV file: " +

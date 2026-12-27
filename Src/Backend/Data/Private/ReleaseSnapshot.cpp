@@ -333,6 +333,9 @@ readSourceBytes(const std::filesystem::path &path,
       sourceBytes.append(readBuffer.data(),
                          static_cast<std::size_t>(readCount));
     }
+    if (consumeFailure(testing::SnapshotFailurePoint::sourceRead)) {
+      file.setstate(std::ios::badbit);
+    }
     if (file.bad()) {
       return core::makeError(core::ErrorCode::schemaMismatch,
                              "Unable to read snapshot source: " +
@@ -550,7 +553,10 @@ core::Result<void> writeBytes(const std::filesystem::path &path,
                            "Unable to clear snapshot artifact staging: " +
                                error.message());
   }
-  std::ofstream output{stagingPath, std::ios::binary | std::ios::trunc};
+  std::ofstream output;
+  if (!consumeFailure(testing::SnapshotFailurePoint::artifactOpen)) {
+    output.open(stagingPath, std::ios::binary | std::ios::trunc);
+  }
   if (!output) {
     return core::makeError(core::ErrorCode::permissionDenied,
                            "Unable to create snapshot artifact: " +
