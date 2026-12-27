@@ -192,14 +192,23 @@ void ReplayDataLoaderTest::
   const auto original = std::filesystem::current_path();
   QTemporaryDir temporary;
   QVERIFY(temporary.isValid());
-  temporary.setAutoRemove(false);
-  std::filesystem::current_path(temporary.path().toStdString());
-  QVERIFY(std::filesystem::remove(temporary.path().toStdString()));
+  const std::filesystem::path directory{temporary.path().toStdU16String()};
+  std::filesystem::current_path(directory);
+  std::error_code removalError;
+  const auto removed = std::filesystem::remove(directory, removalError);
 
   const auto result = bte::bindings::loadBacktestBars(
       "AAPL", "ohlcv-1h", QDate{2018, 5, 1}, QDate{2018, 5, 1});
 
   std::filesystem::current_path(original);
+#if defined(_WIN32)
+  // Windows keeps the current directory open until the process leaves it.
+  QVERIFY(!removed);
+  QVERIFY(removalError);
+#else
+  QVERIFY(removed);
+  QVERIFY(!removalError);
+#endif
   QVERIFY(result.ok());
   QVERIFY(!result.value().empty());
 }

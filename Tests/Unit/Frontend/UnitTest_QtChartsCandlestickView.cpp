@@ -344,7 +344,8 @@ void QtChartsCandlestickViewTest::oscillatorPaneResizeRestoresSavedRatio() {
   bte::frontend::QtChartsCandlestickView reopened;
   auto *restored = setup(reopened);
   QVERIFY(restored && restored->count() == 3);
-  QVERIFY(std::abs(restored->sizes().at(1) - resized.at(1)) <= 2);
+  QVERIFY(bte::test::waitUntil(
+      [&] { return std::abs(restored->sizes().at(1) - resized.at(1)) <= 2; }));
 }
 
 void QtChartsCandlestickViewTest::
@@ -1015,9 +1016,6 @@ void QtChartsCandlestickViewTest::longRangeDoesNotTruncateCandles() {
   qInfo("23,777-candle chart load: %lld ms", timer.elapsed());
   QCOMPARE(view.candleCount(), static_cast<std::size_t>(candleCount));
   QCOMPARE(view.volumePointCount(), static_cast<std::size_t>(candleCount));
-  const auto visible = view.visibleSlots();
-  QCOMPARE(visible.end, static_cast<std::size_t>(candleCount));
-  QVERIFY(visible.first > static_cast<std::size_t>(candleCount - 150));
   view.show();
   QVERIFY(QTest::qWaitForWindowExposed(&view));
   QCoreApplication::processEvents();
@@ -1025,6 +1023,14 @@ void QtChartsCandlestickViewTest::longRangeDoesNotTruncateCandles() {
   auto *series =
       qobject_cast<QCandlestickSeries *>(price->chart()->series().front());
   QVERIFY(series != nullptr);
+  QVERIFY(bte::test::waitUntil([&] {
+    const auto current = view.visibleSlots();
+    return static_cast<std::size_t>(series->count()) ==
+           current.end - current.first;
+  }));
+  const auto visible = view.visibleSlots();
+  QCOMPARE(visible.end, static_cast<std::size_t>(candleCount));
+  QVERIFY(visible.first > static_cast<std::size_t>(candleCount - 150));
   QCOMPARE(static_cast<std::size_t>(series->count()),
            visible.end - visible.first);
   const auto sets = series->sets();
@@ -2012,9 +2018,11 @@ void QtChartsCandlestickViewTest::
       [&] { return (clearAndVisible(/*requireExactClearance=*/true)); }));
 
   const auto waitForPlotAreaToSettle = [&] {
+    QTest::qWait(10);
     auto previousHeight = viewport->chart()->plotArea().height();
     auto stableSamples = 0;
     return bte::test::waitUntil([&] {
+      QTest::qWait(5);
       const auto currentHeight = viewport->chart()->plotArea().height();
       stableSamples = std::abs(currentHeight - previousHeight) < 0.01
                           ? stableSamples + 1

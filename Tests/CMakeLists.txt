@@ -729,7 +729,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_frontend_data_loader_tests
-    COMMAND bte_frontend_data_loader_tests)
+    COMMAND bte_frontend_data_loader_tests -o -,txt
+      -o "${CMAKE_CURRENT_BINARY_DIR}/bte_frontend_data_loader_tests.log,txt")
 endif()
 
 add_executable(bte_result_process_helper Unit/Results/ResultProcessHelper.cpp)

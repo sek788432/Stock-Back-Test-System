@@ -237,9 +237,9 @@ int PythonSourceEditor::lineNumberAreaWidth() const {
   }
   ++digits;
   constexpr auto minimumWidth = 24;
-  return std::max((fontMetrics().horizontalAdvance(QLatin1Char{'9'}) * digits) +
-                      12,
-                  minimumWidth);
+  const auto digitWidth =
+      std::max(1, fontMetrics().horizontalAdvance(QLatin1Char{'9'}));
+  return std::max(digitWidth + 12, minimumWidth) + (digits - 1) * digitWidth;
 }
 
 void PythonSourceEditor::lineNumberAreaPaintEvent(QPaintEvent *event) {

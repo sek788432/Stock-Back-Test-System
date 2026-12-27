@@ -34,6 +34,7 @@
 #include <QSplitter>
 #include <QString>
 #include <QTimeZone>
+#include <QTimer>
 #include <QValueAxis>
 #include <QVariant>
 #include <QtCharts/qabstractaxis.h>
@@ -913,6 +914,12 @@ void QtChartsCandlestickView::setIndicatorSeries(
       }
       if (hasSavedSize) {
         chartStackSplitter_->setSizes(sizes);
+        // The splitter may still have its pre-layout size until the view is
+        // shown. Restore again after the layout has assigned its final
+        // geometry.
+        auto *splitter = chartStackSplitter_;
+        QTimer::singleShot(0, splitter,
+                           [splitter, sizes] { splitter->setSizes(sizes); });
       }
       paneAxisX->setRange(
           static_cast<double>(axisX_->min().toMSecsSinceEpoch()),
