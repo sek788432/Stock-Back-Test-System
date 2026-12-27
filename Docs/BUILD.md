@@ -88,7 +88,10 @@ ctest --preset qt-dev-windows --output-on-failure --output-junit "$(Get-Location
 
 Set `CMAKE_PREFIX_PATH` to the Qt installation prefix and add its `bin`
 directory to `PATH` for CTest so Qt libraries and plugins can be discovered.
-The preset uses the Debug configuration for both build and test. Windows
+The preset uses Debug for local build and test. Windows CI uses Release with
+`cmake --build --preset qt-dev-windows --config Release` and
+`ctest --preset qt-dev-windows -C Release` to exercise optimized Qt rendering.
+Windows
 validation remains planned until the platform tests execute successfully.
 
 To verify an exchanged synthetic Result artifact, use the replay-only test

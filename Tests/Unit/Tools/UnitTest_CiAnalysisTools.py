@@ -196,8 +196,9 @@ class CiWorkflowSecurityTest(unittest.TestCase):
             "bootstrap-vcpkg.bat",
             "win64_msvc2022_64",
             "-DCMAKE_COMPILE_WARNING_AS_ERROR=ON",
-            "cmake --build --preset qt-dev-windows",
-            "ctest --preset qt-dev-windows --no-tests=error",
+            "cmake --build --preset qt-dev-windows --config Release --parallel",
+            "ctest --preset qt-dev-windows -C Release --show-only=json-v1",
+            "ctest --preset qt-dev-windows -C Release --no-tests=error",
             "BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES",
             "if: always()",
             "CTestResults.xml",
@@ -217,6 +218,8 @@ class CiWorkflowSecurityTest(unittest.TestCase):
             self.assertIn(f"- {platform}", platform_job)
             self.assertIn(platform, exchange_job)
         self.assertIn("windows-2025", exchange_job)
+        self.assertIn("--config Release --target bte_canonical_exchange_tests", exchange_job)
+        self.assertIn("Tests/Release/bte_canonical_exchange_tests.exe", exchange_job)
         self.assertIn("needs: [all-tests, windows-tests]", exchange_job)
         self.assertIn("if: always()", merge_gate)
         for job in ("all-tests", "windows-tests", "canonical-exchange"):

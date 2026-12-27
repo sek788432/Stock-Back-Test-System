@@ -188,7 +188,7 @@ jobs:
           cmake --preset qt-dev-windows -G 'Visual Studio 18 2026' -DBTE_BUILD_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DPython3_EXECUTABLE=$env:RUNNER_TEMP/datafetcher-test-venv/Scripts/python.exe" "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 
       - name: Build all tests
-        run: cmake --build --preset qt-dev-windows --parallel
+        run: cmake --build --preset qt-dev-windows --config Release --parallel
 
       - name: Run every registered test
         env:
@@ -204,9 +204,9 @@ jobs:
           foreach ($font in @('segoeui.ttf', 'segoeuib.ttf', 'segoeuii.ttf', 'segoeuiz.ttf')) {
             Copy-Item (Join-Path $env:WINDIR "Fonts/$font") $env:QT_QPA_FONTDIR -ErrorAction Stop
           }
-          ctest --preset qt-dev-windows --show-only=json-v1 > Output/qt-dev-windows/CTestInventory.json
+          ctest --preset qt-dev-windows -C Release --show-only=json-v1 > Output/qt-dev-windows/CTestInventory.json
           if ($LASTEXITCODE -ne 0) { throw 'CTest discovery failed' }
-          ctest --preset qt-dev-windows --no-tests=error --timeout 600 --output-on-failure --output-junit "$env:GITHUB_WORKSPACE/Output/qt-dev-windows/CTestResults.xml"
+          ctest --preset qt-dev-windows -C Release --no-tests=error --timeout 600 --output-on-failure --output-junit "$env:GITHUB_WORKSPACE/Output/qt-dev-windows/CTestResults.xml"
 
       - name: Report Qt test diagnostics
         if: failure()
@@ -308,7 +308,7 @@ jobs:
         run: |
           cmake --preset qt-dev-windows -G 'Visual Studio 18 2026' -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
           if ($LASTEXITCODE -ne 0) { throw 'Configuration failed' }
-          cmake --build --preset qt-dev-windows --target bte_canonical_exchange_tests --parallel
+          cmake --build --preset qt-dev-windows --config Release --target bte_canonical_exchange_tests --parallel
 
       - name: Download every producer fixture
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
@@ -327,7 +327,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           foreach ($platform in @('ubuntu-22.04', 'ubuntu-24.04', 'macos-15', 'windows-2025')) {
-            python Tools/VerifyCanonicalExchange.py --consumer Output/qt-dev-windows/Tests/Debug/bte_canonical_exchange_tests.exe --import-directory "Output/CanonicalImports/canonical-$platform-$env:GITHUB_SHA"
+            python Tools/VerifyCanonicalExchange.py --consumer Output/qt-dev-windows/Tests/Release/bte_canonical_exchange_tests.exe --import-directory "Output/CanonicalImports/canonical-$platform-$env:GITHUB_SHA"
             if ($LASTEXITCODE -ne 0) { throw "Canonical import failed: $platform" }
           }
 
