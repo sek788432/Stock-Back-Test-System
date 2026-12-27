@@ -473,17 +473,17 @@ TEST(CsvBarStreamTest, inspectSourceRejectsAnEmptySymbol) {
   EXPECT_EQ(source.error().code, bte::core::ErrorCode::invalidArgument);
 }
 
-TEST(CsvBarStreamTest, inspectSourceReportsManifestDirectoryLookupFailure) {
+TEST(CsvBarStreamTest, inspectSourceReportsManifestLookupFailure) {
   bte::test_support::ScopedTemporaryDirectory temporary{
       "csv-manifest-directory-lookup-failure"};
-  const auto sourceDirectory = temporary.path() / "not-a-directory";
+  const auto manifestPath = temporary.path() / "SourceManifest.btesource";
   std::error_code linkError;
-  std::filesystem::create_symlink(sourceDirectory.filename(), sourceDirectory,
+  std::filesystem::create_symlink(manifestPath.filename(), manifestPath,
                                   linkError);
   ASSERT_FALSE(linkError) << linkError.message();
 
   const auto source =
-      bte::data::CsvBarStream::inspectSource(sourceDirectory, "AAPL");
+      bte::data::CsvBarStream::inspectSource(temporary.path(), "AAPL");
 
   ASSERT_FALSE(source.ok());
   EXPECT_EQ(source.error().code, bte::core::ErrorCode::schemaMismatch);

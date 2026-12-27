@@ -297,8 +297,9 @@ parseSourceLayout(const std::span<const std::string> header) {
         std::ranges::count(trailingColumns, "schemaName") == 1) {
       return SourceLayout{
           .columnCount = header.size(),
-          .schemaColumnIndex = static_cast<std::size_t>(
-              std::distance(header.begin(), schemaColumn)),
+          .schemaColumnIndex =
+              extractedColumns.size() +
+              static_cast<std::size_t>(schemaColumn - trailingColumns.begin()),
           .hasSchemaColumn = true,
       };
     }

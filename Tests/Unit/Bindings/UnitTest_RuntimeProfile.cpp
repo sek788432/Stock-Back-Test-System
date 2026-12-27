@@ -165,6 +165,12 @@ TEST(RuntimeProfileTest, verifiesCanonicalManifestAndInstalledFileHashes) {
 
   const auto verified = verifyRuntimeProfile(directory.path());
 
+#if defined(_WIN32)
+  ASSERT_FALSE(verified.ok());
+  EXPECT_EQ(verified.error().code, bte::core::ErrorCode::runtimeUnavailable);
+  EXPECT_EQ(verified.error().message,
+            "Managed runtime verification is unavailable on this platform.");
+#else
   ASSERT_TRUE(verified.ok()) << verified.error().message;
   EXPECT_EQ(verified.value().profileId,
             "macos-arm64-cpython-3.14.9-stockbt-v1");
@@ -172,6 +178,7 @@ TEST(RuntimeProfileTest, verifiesCanonicalManifestAndInstalledFileHashes) {
   EXPECT_EQ(verified.value().manifestHash.size(), 64U);
   EXPECT_EQ(verified.value().pythonExecutablePath.filename(), "python3");
   EXPECT_EQ(verified.value().timezoneDatabasePath.filename(), "zoneinfo");
+#endif
 }
 
 TEST(RuntimeProfileTest,
@@ -208,6 +215,9 @@ TEST(RuntimeProfileTest,
 }
 
 TEST(RuntimeProfileTest, verifiesHashesForEmptyInstalledFiles) {
+#if defined(_WIN32)
+  GTEST_SKIP() << "Managed runtime file hashing requires POSIX.";
+#else
   TemporaryDirectory directory;
   writeFixtureProfile(directory.path());
   constexpr std::string_view emptyFilePath =
@@ -224,9 +234,13 @@ TEST(RuntimeProfileTest, verifiesHashesForEmptyInstalledFiles) {
   ASSERT_TRUE(verified.ok()) << verified.error().message;
   EXPECT_EQ(verified.value().profileId,
             "macos-arm64-cpython-3.14.9-stockbt-v1");
+#endif
 }
 
 TEST(RuntimeProfileTest, rejectsUnmanifestedRuntimeFiles) {
+#if defined(_WIN32)
+  GTEST_SKIP() << "Managed runtime file hashing requires POSIX.";
+#else
   TemporaryDirectory directory;
   writeFixtureProfile(directory.path());
   writeText(directory.path() /
@@ -238,9 +252,11 @@ TEST(RuntimeProfileTest, rejectsUnmanifestedRuntimeFiles) {
   ASSERT_FALSE(unlisted.ok());
   EXPECT_EQ(unlisted.error().code,
             bte::core::ErrorCode::runtimeIntegrityFailure);
+#endif
 }
 
 TEST(RuntimeProfileTest, rejectsTamperedFilesAndNonCanonicalManifestBytes) {
+#if !defined(_WIN32)
   TemporaryDirectory directory;
   writeFixtureProfile(directory.path());
   writeText(directory.path() / "python/bin/python3", "tampered-python");
@@ -249,6 +265,7 @@ TEST(RuntimeProfileTest, rejectsTamperedFilesAndNonCanonicalManifestBytes) {
   ASSERT_FALSE(tampered.ok());
   EXPECT_EQ(tampered.error().code,
             bte::core::ErrorCode::runtimeIntegrityFailure);
+#endif
 
   TemporaryDirectory nonCanonicalDirectory;
   writeFixtureProfile(nonCanonicalDirectory.path());
@@ -471,6 +488,7 @@ TEST(RuntimeProfileTest,
        [](nlohmann::json &manifest) {
          manifest["installedFiles"][0]["path"] = 7;
        }},
+#if !defined(_WIN32)
       {"duplicate installed-file path",
        [](nlohmann::json &manifest) {
          manifest["installedFiles"][1]["path"] =
@@ -488,6 +506,7 @@ TEST(RuntimeProfileTest,
          manifest["installedFiles"] =
              nlohmann::json::array({manifest["installedFiles"][0]});
        }},
+#endif
       {"unsafe interpreter path",
        [](nlohmann::json &manifest) {
          manifest["pythonExecutable"] = "../python";
@@ -504,10 +523,12 @@ TEST(RuntimeProfileTest,
        [](nlohmann::json &manifest) {
          manifest["installedFiles"][0]["path"] = "python";
        }},
+#if !defined(_WIN32)
       {"file digest mismatch",
        [](nlohmann::json &manifest) {
          manifest["installedFiles"][0]["sha256"] = bte::core::sha256("other");
        }},
+#endif
   };
 
   for (const auto &[label, mutate] : mutations) {
@@ -528,6 +549,7 @@ TEST(RuntimeProfileTest,
 }
 
 TEST(RuntimeProfileTest, rejectsNonExecutableInterpreterAndMissingManifest) {
+#if !defined(_WIN32)
   TemporaryDirectory directory;
   writeFixtureProfile(directory.path());
   std::filesystem::permissions(directory.path() / "python/bin/python3",
@@ -539,6 +561,7 @@ TEST(RuntimeProfileTest, rejectsNonExecutableInterpreterAndMissingManifest) {
   ASSERT_FALSE(nonExecutable.ok());
   EXPECT_EQ(nonExecutable.error().code,
             bte::core::ErrorCode::runtimeIntegrityFailure);
+#endif
 
   TemporaryDirectory missingManifest;
   std::filesystem::create_directories(missingManifest.path());
@@ -664,9 +687,14 @@ TEST(RuntimeProfileTest, acceptsInstalledFileSymlinksWithinTheProfile) {
 
   const auto verified = verifyRuntimeProfile(directory.path());
 
+#if defined(_WIN32)
+  ASSERT_FALSE(verified.ok());
+  EXPECT_EQ(verified.error().code, bte::core::ErrorCode::runtimeUnavailable);
+#else
   ASSERT_TRUE(verified.ok()) << verified.error().message;
   EXPECT_EQ(verified.value().pythonExecutablePath,
             std::filesystem::canonical(executableTarget));
+#endif
 }
 
 } // namespace

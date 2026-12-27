@@ -2173,8 +2173,7 @@ TEST(ReleaseSnapshotTest,
   EXPECT_EQ(built.value().barCount, 1U);
 }
 
-TEST(ReleaseSnapshotTest,
-     buildReportsInspectionFailureForAnUnrepresentableExactFilename) {
+TEST(ReleaseSnapshotTest, buildRejectsAnUnrepresentableExactFilename) {
   ScopedSnapshotFixture fixture{"unrepresentable-dotted-symbol-filename"};
   const auto symbol = std::string(260, 'A') + ".B";
 
@@ -2182,10 +2181,17 @@ TEST(ReleaseSnapshotTest,
       bte::data::buildReleaseSnapshot(fixture.buildRequest({symbol}));
 
   ASSERT_FALSE(built.ok());
+#if defined(_WIN32)
+  EXPECT_EQ(built.error().code, bte::core::ErrorCode::notFound);
+  EXPECT_EQ(built.error().message,
+            "Snapshot source not found: " +
+                (fixture.source() / (symbol + ".csv")).string());
+#else
   EXPECT_EQ(built.error().code, bte::core::ErrorCode::schemaMismatch);
   EXPECT_EQ(built.error().message,
             "Unable to inspect snapshot source: " +
                 (fixture.source() / (symbol + ".csv")).string());
+#endif
 }
 
 TEST(ReleaseSnapshotTest,

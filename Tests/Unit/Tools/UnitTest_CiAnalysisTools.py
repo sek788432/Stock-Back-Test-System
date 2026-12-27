@@ -397,29 +397,28 @@ class StaticAnalysisToolTest(unittest.TestCase):
 
         command = static_analysis.analyzer_command("clang-tidy", build_directory, [source])
 
-        self.assertEqual(command, ["/usr/bin/clang-tidy-18", "-p", "/tmp/build", str(source)])
+        self.assertEqual(command, ["/usr/bin/clang-tidy-18", "-p", str(build_directory), str(source)])
 
     @mock.patch.object(static_analysis.shutil, "which", return_value="/usr/bin/cppcheck")
     def test_cppcheck_command_uses_database_and_repository_suppressions(
         self, unused_which: mock.Mock
     ) -> None:
-        command = static_analysis.analyzer_command(
-            "cppcheck", Path("/tmp/build"), [Path("/tmp/repository/Src/Bar.cpp")]
-        )
+        build_directory = Path("/tmp/build")
+        source = Path("/tmp/repository/Src/Bar.cpp")
+        command = static_analysis.analyzer_command("cppcheck", build_directory, [source])
 
-        self.assertIn("--project=/tmp/build/compile_commands.json", command)
+        self.assertIn(f"--project={build_directory / 'compile_commands.json'}", command)
         self.assertIn("--error-exitcode=1", command)
-        self.assertIn("--file-filter=/tmp/repository/Src/Bar.cpp", command)
+        self.assertIn(f"--file-filter={source}", command)
         self.assertTrue(command[-1].endswith("Cppcheck.suppressions"))
 
     @mock.patch.object(static_analysis.shutil, "which", return_value="/usr/bin/iwyu_tool.py")
     def test_iwyu_command_uses_mapping_and_finding_exit_code(self, unused_which: mock.Mock) -> None:
-        command = static_analysis.analyzer_command(
-            "iwyu", Path("/tmp/build"), [Path("/tmp/repository/Src/Bar.cpp")]
-        )
+        source = Path("/tmp/repository/Src/Bar.cpp")
+        command = static_analysis.analyzer_command("iwyu", Path("/tmp/build"), [source])
 
-        self.assertIn("/tmp/repository/Src/Bar.cpp", command)
-        self.assertTrue(any(argument.endswith("Tools/Iwyu.imp") for argument in command))
+        self.assertIn(str(source), command)
+        self.assertIn(f"--mapping_file={static_analysis.REPOSITORY_ROOT / 'Tools/Iwyu.imp'}", command)
         self.assertIn("--no_fwd_decls", command)
         self.assertEqual(command[-2:], ["-Xiwyu", "--error=1"])
 

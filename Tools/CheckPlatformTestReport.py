@@ -28,6 +28,10 @@ DEBUG_SKIPS = {
 WINDOWS_SKIPS = {
     "RuntimeProfileTest.reportsRuntimeFileOpenStatAndMappingFailuresWithoutLeakingDescriptors":
         "Runtime file system calls are unavailable on this platform.",
+    "RuntimeProfileTest.verifiesHashesForEmptyInstalledFiles":
+        "Managed runtime file hashing requires POSIX.",
+    "RuntimeProfileTest.rejectsUnmanifestedRuntimeFiles":
+        "Managed runtime file hashing requires POSIX.",
     "SegmentRetentionTest.releaseReportsActiveSegmentDirectoryInspectionErrors":
         "POSIX directory mode bits do not deny Windows directory traversal.",
     "SegmentRetentionTest.releaseReportsTrashDirectoryInspectionErrorsAndRetainsReferences":

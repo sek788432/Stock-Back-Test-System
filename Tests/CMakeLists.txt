@@ -377,7 +377,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_strategy_frontend_tests
-    COMMAND bte_strategy_frontend_tests -platform offscreen)
+    COMMAND bte_strategy_frontend_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/StrategyTest.log,txt")
   set_tests_properties(
     bte_strategy_frontend_tests
     PROPERTIES

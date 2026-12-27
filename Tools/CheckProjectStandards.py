@@ -1067,9 +1067,10 @@ def audit_git_tree(
 
 def format_violation(violation: Violation) -> str:
     message = f"[{violation.rule}] {violation.message}"
+    path = violation.path.as_posix()
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        return f"::error file={violation.path},line={violation.line}::{message}"
-    return f"{violation.path}:{violation.line}: {message}"
+        return f"::error file={path},line={violation.line}::{message}"
+    return f"{path}:{violation.line}: {message}"
 
 
 def parse_args() -> argparse.Namespace:
