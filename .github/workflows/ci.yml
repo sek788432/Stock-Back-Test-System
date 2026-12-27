@@ -194,6 +194,9 @@ jobs:
         env:
           BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
           QT_DEBUG_PLUGINS: "1"
+          QT_SCALE_FACTOR: "1"
+          QT_FONT_DPI: "96"
+          QT_STYLE_OVERRIDE: "Fusion"
           BTE_CANONICAL_ARTIFACT: ${{ github.workspace }}/Output/CanonicalArtifact
         run: |
           ctest --preset qt-dev-windows --show-only=json-v1 > Output/qt-dev-windows/CTestInventory.json

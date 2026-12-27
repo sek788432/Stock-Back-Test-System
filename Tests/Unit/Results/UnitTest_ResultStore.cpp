@@ -6055,6 +6055,7 @@ TEST_F(ResultStoreFixture, trashAndRestoreCollisionsNeverClobberArtifacts) {
   std::string content;
   std::getline(trashInput, content);
   EXPECT_EQ(content, "trash-sentinel");
+  trashInput.close();
 
   std::filesystem::remove(trash);
   ASSERT_TRUE(store.value()->moveToTrash(finalized.value().resultId).ok());
