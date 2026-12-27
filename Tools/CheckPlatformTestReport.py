@@ -18,6 +18,19 @@ REQUIRED_TESTS = {
     "PathTest.encodesNonAsciiNativePathsAsUtf8",
 }
 
+QT_LOGS = {
+    name: f"{name}.log" for name in (
+        "bte_frontend_viewport_tests", "bte_frontend_tests",
+        "bte_result_replay_frontend_tests", "bte_backtest_frontend_tests",
+        "bte_python_source_editor_tests", "bte_app_shell_tests",
+        "bte_result_library_requests_tests", "bte_results_frontend_tests",
+        "bte_frontend_chart_tests", "bte_frontend_vm_tests",
+        "bte_backtest_vm_tests", "bte_frontend_data_loader_tests",
+    )
+}
+QT_LOGS["bte_strategy_frontend_tests"] = "StrategyTest.log"
+REQUIRED_TESTS.update(QT_LOGS)
+
 DEBUG_SKIPS = {
     "ReleaseSnapshotTest.releaseSnapshotSelectionReportsOpenSelectHistoryAndSpanMetrics":
         "P04 performance sampling runs in the Release profile",
@@ -86,7 +99,8 @@ def expected_ctest_skip(name: str, output: str, platform: str) -> bool:
     return False
 
 
-def validate(inventory: dict, report: ET.Element, platform: str) -> list[str]:
+def validate(inventory: dict, report: ET.Element, platform: str,
+             qt_log_directory: Path) -> list[str]:
     errors = []
     registered = [test["name"] for test in inventory["tests"]]
     cases = report.findall(".//testcase")
@@ -105,10 +119,23 @@ def validate(inventory: dict, report: ET.Element, platform: str) -> list[str]:
         if case.find("skipped") is not None or case.get("status") != "run":
             if not expected_ctest_skip(name, output, platform):
                 errors.append(f"Unexpected CTest skip: {name}")
+        if name in QT_LOGS:
+            try:
+                output = (qt_log_directory / QT_LOGS[name]).read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError) as error:
+                errors.append(f"Missing or invalid Qt log for {name}: {error}")
+                continue
+            if ("Start testing of " not in output or "Finished testing of " not in output
+                    or "Totals:" not in output):
+                errors.append(f"Incomplete Qt log for {name}")
+                continue
         for reason in re.findall(r"^SKIP\s*:\s+.*?\) (.+)$", output, re.MULTILINE):
             if reason not in QT_SKIP_REASONS:
                 errors.append(f"Unexpected Qt test skip in {name}: {reason}")
         if name == "bte_project_standards_tests":
+            if not (re.search(r"^Ran \d+ tests? in ", output, re.MULTILINE)
+                    and re.search(r"^OK(?: \(.*\))?\s*$", output, re.MULTILINE)):
+                errors.append("Incomplete Python standards test output")
             for reason in re.findall(r"\.\.\. skipped ['\"](.+)['\"]\s*$", output, re.MULTILINE):
                 if (reason not in PYTHON_SKIP_REASONS
                         and not reason.startswith("offline runtime artifacts are not cached:")
@@ -121,11 +148,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--qt-log-directory", required=True, type=Path)
     parser.add_argument("--platform", required=True, choices=("Linux", "macOS", "Windows"))
     args = parser.parse_args()
     inventory = json.loads(args.inventory.read_text(encoding="utf-8-sig"))
     report = ET.parse(args.report).getroot()
-    errors = validate(inventory, report, args.platform)
+    errors = validate(inventory, report, args.platform, args.qt_log_directory)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1

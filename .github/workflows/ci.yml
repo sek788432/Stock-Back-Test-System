@@ -94,10 +94,10 @@ jobs:
           BTE_CANONICAL_ARTIFACT: ${{ github.workspace }}/Output/CanonicalArtifact
         run: |
           ctest --preset qt-dev --show-only=json-v1 > Output/qt-dev/CTestInventory.json
-          ctest --preset qt-dev --no-tests=error --output-on-failure --timeout 600 --output-junit "$GITHUB_WORKSPACE/Output/qt-dev/CTestResults.xml"
+          ctest --preset qt-dev --no-tests=error --output-on-failure --timeout 600 --test-output-size-passed 1048576 --output-junit "$GITHUB_WORKSPACE/Output/qt-dev/CTestResults.xml"
 
       - name: Verify platform test inventory and skips
-        run: python Tools/CheckPlatformTestReport.py --inventory Output/qt-dev/CTestInventory.json --report Output/qt-dev/CTestResults.xml --platform "$RUNNER_OS"
+        run: python Tools/CheckPlatformTestReport.py --inventory Output/qt-dev/CTestInventory.json --report Output/qt-dev/CTestResults.xml --qt-log-directory Output/qt-dev/Tests --platform "$RUNNER_OS"
 
       - name: Repeat macOS spawn setup failure test
         if: matrix.os == 'macos-15'
@@ -117,6 +117,7 @@ jobs:
             Output/PlatformEvidence/Runner.txt
             Output/qt-dev/CTestResults.xml
             Output/qt-dev/CTestInventory.json
+            Output/qt-dev/Tests/*.log
             Output/qt-dev/Testing/Temporary/*.log
             Output/qt-dev/CMakeCache.txt
             Output/qt-dev/CMakeFiles/CMakeConfigureLog.yaml
@@ -190,6 +191,12 @@ jobs:
       - name: Build all tests
         run: cmake --build --preset qt-dev-windows --config Release --parallel
 
+      - name: Record selected Windows compiler version
+        run: |
+          $compiler = Get-ChildItem Output/qt-dev-windows/CMakeFiles/*/CMakeCXXCompiler.cmake
+          if (-not $compiler) { throw 'C++ compiler evidence is missing' }
+          Get-Content $compiler.FullName | Select-String 'CMAKE_CXX_COMPILER(_ID|_VERSION)? ' | Add-Content Output/WindowsEvidence/Runner.txt
+
       - name: Run every registered test
         env:
           BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
@@ -206,7 +213,7 @@ jobs:
           }
           ctest --preset qt-dev-windows -C Release --show-only=json-v1 > Output/qt-dev-windows/CTestInventory.json
           if ($LASTEXITCODE -ne 0) { throw 'CTest discovery failed' }
-          ctest --preset qt-dev-windows -C Release --no-tests=error --timeout 600 --output-on-failure --output-junit "$env:GITHUB_WORKSPACE/Output/qt-dev-windows/CTestResults.xml"
+          ctest --preset qt-dev-windows -C Release --no-tests=error --timeout 600 --output-on-failure --test-output-size-passed 1048576 --output-junit "$env:GITHUB_WORKSPACE/Output/qt-dev-windows/CTestResults.xml"
 
       - name: Report Qt test diagnostics
         if: failure()
@@ -217,7 +224,7 @@ jobs:
           }
 
       - name: Verify platform test inventory and skips
-        run: python Tools/CheckPlatformTestReport.py --inventory Output/qt-dev-windows/CTestInventory.json --report Output/qt-dev-windows/CTestResults.xml --platform Windows
+        run: python Tools/CheckPlatformTestReport.py --inventory Output/qt-dev-windows/CTestInventory.json --report Output/qt-dev-windows/CTestResults.xml --qt-log-directory Output/qt-dev-windows/Tests --platform Windows
 
       - name: Upload Windows test evidence
         if: always()

@@ -543,7 +543,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_frontend_vm_tests
-    COMMAND bte_frontend_vm_tests)
+    COMMAND bte_frontend_vm_tests -o -,txt
+      -o "${CMAKE_CURRENT_BINARY_DIR}/bte_frontend_vm_tests.log,txt")
   set_tests_properties(
     bte_frontend_vm_tests
     PROPERTIES
@@ -699,7 +700,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_backtest_vm_tests
-    COMMAND bte_backtest_vm_tests)
+    COMMAND bte_backtest_vm_tests -o -,txt
+      -o "${CMAKE_CURRENT_BINARY_DIR}/bte_backtest_vm_tests.log,txt")
   set_tests_properties(
     bte_backtest_vm_tests
     PROPERTIES

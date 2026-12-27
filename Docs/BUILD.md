@@ -66,8 +66,9 @@ other commands below inherit `VCPKG_ROOT`; no Homebrew SQLite probe is used.
 The Windows preset is configured for Visual Studio 2022 with the Desktop
 development with C++ workload, the Windows SDK, and the `x64-windows` vcpkg
 triplet. Install CMake 3.24+, Git, Python 3.12, and Qt 6.9 for MSVC 2022 x64
-including Qt Charts. Open PowerShell in the repository root and set the Qt
-prefix to the actual installation directory before configuring.
+including Qt Charts. Open PowerShell in the repository root. Set
+`CMAKE_PREFIX_PATH` to the Qt installation prefix and add its `bin` directory
+to `PATH` before configuring so Qt libraries and plugins can be discovered.
 
 ```powershell
 git clone --branch 2026.07.29 --depth 1 https://github.com/microsoft/vcpkg.git Output/Vcpkg
@@ -81,13 +82,11 @@ $testPython = (Resolve-Path Output/DataFetcherTestVenv/Scripts/python.exe).Path
 cmake --preset qt-dev-windows -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DPython3_EXECUTABLE=$testPython"
 cmake --build --preset qt-dev-windows --parallel
 $env:BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES = '1'
-ctest --preset qt-dev-windows --show-only=json-v1 > Output/qt-dev-windows/CTestInventory.json
-ctest --preset qt-dev-windows --output-on-failure --output-junit "$(Get-Location)/Output/qt-dev-windows/CTestResults.xml"
-& $testPython Tools/CheckPlatformTestReport.py --inventory Output/qt-dev-windows/CTestInventory.json --report Output/qt-dev-windows/CTestResults.xml --platform Windows
+ctest --preset qt-dev-windows --show-only=json-v1 | Set-Content -Encoding utf8 Output/qt-dev-windows/CTestInventory.json
+ctest --preset qt-dev-windows --no-tests=error --output-on-failure --test-output-size-passed 1048576 --output-junit "$(Get-Location)/Output/qt-dev-windows/CTestResults.xml"
+& $testPython Tools/CheckPlatformTestReport.py --inventory Output/qt-dev-windows/CTestInventory.json --report Output/qt-dev-windows/CTestResults.xml --qt-log-directory Output/qt-dev-windows/Tests --platform Windows
 ```
 
-Set `CMAKE_PREFIX_PATH` to the Qt installation prefix and add its `bin`
-directory to `PATH` for CTest so Qt libraries and plugins can be discovered.
 The preset uses Debug for local build and test. Windows CI uses Release with
 `cmake --build --preset qt-dev-windows --config Release` and
 `ctest --preset qt-dev-windows -C Release` to exercise optimized Qt rendering.

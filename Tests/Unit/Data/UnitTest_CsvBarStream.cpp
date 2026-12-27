@@ -3,6 +3,7 @@
 #include "../Support/ScopedTemporaryDirectory.h"
 #include "Bte/Core/Cancellation.h"
 #include "Bte/Core/Digest.h"
+#include "Bte/Core/Path.h"
 
 #include <gtest/gtest.h>
 
@@ -471,6 +472,21 @@ TEST(CsvBarStreamTest, inspectSourceRejectsAnEmptySymbol) {
 
   ASSERT_FALSE(source.ok());
   EXPECT_EQ(source.error().code, bte::core::ErrorCode::invalidArgument);
+}
+
+TEST(CsvBarStreamTest, inspectSourceReportsEmptyCsvUnderUnicodeDirectory) {
+  bte::test_support::ScopedTemporaryDirectory temporary{"csv-unicode-path"};
+  const auto directory =
+      temporary.path() / std::filesystem::path{u"\u8cc7\u6599"};
+  std::filesystem::create_directory(directory);
+  const auto csvPath = directory / "AAPL.csv";
+  std::ofstream{csvPath, std::ios::binary}.close();
+
+  const auto source = bte::data::CsvBarStream::inspectSource(directory, "AAPL");
+  ASSERT_FALSE(source.ok());
+  EXPECT_EQ(source.error().code, bte::core::ErrorCode::schemaMismatch);
+  EXPECT_NE(source.error().message.find(bte::core::pathUtf8(csvPath)),
+            std::string::npos);
 }
 
 TEST(CsvBarStreamTest, inspectSourceReportsManifestLookupFailure) {

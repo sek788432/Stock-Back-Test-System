@@ -1,5 +1,7 @@
 #include "SourceCsvManifest.h"
 
+#include "Bte/Core/Path.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype> // IWYU pragma: keep
@@ -78,7 +80,7 @@ readSourceManifest(const std::filesystem::path &sourceDirectory) {
   if (fileExistsError) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Unable to inspect source manifest: " +
-                               manifestPath.string());
+                               core::pathUtf8(manifestPath));
   }
   if (!fileExists) {
     return SourceManifest{};
@@ -90,7 +92,7 @@ readSourceManifest(const std::filesystem::path &sourceDirectory) {
       trim(line) != sourceManifestMagic) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Source manifest header is invalid: " +
-                               manifestPath.string());
+                               core::pathUtf8(manifestPath));
   }
 
   auto sourceManifest = SourceManifest{.present = true, .files = {}};
@@ -131,7 +133,7 @@ readSourceManifest(const std::filesystem::path &sourceDirectory) {
   if (input.bad()) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Unable to read source manifest: " +
-                               manifestPath.string());
+                               core::pathUtf8(manifestPath));
   }
   return sourceManifest;
 }
@@ -186,7 +188,7 @@ sourceCsvPathForSymbol(const std::filesystem::path &sourceDirectory,
   if (filesystemError) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Unable to inspect snapshot source: " +
-                               exactPath.string());
+                               core::pathUtf8(exactPath));
   }
   if (std::filesystem::exists(extractedPath, filesystemError)) {
     return extractedPath;
@@ -194,7 +196,7 @@ sourceCsvPathForSymbol(const std::filesystem::path &sourceDirectory,
   if (filesystemError) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Unable to inspect snapshot source: " +
-                               extractedPath.string());
+                               core::pathUtf8(extractedPath));
   }
   return exactPath;
 }
