@@ -271,6 +271,18 @@ QImage makeTradeGlyph(const bool isBuy, const QColor &color) {
   return image;
 }
 
+void restoreChartPaneSizes(QSplitter &splitter, const QList<int> &sizes) {
+  // Equal stretch factors preserve the saved proportions when the splitter
+  // receives its final layout size.
+  for (int index = 0; index < sizes.size(); ++index) {
+    splitter.setStretchFactor(index, 1);
+  }
+  splitter.setSizes(sizes);
+  // The view may not have its final geometry until it is shown.
+  auto *target = &splitter;
+  QTimer::singleShot(0, target, [target, sizes] { target->setSizes(sizes); });
+}
+
 } // namespace
 
 // Owns presentation-only graphics. Series points retain exact financial values;
@@ -913,13 +925,7 @@ void QtChartsCandlestickView::setIndicatorSeries(
         }
       }
       if (hasSavedSize) {
-        chartStackSplitter_->setSizes(sizes);
-        // The splitter may still have its pre-layout size until the view is
-        // shown. Restore again after the layout has assigned its final
-        // geometry.
-        auto *splitter = chartStackSplitter_;
-        QTimer::singleShot(0, splitter,
-                           [splitter, sizes] { splitter->setSizes(sizes); });
+        restoreChartPaneSizes(*chartStackSplitter_, sizes);
       }
       paneAxisX->setRange(
           static_cast<double>(axisX_->min().toMSecsSinceEpoch()),

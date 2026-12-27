@@ -23,6 +23,7 @@
 #include <QLayout>
 #include <QLegend>
 #include <QLineSeries>
+#include <QList>
 #include <QMap>
 #include <QMouseEvent>
 #include <QPainter>
@@ -339,13 +340,23 @@ void QtChartsCandlestickViewTest::oscillatorPaneResizeRestoresSavedRatio() {
   QTest::mousePress(handle, Qt::LeftButton, {}, center);
   QTest::mouseMove(handle, center - QPoint{0, 55});
   QTest::mouseRelease(handle, Qt::LeftButton, {}, center - QPoint{0, 55});
+  QCoreApplication::processEvents();
   const auto resized = splitter->sizes();
   QVERIFY(resized.at(1) > before.at(1));
   bte::frontend::QtChartsCandlestickView reopened;
   auto *restored = setup(reopened);
   QVERIFY(restored && restored->count() == 3);
-  QVERIFY(bte::test::waitUntil(
-      [&] { return std::abs(restored->sizes().at(1) - resized.at(1)) <= 2; }));
+  const auto fraction = [](const QList<int> &sizes) {
+    const auto total = sizes.at(0) + sizes.at(1) + sizes.at(2);
+    return static_cast<double>(sizes.at(1)) / static_cast<double>(total);
+  };
+  QVERIFY2(bte::test::waitUntil([&] {
+             return std::abs(fraction(restored->sizes()) - fraction(resized)) <
+                    0.01;
+           }),
+           qPrintable(QString{"resized=%1, restored=%2"}
+                          .arg(fraction(resized))
+                          .arg(fraction(restored->sizes()))));
 }
 
 void QtChartsCandlestickViewTest::
