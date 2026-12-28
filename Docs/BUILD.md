@@ -90,8 +90,8 @@ ctest --preset qt-dev-windows --no-tests=error --output-on-failure --test-output
 The preset uses Debug for local build and test. Windows CI uses Release with
 `cmake --build --preset qt-dev-windows --config Release` and
 `ctest --preset qt-dev-windows -C Release` to exercise optimized Qt rendering.
-Windows
-validation remains planned until the platform tests execute successfully.
+Hosted Windows Server validation is merge-blocking. Windows 11 x64 desktop
+acceptance requires a separate run on that operating system.
 
 To verify an exchanged synthetic Result artifact, use the replay-only test
 executable from the same build and an extracted fixture directory:
