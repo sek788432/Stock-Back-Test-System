@@ -27,7 +27,7 @@ pull requests, pushes to `main`, a weekly schedule, and manual dispatch.
 | --- | --- | --- |
 | `all-tests` | Sets up Python 3.12, installs the pinned `DataFetcher/requirements.txt` packages in a venv, then installs Qt 6.9 with Qt Charts; configures and builds the `qt-dev` preset with that venv interpreter, tests, and compiler warnings as errors on Ubuntu 22.04/24.04 x64 and macOS 15 arm64, then executes the registered CTest suite including the app startup smoke and canonical exchange fixture. The macOS spawn failure regression is repeated three times. | Implemented / merge-blocking |
 | `windows-tests` | Configures and builds the same Qt targets with warnings as errors using MSVC 2026 x64, the `qt-dev-windows` preset with the Visual Studio 18 2026 generator override, and `x64-windows` vcpkg triplet; executes the registered CTest suite in Release on Windows Server 2025 x64. | Implemented / merge-blocking; Windows 11 desktop acceptance remains separate |
-| `windows-11-emulation` | Builds x64 application and test binaries on the hosted Windows 11 ARM64 runner, verifies the application PE architecture, and runs focused startup, chart, results and canonical exchange tests under x64 emulation. Uploads host and test evidence. | Supplementary / not required by the aggregate |
+| `windows-11-emulation` | Builds x64 application and test binaries on the hosted Windows 11 ARM64 runner, verifies the application PE architecture, and runs the registered CTest suite under x64 emulation. Checks test inventory and platform-specific skips, then uploads host and test evidence. | Supplementary / not required by the aggregate |
 | `canonical-exchange` | Each platform builds a replay-only consumer and reopens every producer's synthetic `.bteresult` and retained Data Segments, validates the frozen canonical hash and persisted replay, and fails if any artifact or assertion is missing. | Implemented / merge-blocking |
 | `project-standards` | Runs `Tools/CheckProjectStandards.py --full-tree --clang-format` against the submitted Git revision on Ubuntu, including repository policy, module-direction, suppression, and formatting checks. | Implemented / merge-blocking |
 | `static-analysis` | Configures the complete Qt source tree with Clang 18 and stronger warnings, then runs clang-tidy (including selected `misc-*` checks), cppcheck, IWYU, and scan-build across every project translation unit on every event. Analyzer findings fail the job; scan-build reports are uploaded. | Implemented / merge-blocking |
@@ -51,7 +51,7 @@ the result replay suite allows 1,200 seconds for the full suite and 600 seconds
 per Qt test function to accommodate native file I/O in the clustered-fill replay.
 
 The Windows 11 ARM64 job provides additional desktop OS evidence for x64
-binaries running under emulation. Its focused tests do not establish native
+binaries running under emulation. Its tests do not establish native
 Windows 11 x64 hardware acceptance. The full Windows Server x64 suite and the
 existing aggregate requirements remain in force.
 

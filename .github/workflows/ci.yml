@@ -249,10 +249,10 @@ jobs:
           if-no-files-found: error
 
   windows-11-emulation:
-    name: Windows 11 ARM64 (x64 application under emulation)
+    name: Windows 11 ARM64 (x64 tests under emulation)
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: windows-11-arm
-    timeout-minutes: 120
+    timeout-minutes: 180
     defaults:
       run:
         shell: pwsh
@@ -284,6 +284,12 @@ jobs:
           python-version: '3.12'
           architecture: x64
 
+      - name: Install pinned DataFetcher test dependencies
+        run: |
+          python -m venv "$env:RUNNER_TEMP/datafetcher-test-venv"
+          & "$env:RUNNER_TEMP/datafetcher-test-venv/Scripts/python.exe" -m pip install --disable-pip-version-check --requirement DataFetcher/requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'DataFetcher dependency installation failed' }
+
       - name: Bootstrap pinned vcpkg registry
         run: |
           git clone --branch 2026.07.29 --depth 1 https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP/vcpkg"
@@ -302,7 +308,7 @@ jobs:
           cache: true
           setup-python: false
 
-      - name: Configure and build x64 application and focused tests
+      - name: Configure and build x64 application and tests
         env:
           VCPKG_ROOT: ${{ runner.temp }}/vcpkg
         run: |
@@ -315,9 +321,9 @@ jobs:
           } else {
             throw "No supported Visual Studio x64 toolset found: $versions"
           }
-          cmake --preset qt-dev-windows -G $generator -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+          cmake --preset qt-dev-windows -G $generator -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DPython3_EXECUTABLE=$env:RUNNER_TEMP/datafetcher-test-venv/Scripts/python.exe" "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
           if ($LASTEXITCODE -ne 0) { throw 'Configuration failed' }
-          cmake --build --preset qt-dev-windows --config Release --parallel --target stockBacktester bte_frontend_chart_tests bte_results_frontend_tests bte_replay_backtest_determinism_tests bte_canonical_exchange_tests
+          cmake --build --preset qt-dev-windows --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
           $exe = 'Output/qt-dev-windows/Src/App/Release/stockBacktester.exe'
           $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead((Resolve-Path $exe)))
@@ -333,8 +339,10 @@ jobs:
           }
           "Generator: $generator`nApplication PE machine: x64 (0x8664)" | Add-Content Output/Windows11Evidence/Runner.txt
 
-      - name: Run focused x64 tests under emulation
+      - name: Run all x64 tests under emulation
         env:
+          BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
+          QTEST_FUNCTION_TIMEOUT: "1200000"
           QT_SCALE_FACTOR: "1"
           QT_FONT_DPI: "96"
           QT_STYLE_OVERRIDE: "Fusion"
@@ -344,11 +352,12 @@ jobs:
           foreach ($font in @('segoeui.ttf', 'segoeuib.ttf', 'segoeuii.ttf', 'segoeuiz.ttf')) {
             Copy-Item (Join-Path $env:WINDIR "Fonts/$font") $env:QT_QPA_FONTDIR -ErrorAction Stop
           }
-          $pattern = '^(bte_app_startup_smoke|bte_frontend_chart_tests|bte_results_frontend_tests|bte_canonical_exchange)$'
-          $inventory = ctest --preset qt-dev-windows -C Release --show-only=json-v1 -R $pattern | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $inventory.tests.Count -ne 4) { throw 'Focused test inventory is incomplete' }
-          ctest --preset qt-dev-windows -C Release --no-tests=error --timeout 1200 --output-on-failure -R $pattern --output-junit "$env:GITHUB_WORKSPACE/Output/Windows11Evidence/CTestResults.xml"
-          if ($LASTEXITCODE -ne 0) { throw 'Focused Windows 11 emulation tests failed' }
+          ctest --preset qt-dev-windows -C Release --show-only=json-v1 > Output/Windows11Evidence/CTestInventory.json
+          if ($LASTEXITCODE -ne 0) { throw 'CTest discovery failed' }
+          ctest --preset qt-dev-windows -C Release --no-tests=error --timeout 1200 --output-on-failure --test-output-size-passed 1048576 --output-junit "$env:GITHUB_WORKSPACE/Output/Windows11Evidence/CTestResults.xml"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 11 emulation tests failed' }
+          & "$env:RUNNER_TEMP/datafetcher-test-venv/Scripts/python.exe" Tools/CheckPlatformTestReport.py --inventory Output/Windows11Evidence/CTestInventory.json --report Output/Windows11Evidence/CTestResults.xml --qt-log-directory Output/qt-dev-windows/Tests --platform Windows
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 11 test inventory verification failed' }
 
       - name: Upload Windows 11 emulation evidence
         if: always()
