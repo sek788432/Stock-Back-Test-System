@@ -248,6 +248,117 @@ jobs:
           path: Output/CanonicalArtifact
           if-no-files-found: error
 
+  windows-11-emulation:
+    name: Windows 11 ARM64 (x64 application under emulation)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Verify Windows 11 ARM64 host
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          if ($os.Caption -notmatch 'Windows 11' -or $cpu.Architecture -ne 12) {
+            throw "Expected Windows 11 ARM64, got $($os.Caption), architecture $($cpu.Architecture)"
+          }
+          New-Item -ItemType Directory -Force Output/Windows11Evidence | Out-Null
+          @(
+            "Commit: $env:GITHUB_SHA"
+            "Runner architecture: $env:RUNNER_ARCH"
+            ($os | Format-List Caption, Version, BuildNumber, OSArchitecture | Out-String)
+            ($cpu | Format-List Name, Architecture | Out-String)
+            (cmake --version | Out-String)
+          ) | Set-Content Output/Windows11Evidence/Runner.txt
+
+      - name: Set up x64 Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Bootstrap pinned vcpkg registry
+        run: |
+          git clone --branch 2026.07.29 --depth 1 https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP/vcpkg"
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg clone failed' }
+          if ((git -C "$env:RUNNER_TEMP/vcpkg" rev-parse HEAD) -ne '9e593bb18ea69cc5095e012465dcd675a822ed0d') { throw 'Unexpected vcpkg revision' }
+          & "$env:RUNNER_TEMP/vcpkg/bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed' }
+
+      - name: Install x64 Qt
+        uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730 # v4.3.1
+        with:
+          version: '6.9.*'
+          arch: win64_msvc2022_64
+          modules: qtcharts
+          cache: true
+          setup-python: false
+
+      - name: Configure and build x64 application and focused tests
+        env:
+          VCPKG_ROOT: ${{ runner.temp }}/vcpkg
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $versions = @(& $vswhere -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion)
+          if ($versions -match '^17[.]') {
+            $generator = 'Visual Studio 17 2022'
+          } elseif ($versions -match '^18[.]') {
+            $generator = 'Visual Studio 18 2026'
+          } else {
+            throw "No supported Visual Studio x64 toolset found: $versions"
+          }
+          cmake --preset qt-dev-windows -G $generator -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+          if ($LASTEXITCODE -ne 0) { throw 'Configuration failed' }
+          cmake --build --preset qt-dev-windows --config Release --parallel --target stockBacktester bte_frontend_chart_tests bte_results_frontend_tests bte_canonical_exchange_tests
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          $exe = 'Output/qt-dev-windows/Src/App/Release/stockBacktester.exe'
+          $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead((Resolve-Path $exe)))
+          try {
+            $reader.BaseStream.Position = 0x3c
+            $peOffset = $reader.ReadInt32()
+            $reader.BaseStream.Position = $peOffset
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+              throw 'Application is not an x64 PE executable'
+            }
+          } finally {
+            $reader.Dispose()
+          }
+          "Generator: $generator`nApplication PE machine: x64 (0x8664)" | Add-Content Output/Windows11Evidence/Runner.txt
+
+      - name: Run focused x64 tests under emulation
+        env:
+          QT_SCALE_FACTOR: "1"
+          QT_FONT_DPI: "96"
+          QT_STYLE_OVERRIDE: "Fusion"
+          QT_QPA_FONTDIR: ${{ runner.temp }}/qt-headless-fonts
+        run: |
+          New-Item -ItemType Directory -Force $env:QT_QPA_FONTDIR | Out-Null
+          foreach ($font in @('segoeui.ttf', 'segoeuib.ttf', 'segoeuii.ttf', 'segoeuiz.ttf')) {
+            Copy-Item (Join-Path $env:WINDIR "Fonts/$font") $env:QT_QPA_FONTDIR -ErrorAction Stop
+          }
+          $pattern = '^(bte_app_startup_smoke|bte_frontend_chart_tests|bte_results_frontend_tests|bte_canonical_exchange)$'
+          $inventory = ctest --preset qt-dev-windows -C Release --show-only=json-v1 -R $pattern | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $inventory.tests.Count -ne 4) { throw 'Focused test inventory is incomplete' }
+          ctest --preset qt-dev-windows -C Release --no-tests=error --timeout 1200 --output-on-failure -R $pattern --output-junit "$env:GITHUB_WORKSPACE/Output/Windows11Evidence/CTestResults.xml"
+          if ($LASTEXITCODE -ne 0) { throw 'Focused Windows 11 emulation tests failed' }
+
+      - name: Upload Windows 11 emulation evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: windows-11-arm-x64-emulation-${{ github.sha }}
+          path: |
+            Output/Windows11Evidence
+            Output/qt-dev-windows/Tests/*.log
+          if-no-files-found: warn
+
   canonical-exchange:
     name: Canonical result exchange (${{ matrix.os }})
     needs: [all-tests, windows-tests]
