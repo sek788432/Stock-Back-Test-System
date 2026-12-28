@@ -512,6 +512,9 @@ TEST(CsvBarStreamTest, reportsFileFailuresWithUnicodePaths) {
     const auto result = bte::data::CsvBarStream::open(request);
     bte::data::testing::clearCsvFailure();
     ASSERT_FALSE(result.ok());
+    EXPECT_EQ(result.error().code, point == CsvFailurePoint::open
+                                       ? bte::core::ErrorCode::notFound
+                                       : bte::core::ErrorCode::schemaMismatch);
     EXPECT_NE(result.error().message.find(bte::core::pathUtf8(csvPath)),
               std::string::npos);
   }
@@ -519,6 +522,7 @@ TEST(CsvBarStreamTest, reportsFileFailuresWithUnicodePaths) {
   const auto catalog = bte::data::CsvBarStream::availableSources(directory);
   bte::data::testing::clearCsvFailure();
   ASSERT_FALSE(catalog.ok());
+  EXPECT_EQ(catalog.error().code, bte::core::ErrorCode::schemaMismatch);
   EXPECT_NE(
       catalog.error().message.find(bte::core::pathUtf8(root / "Symbols.txt")),
       std::string::npos);
@@ -530,6 +534,7 @@ TEST(CsvBarStreamTest, reportsFileFailuresWithUnicodePaths) {
       bte::data::CsvBarStream::inspectSource(directory, "AAPL");
   bte::data::testing::clearCsvFailure();
   ASSERT_FALSE(manifest.ok());
+  EXPECT_EQ(manifest.error().code, bte::core::ErrorCode::schemaMismatch);
   EXPECT_NE(manifest.error().message.find(bte::core::pathUtf8(manifestPath)),
             std::string::npos);
 }

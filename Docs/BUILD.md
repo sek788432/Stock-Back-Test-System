@@ -90,8 +90,8 @@ ctest --preset qt-dev-windows --no-tests=error --output-on-failure --test-output
 The preset uses Debug for local build and test. Windows CI uses Release with
 `cmake --build --preset qt-dev-windows --config Release` and
 `ctest --preset qt-dev-windows -C Release` to exercise optimized Qt rendering.
-Hosted Windows Server validation is merge-blocking. Windows 11 x64 desktop
-acceptance requires a separate run on that operating system.
+Hosted Windows Server x64 and Windows 11 ARM64 x64-emulation validation are
+merge-blocking. Native Windows 11 x64 release acceptance remains separate.
 
 To verify an exchanged synthetic Result artifact, use the replay-only test
 executable from the same build and an extracted fixture directory:
@@ -100,9 +100,10 @@ executable from the same build and an extracted fixture directory:
 & $testPython Tools/VerifyCanonicalExchange.py --consumer Output/qt-dev-windows/Tests/Debug/bte_canonical_exchange_tests.exe --import-directory Output/CanonicalImports/Fixture
 ```
 
-The Windows hosted CI job uses Windows Server 2025 x64. Native Windows 11
-x64 desktop acceptance requires executing the build and test sequence on that
-operating system. Headless automated Qt tests run with the offscreen plugin.
+The Windows hosted CI jobs use Windows Server 2025 x64 and Windows 11 ARM64.
+The latter executes x64 binaries under emulation. Native Windows 11 x64
+release acceptance requires a separate run on that architecture and OS.
+Headless automated Qt tests run with the offscreen plugin.
 The hosted runner includes Visual Studio 2026, so its configure command adds
 `-G 'Visual Studio 18 2026'` to the same preset (requires CMake 4.2 or newer).
 The MSVC 2022 Qt binary package is compatible with the newer MSVC linker.

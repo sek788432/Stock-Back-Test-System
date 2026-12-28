@@ -51,12 +51,19 @@ WINDOWS_SKIPS = {
         "POSIX directory mode bits do not deny Windows directory traversal.",
 }
 
-QT_SKIP_REASONS = {
-    "Managed Python runtime is only available in the managed profile.",
-    "The managed Python runtime profile is not enabled in this build.",
-    "P03 timing measurements require an optimized Release build.",
-    "P03 performance sampling runs in the Release profile",
-    "Set BTE_RUN_P03_BENCHMARK=1 to run P03 timing measurements.",
+QT_SKIPS = {
+    ("bte_backtest_frontend_tests",
+     "BacktestTabTest::managedPythonRunCanBeSavedAndReplayedThroughTheGui"):
+        {"Managed Python runtime is only available in the managed profile."},
+    ("bte_backtest_vm_tests",
+     "BacktestSessionVmTest::persistedPythonRunCanBeSavedAndReplayed"):
+        {"The managed Python runtime profile is not enabled in this build."},
+    ("bte_result_replay_frontend_tests", "ResultReplayTabTest::p03ReleaseInteractionSamples"):
+        {"P03 timing measurements require an optimized Release build.",
+         "Set BTE_RUN_P03_BENCHMARK=1 to run P03 timing measurements."},
+    ("bte_result_replay_frontend_tests",
+     "ResultReplayTabTest::fiftyThousandBarClusteredFillReplayReportsReleaseTimings"):
+        {"P03 performance sampling runs in the Release profile"},
 }
 
 PYTHON_SKIP_REASONS = {
@@ -125,15 +132,23 @@ def validate(inventory: dict, report: ET.Element, platform: str,
             except (OSError, UnicodeError) as error:
                 errors.append(f"Missing or invalid Qt log for {name}: {error}")
                 continue
+            totals = re.search(
+                r"^Totals:\s*(\d+) passed,\s*(\d+) failed,\s*(\d+) skipped,\s*(\d+) blacklisted(?:,.*)?$",
+                output, re.MULTILINE,
+            )
+            skips = re.findall(r"^SKIP\s*:.*$", output, re.MULTILINE)
             if ("Start testing of " not in output or "Finished testing of " not in output
-                    or "Totals:" not in output):
+                    or not totals or int(totals[1]) == 0 or int(totals[2]) != 0
+                    or int(totals[3]) != len(skips) or int(totals[4]) != 0):
                 errors.append(f"Incomplete Qt log for {name}")
                 continue
-        for reason in re.findall(r"^SKIP\s*:\s+.*?\) (.+)$", output, re.MULTILINE):
-            if reason not in QT_SKIP_REASONS:
-                errors.append(f"Unexpected Qt test skip in {name}: {reason}")
+            for skip in skips:
+                match = re.fullmatch(r"SKIP\s*:\s*([\w]+::[\w]+)\([^)]*\)(?:\s+(.*))?", skip.strip())
+                function, reason = (match[1], match[2] or "") if match else ("", "")
+                if reason not in QT_SKIPS.get((name, function), set()):
+                    errors.append(f"Unexpected Qt test skip in {name}: {skip.strip()}")
         if name == "bte_project_standards_tests":
-            if not (re.search(r"^Ran \d+ tests? in ", output, re.MULTILINE)
+            if not (re.search(r"^Ran [1-9]\d* tests? in ", output, re.MULTILINE)
                     and re.search(r"^OK(?: \(.*\))?\s*$", output, re.MULTILINE)):
                 errors.append("Incomplete Python standards test output")
             for reason in re.findall(r"\.\.\. skipped ['\"](.+)['\"]\s*$", output, re.MULTILINE):

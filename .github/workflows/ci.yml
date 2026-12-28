@@ -250,7 +250,6 @@ jobs:
 
   windows-11-emulation:
     name: Windows 11 ARM64 (x64 tests under emulation)
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: windows-11-arm
     timeout-minutes: 180
     defaults:
@@ -272,6 +271,7 @@ jobs:
           New-Item -ItemType Directory -Force Output/Windows11Evidence | Out-Null
           @(
             "Commit: $env:GITHUB_SHA"
+            "Runner image: $env:ImageOS $env:ImageVersion"
             "Runner architecture: $env:RUNNER_ARCH"
             ($os | Format-List Caption, Version, BuildNumber, OSArchitecture | Out-String)
             ($cpu | Format-List Name, Architecture | Out-String)
@@ -338,6 +338,15 @@ jobs:
             $reader.Dispose()
           }
           "Generator: $generator`nApplication PE machine: x64 (0x8664)" | Add-Content Output/Windows11Evidence/Runner.txt
+          $compiler = Get-ChildItem Output/qt-dev-windows/CMakeFiles/*/CMakeCXXCompiler.cmake
+          if (-not $compiler) { throw 'C++ compiler evidence is missing' }
+          Get-Content $compiler.FullName | Select-String 'CMAKE_CXX_COMPILER(_ID|_VERSION)? ' | Add-Content Output/Windows11Evidence/Runner.txt
+          (qmake -query | Out-String) | Add-Content Output/Windows11Evidence/Runner.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Qt version evidence failed' }
+          (git -C "$env:RUNNER_TEMP/vcpkg" rev-parse HEAD) | Add-Content Output/Windows11Evidence/Runner.txt
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg version evidence failed' }
+          (& "$env:RUNNER_TEMP/datafetcher-test-venv/Scripts/python.exe" -m pip freeze | Out-String) | Add-Content Output/Windows11Evidence/Runner.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Python dependency evidence failed' }
 
       - name: Run all x64 tests under emulation
         env:
@@ -701,6 +710,7 @@ jobs:
       - project-standards
       - all-tests
       - windows-tests
+      - windows-11-emulation
       - canonical-exchange
       - static-analysis
       - coverage
@@ -708,11 +718,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Reject failed or cancelled checks
-        if: needs.all-tests.result != 'success' || needs.windows-tests.result != 'success' || needs.canonical-exchange.result != 'success' || needs.project-standards.result != 'success' || needs.static-analysis.result != 'success' || needs.coverage.result != 'success' || needs.sanitizers.result != 'success'
+        if: needs.all-tests.result != 'success' || needs.windows-tests.result != 'success' || needs.windows-11-emulation.result != 'success' || needs.canonical-exchange.result != 'success' || needs.project-standards.result != 'success' || needs.static-analysis.result != 'success' || needs.coverage.result != 'success' || needs.sanitizers.result != 'success'
         run: |
           echo "Platform tests, canonical result exchange, standards, analysis, sanitizers, and changed-code coverage must pass before merge."
           exit 1
 
       - name: Approve successful checks
-        if: needs.all-tests.result == 'success' && needs.windows-tests.result == 'success' && needs.canonical-exchange.result == 'success' && needs.project-standards.result == 'success' && needs.static-analysis.result == 'success' && needs.coverage.result == 'success' && needs.sanitizers.result == 'success'
+        if: needs.all-tests.result == 'success' && needs.windows-tests.result == 'success' && needs.windows-11-emulation.result == 'success' && needs.canonical-exchange.result == 'success' && needs.project-standards.result == 'success' && needs.static-analysis.result == 'success' && needs.coverage.result == 'success' && needs.sanitizers.result == 'success'
         run: echo "Platform tests, canonical result exchange, standards, analysis, sanitizers, and changed-code coverage passed."

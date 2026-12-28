@@ -37,7 +37,7 @@ class PlatformTestReportTest(unittest.TestCase):
             ET.SubElement(case, "system-out").text = "Ran 1 test in 0.1s\n\nOK\n"
         if name in report_tool.QT_LOGS:
             (self.log_directory / report_tool.QT_LOGS[name]).write_text(
-                "Start testing of Example\nTotals: 1 passed\nFinished testing of Example\n",
+                "Start testing of Example\nTotals: 1 passed, 0 failed, 0 skipped, 0 blacklisted\nFinished testing of Example\n",
                 encoding="utf-8",
             )
         return case
@@ -75,13 +75,68 @@ class PlatformTestReportTest(unittest.TestCase):
     def test_nested_qt_and_python_skips_are_checked(self):
         (self.log_directory / report_tool.QT_LOGS["bte_backtest_frontend_tests"]).write_text(
             "Start testing of BacktestTest\nSKIP   : BacktestTest::workflow() unexplained\n"
-            "Totals: 1 passed\nFinished testing of BacktestTest\n", encoding="utf-8",
+            "Totals: 1 passed, 0 failed, 1 skipped, 0 blacklisted\nFinished testing of BacktestTest\n", encoding="utf-8",
         )
         python = self.report.find("./testcase[@name='bte_project_standards_tests']")
         python.find("system-out").text += "test_data (...) ... skipped 'DataFetcher dependencies are not installed'\n"
         errors = self.validate(self.inventory, self.report, "Linux")
-        self.assertIn("Unexpected Qt test skip in bte_backtest_frontend_tests: unexplained", errors)
+        self.assertTrue(any("Unexpected Qt test skip in bte_backtest_frontend_tests" in error
+                            for error in errors))
         self.assertIn("Unexpected Python test skip: DataFetcher dependencies are not installed", errors)
+
+    def test_known_qt_reason_cannot_skip_another_function_or_hide_empty_reason(self):
+        log = self.log_directory / report_tool.QT_LOGS["bte_backtest_frontend_tests"]
+        log.write_text(
+            "Start testing of BacktestTabTest\n"
+            "SKIP   : BacktestTabTest::unexpectedFunction() Managed Python runtime is only available in the managed profile.\n"
+            "SKIP   : BacktestTabTest::anotherFunction()\n"
+            "Totals: 1 passed, 0 failed, 2 skipped, 0 blacklisted\n"
+            "Finished testing of BacktestTabTest\n", encoding="utf-8",
+        )
+        errors = self.validate(self.inventory, self.report, "Linux")
+        self.assertEqual(sum("Unexpected Qt test skip in bte_backtest_frontend_tests" in error
+                             for error in errors), 2)
+
+    def test_qt_suite_with_no_passing_tests_cannot_pass(self):
+        log = self.log_directory / report_tool.QT_LOGS["bte_backtest_frontend_tests"]
+        log.write_text(
+            "Start testing of BacktestTabTest\n"
+            "SKIP   : BacktestTabTest::managedPythonRunCanBeSavedAndReplayedThroughTheGui() Managed Python runtime is only available in the managed profile.\n"
+            "Totals: 0 passed, 0 failed, 1 skipped, 0 blacklisted\n"
+            "Finished testing of BacktestTabTest\n", encoding="utf-8",
+        )
+        self.assertIn("Incomplete Qt log for bte_backtest_frontend_tests",
+                      self.validate(self.inventory, self.report, "Linux"))
+
+    def test_only_documented_qt_function_skips_are_accepted(self):
+        log = self.log_directory / report_tool.QT_LOGS["bte_backtest_frontend_tests"]
+        output = (
+            "Start testing of BacktestTabTest\n"
+            "SKIP   : BacktestTabTest::managedPythonRunCanBeSavedAndReplayedThroughTheGui() "
+            "Managed Python runtime is only available in the managed profile.\n"
+            "Totals: 3 passed, 0 failed, 1 skipped, 0 blacklisted\nFinished testing of BacktestTabTest\n"
+        )
+        log.write_text(output, encoding="utf-8")
+        self.assertEqual(self.validate(self.inventory, self.report, "Linux"), [])
+        log.write_text(output.replace("1 skipped", "2 skipped"), encoding="utf-8")
+        self.assertIn("Incomplete Qt log for bte_backtest_frontend_tests",
+                      self.validate(self.inventory, self.report, "Linux"))
+
+    def test_blacklisted_qt_cases_cannot_pass(self):
+        log = self.log_directory / report_tool.QT_LOGS["bte_backtest_frontend_tests"]
+        log.write_text(
+            "Start testing of BacktestTabTest\n"
+            "Totals: 3 passed, 0 failed, 0 skipped, 1 blacklisted, 20ms\n"
+            "Finished testing of BacktestTabTest\n", encoding="utf-8",
+        )
+        self.assertIn("Incomplete Qt log for bte_backtest_frontend_tests",
+                      self.validate(self.inventory, self.report, "Linux"))
+
+    def test_empty_python_discovery_cannot_pass(self):
+        python = self.report.find("./testcase[@name='bte_project_standards_tests']")
+        python.find("system-out").text = "Ran 0 tests in 0.0s\n\nOK\n"
+        self.assertIn("Incomplete Python standards test output",
+                      self.validate(self.inventory, self.report, "Linux"))
 
     def test_missing_or_truncated_logs_cannot_pass(self):
         log = self.log_directory / report_tool.QT_LOGS["bte_backtest_frontend_tests"]

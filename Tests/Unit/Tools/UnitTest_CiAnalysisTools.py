@@ -213,6 +213,9 @@ class CiWorkflowSecurityTest(unittest.TestCase):
         exchange_job = self.workflow.split("  canonical-exchange:", 1)[1].split(
             "  project-standards:", 1
         )[0]
+        windows_11_job = self.workflow.split("  windows-11-emulation:", 1)[1].split(
+            "  canonical-exchange:", 1
+        )[0]
         merge_gate = self.workflow.split("  merge-gate:", 1)[1]
         for platform in ("ubuntu-22.04", "ubuntu-24.04", "macos-15"):
             self.assertIn(f"- {platform}", platform_job)
@@ -221,8 +224,12 @@ class CiWorkflowSecurityTest(unittest.TestCase):
         self.assertIn("--config Release --target bte_canonical_exchange_tests", exchange_job)
         self.assertIn("Tests/Release/bte_canonical_exchange_tests.exe", exchange_job)
         self.assertIn("needs: [all-tests, windows-tests]", exchange_job)
+        self.assertIn("runs-on: windows-11-arm", windows_11_job)
+        self.assertNotIn("\n    if:", windows_11_job)
+        self.assertIn("Tools/CheckPlatformTestReport.py", windows_11_job)
+        self.assertIn("--platform Windows", windows_11_job)
         self.assertIn("if: always()", merge_gate)
-        for job in ("all-tests", "windows-tests", "canonical-exchange"):
+        for job in ("all-tests", "windows-tests", "windows-11-emulation", "canonical-exchange"):
             with self.subTest(job=job):
                 self.assertIn(f"- {job}", merge_gate)
                 self.assertIn(f"needs.{job}.result != 'success'", merge_gate)

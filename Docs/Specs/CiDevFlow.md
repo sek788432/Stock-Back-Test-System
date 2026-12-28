@@ -26,9 +26,9 @@ pull requests, pushes to `main`, a weekly schedule, and manual dispatch.
 | Workflow job | Verified behavior | Status |
 | --- | --- | --- |
 | `all-tests` | Sets up Python 3.12, installs the pinned `DataFetcher/requirements.txt` packages in a venv, then installs Qt 6.9 with Qt Charts; configures and builds the `qt-dev` preset with that venv interpreter, tests, and compiler warnings as errors on Ubuntu 22.04/24.04 x64 and macOS 15 arm64, then executes the registered CTest suite including the app startup smoke and canonical exchange fixture. The macOS spawn failure regression is repeated three times. | Implemented / merge-blocking |
-| `windows-tests` | Configures and builds the same Qt targets with warnings as errors using MSVC 2026 x64, the `qt-dev-windows` preset with the Visual Studio 18 2026 generator override, and `x64-windows` vcpkg triplet; executes the registered CTest suite in Release on Windows Server 2025 x64. | Implemented / merge-blocking; Windows 11 desktop acceptance remains separate |
-| `windows-11-emulation` | Builds x64 application and test binaries on the hosted Windows 11 ARM64 runner, verifies the application PE architecture, and runs the registered CTest suite under x64 emulation. Checks test inventory and platform-specific skips, then uploads host and test evidence. | Supplementary / not required by the aggregate |
-| `canonical-exchange` | Each platform builds a replay-only consumer and reopens every producer's synthetic `.bteresult` and retained Data Segments, validates the frozen canonical hash and persisted replay, and fails if any artifact or assertion is missing. | Implemented / merge-blocking |
+| `windows-tests` | Configures and builds the same Qt targets with warnings as errors using MSVC 2026 x64, the `qt-dev-windows` preset with the Visual Studio 18 2026 generator override, and `x64-windows` vcpkg triplet; executes the registered CTest suite in Release on Windows Server 2025 x64. | Implemented / merge-blocking |
+| `windows-11-emulation` | Builds x64 application and test binaries on the hosted Windows 11 ARM64 runner, verifies the application PE architecture, and runs the registered CTest suite under x64 emulation. Checks test inventory and platform-specific skips, then uploads host and test evidence. | Implemented / merge-blocking |
+| `canonical-exchange` | Ubuntu 22.04/24.04 x64, macOS 15 arm64, and Windows Server 2025 x64 each build a replay-only consumer and reopen every producer's synthetic `.bteresult` and retained Data Segments, validate the frozen canonical hash and persisted replay, and fail if any artifact or assertion is missing. | Implemented / merge-blocking |
 | `project-standards` | Runs `Tools/CheckProjectStandards.py --full-tree --clang-format` against the submitted Git revision on Ubuntu, including repository policy, module-direction, suppression, and formatting checks. | Implemented / merge-blocking |
 | `static-analysis` | Configures the complete Qt source tree with Clang 18 and stronger warnings, then runs clang-tidy (including selected `misc-*` checks), cppcheck, IWYU, and scan-build across every project translation unit on every event. Analyzer findings fail the job; scan-build reports are uploaded. | Implemented / merge-blocking |
 | `sanitizers` | Builds and runs every registered non-Qt CTest test with Clang 18 in separate ASan/UBSan/LSan and TSan matrix entries. Any sanitizer report fails the job. | Implemented / merge-blocking |
@@ -40,9 +40,10 @@ run reports the same aggregate checks as `Post-merge verification`, making
 post-merge failures visible as follow-up evidence without changing the already
 completed merge decision.
 
-The hosted Windows Server 2025 x64 runner supplies native Windows development
-evidence. The supported Windows 11 x64 desktop baseline requires additional
-verification on that operating system. The macOS 15 arm64 hosted runner
+The approved development acceptance for issue #90 combines the hosted Windows
+Server 2025 x64 runner with the Windows 11 ARM64 runner executing x64 binaries
+under emulation. Native Windows 11 x64 desktop release acceptance remains
+separate. The macOS 15 arm64 hosted runner
 supplies evidence within the macOS 14+ support range; macOS 14 baseline and
 native GUI acceptance remain separate verification requirements. Headless Qt
 tests use the existing `offscreen` platform plugin. Standard CTest execution
@@ -50,10 +51,9 @@ has a 600-second per-test timeout and rejects zero discovered tests. On Windows,
 the result replay suite allows 1,200 seconds for the full suite and 600 seconds
 per Qt test function to accommodate native file I/O in the clustered-fill replay.
 
-The Windows 11 ARM64 job provides additional desktop OS evidence for x64
-binaries running under emulation. Its tests do not establish native
-Windows 11 x64 hardware acceptance. The full Windows Server x64 suite and the
-existing aggregate requirements remain in force.
+The Windows 11 ARM64 job provides desktop OS evidence for x64 binaries
+running under emulation. Its tests do not establish native Windows 11 x64
+hardware acceptance. Both Windows suites are required by the aggregate.
 
 Tests for Unix shell entry points, Unix compiler coverage probes, POSIX
 directory-mode permission failures, and the POSIX managed-worker process
@@ -273,7 +273,7 @@ or fill creation.
 
 The following work is explicitly unimplemented:
 
-- Native Windows 11 x64 desktop baseline verification.
+- Native Windows 11 x64 desktop release acceptance.
 - DataFetcher pytest execution.
 - Semantic anti-cheat analysis.
 - Public-behavior parity, including positive/negative/boundary parity.
