@@ -317,7 +317,7 @@ jobs:
           }
           cmake --preset qt-dev-windows -G $generator -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
           if ($LASTEXITCODE -ne 0) { throw 'Configuration failed' }
-          cmake --build --preset qt-dev-windows --config Release --parallel --target stockBacktester bte_frontend_chart_tests bte_results_frontend_tests bte_canonical_exchange_tests
+          cmake --build --preset qt-dev-windows --config Release --parallel --target stockBacktester bte_frontend_chart_tests bte_results_frontend_tests bte_replay_backtest_determinism_tests bte_canonical_exchange_tests
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
           $exe = 'Output/qt-dev-windows/Src/App/Release/stockBacktester.exe'
           $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead((Resolve-Path $exe)))
