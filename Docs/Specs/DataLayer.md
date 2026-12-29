@@ -32,6 +32,8 @@ This spec owns market-data provenance, release snapshots, chronology-safe access
   `vendorExtendedHours` profile accepts only `(databento, all, raw)`.
   `yahooRegularSession` requires complete `(yahoo, regular, unknown)` identity;
   `raw` and `splitAdjusted` are rejected. Manifest and selection retain the profile.
+  Simulated Trading (schema 4) explicitly rejects `yahooRegularSession` research
+  snapshots before opening or staging a session result.
   Segment reading, selection identity, and result reference retention also
   exist for the single-symbol Backtest path.
 - **Planned:** complete release snapshot pipeline,

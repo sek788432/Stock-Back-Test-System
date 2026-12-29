@@ -46,7 +46,9 @@ read-only Sessions review, and blind playback. Backtest and Simulated Trading
 share one app-wide execution slot. Its committed contract is in
 [`ResultPersistenceSafetyDesign.md`](ResultPersistenceSafetyDesign.md#10-simulated-trading-schema-4):
 Result schema 4 owns the typed trading ledger while schemas 2/3 retain their
-existing reader and hash contracts. The current frontend, indicator and
+existing reader and hash contracts. Simulated Trading explicitly rejects
+`yahooRegularSession` research snapshots so schema 4 cannot silently omit
+Yahoo research warnings. The current frontend, indicator and
 implementation do not claim multi-symbol or non-hourly support.
 Public release acceptance remains subject to the immutable-data rights and
 split-manifest gates.

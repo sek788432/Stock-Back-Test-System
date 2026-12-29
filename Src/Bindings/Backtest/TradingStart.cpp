@@ -285,6 +285,12 @@ core::Result<std::unique_ptr<TradingSession>> TradingSession::startRecorded(
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Recorded Simulated Trading start is invalid");
   }
+  if (identity.profile ==
+      data::snapshotProfileName(data::SnapshotProfile::yahooRegularSession)) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Simulated Trading does not support "
+                           "yahooRegularSession research snapshots");
+  }
   auto session = start(bars, startBarIndex, initialCapitalMicrodollars);
   if (!session.ok()) {
     return session.error();
@@ -1057,6 +1063,11 @@ loadTradingData(const TradingDataRequest &request,
       request.dataStore, request.snapshotId, cancellation);
   if (!reader.ok()) {
     return reader.error();
+  }
+  if (!reader.value()->researchWarning().empty()) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Simulated Trading does not support "
+                           "yahooRegularSession research snapshots");
   }
   if (reader.value()->summary().timeframe != "ohlcv-1h") {
     return core::makeError(core::ErrorCode::schemaMismatch,

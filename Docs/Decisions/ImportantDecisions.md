@@ -113,7 +113,9 @@ no automatic split adjustment. Missing comprehensive split evidence does not
 block this honestly labeled mode. Relabeling Yahoo as raw and automatically
 applying a second split adjustment were rejected because either can manufacture
 false economic meaning. Older Yahoo manifests without the warning remain
-rejected. This exception does not remove public data-release gates.
+rejected. Simulated Trading (schema 4) explicitly rejects `yahooRegularSession`
+snapshots rather than recording sessions without the Yahoo research warning.
+This exception does not remove public data-release gates.
 
 **Why.** One execution authority prevents semantic drift between authoring
 modes and makes replay reproducible. Immutable data and content-addressed

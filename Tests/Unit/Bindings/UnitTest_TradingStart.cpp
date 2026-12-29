@@ -721,4 +721,81 @@ TEST(TradingStartTest,
       committed.tradingRecords.back().payload));
 }
 
+TEST(TradingStartTest,
+     RejectsYahooRegularSessionSnapshotInLoadAndStartRecorded) {
+  TemporaryDirectory temporary;
+  const auto root = temporary.path();
+  const auto sourceDirectory = root / "YahooSource";
+  const auto dataStore = root / "YahooData";
+  const auto resultStore = root / "YahooResults";
+  std::filesystem::create_directories(sourceDirectory);
+  std::ofstream source{sourceDirectory / "SYN.csv"};
+  source << "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+            "adjustmentBasis,ingestedAt\n"
+            "SYN,2024-01-02 14:30:00+00:00,100,102,99,101,1200,yahoo,ohlcv-1h,"
+            "regular,unknown,2024-01-02 16:00:00+00:00\n"
+            "SYN,2024-01-02 15:30:00+00:00,101,103,100,102,2300,yahoo,ohlcv-1h,"
+            "regular,unknown,2024-01-02 16:00:00+00:00\n";
+  source.close();
+
+  const auto built = bte::data::buildReleaseSnapshot({
+      .sourceDirectory = sourceDirectory,
+      .storeDirectory = dataStore,
+      .symbols = {"SYN"},
+      .rowsPerSegment = 2,
+      .calendarHash = std::string(64, 'a'),
+      .splitManifestHash = std::string(64, 'b'),
+      .profile = bte::data::SnapshotProfile::yahooRegularSession,
+  });
+  ASSERT_TRUE(built.ok()) << built.error().message;
+
+  const auto loaded =
+      bte::bindings::loadTradingData({.dataStore = dataStore,
+                                      .snapshotId = built.value().snapshotId,
+                                      .symbol = "SYN"});
+  ASSERT_FALSE(loaded.ok());
+  EXPECT_EQ(loaded.error().code, bte::core::ErrorCode::invalidArgument);
+  EXPECT_NE(loaded.error().message.find("yahooRegularSession"),
+            std::string::npos);
+
+  auto reader = bte::data::ReleaseSnapshotReader::open(
+      dataStore, built.value().snapshotId);
+  ASSERT_TRUE(reader.ok()) << reader.error().message;
+  const auto startTime =
+      bte::core::time::parseIso8601("2024-01-02 14:30:00+00:00");
+  ASSERT_TRUE(startTime.ok());
+  const auto selection =
+      reader.value()->select({.symbols = {"SYN"},
+                              .range = {.start = startTime.value(),
+                                        .end = startTime.value() + hours{2}},
+                              .timeframe = "ohlcv-1h"});
+  ASSERT_TRUE(selection.ok()) << selection.error().message;
+
+  std::vector<bte::core::Bar> bars;
+  for (const auto &bar : selection.value().bars) {
+    bars.push_back(
+        {.ts = bar.timestamp,
+         .open = static_cast<double>(bar.openNanodollars) / 1'000'000'000.0,
+         .high = static_cast<double>(bar.highNanodollars) / 1'000'000'000.0,
+         .low = static_cast<double>(bar.lowNanodollars) / 1'000'000'000.0,
+         .close = static_cast<double>(bar.closeNanodollars) / 1'000'000'000.0,
+         .volume = static_cast<double>(bar.volumeMicroshares) / 1'000'000.0});
+  }
+
+  for (const auto *const name : {"Staging", "Drafts", "Results"}) {
+    std::filesystem::create_directories(resultStore / name);
+  }
+  const auto rejected = bte::bindings::TradingSession::startRecorded(
+      bars, 0U, 100'000'000, resultStore, dataStore,
+      selection.value().identity, "SYN",
+      bte::results::TradingStartMode::selectedDate);
+  ASSERT_FALSE(rejected.ok());
+  EXPECT_EQ(rejected.error().code, bte::core::ErrorCode::invalidArgument);
+  EXPECT_NE(rejected.error().message.find("yahooRegularSession"),
+            std::string::npos);
+  for (const auto *const name : {"Staging", "Drafts", "Results"}) {
+    EXPECT_TRUE(std::filesystem::is_empty(resultStore / name));
+  }
+}
+
 } // namespace
