@@ -5,6 +5,7 @@ add_library(
     Include/Bte/Data/ReleaseSnapshot.h
     Include/Bte/Data/SegmentRetention.h
     Private/CsvBarStream.cpp
+    Private/CsvBarStreamTestHooks.h
     Private/ReleaseSnapshot.cpp
     Private/ReleaseSnapshotTestHooks.h
     Private/SourceCsvManifest.cpp

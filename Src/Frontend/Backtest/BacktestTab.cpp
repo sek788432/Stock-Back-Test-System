@@ -1391,12 +1391,12 @@ std::unique_ptr<BacktestTab>
 BacktestTab::createApplicationConfigured(QWidget *parent) {
   const auto applicationRoot = std::filesystem::path{
       QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
-          .toStdString()};
+          .toStdU16String()};
   const auto configuredPath = [](const char *name,
                                  const std::filesystem::path &fallback) {
     const auto value = qEnvironmentVariable(name);
     return value.isEmpty() ? fallback
-                           : std::filesystem::path{value.toStdString()};
+                           : std::filesystem::path{value.toStdU16String()};
   };
   const bindings::PersistedBacktestStorage storage{
       .resultStore =
@@ -1411,7 +1411,7 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
       std::bind_front(bindings::listBacktestDraftCatalog, storage),
       std::bind_front(bindings::discardBacktestDraft, storage), parent);
   auto applicationPath = std::filesystem::path{
-      QCoreApplication::applicationDirPath().toStdString()};
+      QCoreApplication::applicationDirPath().toStdU16String()};
   auto resources = applicationPath / "Resources";
   if (applicationPath.filename() == "MacOS" &&
       applicationPath.parent_path().filename() == "Contents") {

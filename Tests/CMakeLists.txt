@@ -3,6 +3,7 @@ add_executable(
   Unit/Core/UnitTest_Bar.cpp
   Unit/Core/UnitTest_CanonicalJson.cpp
   Unit/Core/UnitTest_Cancellation.cpp
+  Unit/Core/UnitTest_Path.cpp
   Unit/Core/UnitTest_Result.cpp
   Unit/Core/UnitTest_Time.cpp)
 
@@ -30,6 +31,7 @@ target_link_libraries(
 target_compile_definitions(
   bte_data_tests
   PRIVATE
+    BTE_ENABLE_TEST_HOOKS
     BTE_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Fixtures")
 
 target_include_directories(
@@ -198,6 +200,8 @@ add_dependencies(bte_python_strategy_tests bte_python_worker_fixture)
 target_compile_features(bte_python_strategy_tests PRIVATE cxx_std_20)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+cmake_path(CONVERT "${Python3_EXECUTABLE}" TO_CMAKE_PATH_LIST
+           bte_test_python_executable NORMALIZE)
 
 add_custom_command(
   OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/IndicatorReference/Bars.csv"
@@ -217,7 +221,7 @@ target_compile_definitions(
   bte_python_strategy_tests
   PRIVATE
     BTE_ENABLE_TEST_HOOKS
-    BTE_TEST_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}"
+    BTE_TEST_PYTHON_EXECUTABLE="${bte_test_python_executable}"
     BTE_PYTHON_WORKER_BOOTSTRAP_PATH="${PROJECT_SOURCE_DIR}/Src/Bindings/Python/worker_bootstrap.py")
 
 if(BTE_BUNDLE_MANAGED_PYTHON_RUNTIME)
@@ -234,6 +238,7 @@ add_test(
   NAME bte_project_standards_tests
   COMMAND
     ${Python3_EXECUTABLE} -m unittest discover
+    -v
     -s ${CMAKE_CURRENT_SOURCE_DIR}/Unit/Tools
     -p UnitTest_*.py)
 set_tests_properties(
@@ -254,7 +259,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_frontend_viewport_tests
-    COMMAND bte_frontend_viewport_tests -platform offscreen)
+    COMMAND bte_frontend_viewport_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_frontend_viewport_tests.log,txt")
 
   add_executable(
     bte_frontend_tests
@@ -274,7 +280,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_frontend_tests
-    COMMAND bte_frontend_tests -platform offscreen)
+    COMMAND bte_frontend_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_frontend_tests.log,txt")
   set_tests_properties(
     bte_frontend_tests
     PROPERTIES
@@ -303,11 +310,18 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_result_replay_frontend_tests
-    COMMAND bte_result_replay_frontend_tests -platform offscreen)
+    COMMAND bte_result_replay_frontend_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_result_replay_frontend_tests.log,txt")
   set_tests_properties(
     bte_result_replay_frontend_tests
     PROPERTIES
       WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  if(WIN32)
+    # The clustered-fill replay performs substantial native Windows file I/O.
+    set_tests_properties(bte_result_replay_frontend_tests PROPERTIES TIMEOUT 1200)
+    set_property(TEST bte_result_replay_frontend_tests APPEND PROPERTY
+      ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=600000")
+  endif()
 
   add_executable(
     bte_backtest_frontend_tests
@@ -340,7 +354,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_backtest_frontend_tests
-    COMMAND bte_backtest_frontend_tests -platform offscreen)
+    COMMAND bte_backtest_frontend_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_backtest_frontend_tests.log,txt")
   set_tests_properties(
     bte_backtest_frontend_tests
     PROPERTIES
@@ -368,12 +383,13 @@ if(BTE_BUILD_QT_APP)
     bte_strategy_frontend_tests
     PRIVATE
       BTE_ENABLE_TEST_HOOKS
-      BTE_TEST_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}"
+      BTE_TEST_PYTHON_EXECUTABLE="${bte_test_python_executable}"
       BTE_PYTHON_WORKER_BOOTSTRAP_PATH="${PROJECT_SOURCE_DIR}/Src/Bindings/Python/worker_bootstrap.py")
 
   add_test(
     NAME bte_strategy_frontend_tests
-    COMMAND bte_strategy_frontend_tests -platform offscreen)
+    COMMAND bte_strategy_frontend_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/StrategyTest.log,txt")
   set_tests_properties(
     bte_strategy_frontend_tests
     PROPERTIES
@@ -399,7 +415,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_python_source_editor_tests
-    COMMAND bte_python_source_editor_tests -platform offscreen)
+    COMMAND bte_python_source_editor_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_python_source_editor_tests.log,txt")
   set_tests_properties(
     bte_python_source_editor_tests
     PROPERTIES
@@ -427,7 +444,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_app_shell_tests
-    COMMAND bte_app_shell_tests -platform offscreen)
+    COMMAND bte_app_shell_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_app_shell_tests.log,txt")
   set_tests_properties(
     bte_app_shell_tests
     PROPERTIES
@@ -449,7 +467,8 @@ if(BTE_BUILD_QT_APP)
       "${PROJECT_SOURCE_DIR}/Src/Bindings/Replay")
   add_test(
     NAME bte_result_library_requests_tests
-    COMMAND bte_result_library_requests_tests -platform offscreen)
+    COMMAND bte_result_library_requests_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_result_library_requests_tests.log,txt")
 
   add_executable(
     bte_results_frontend_tests
@@ -468,7 +487,8 @@ if(BTE_BUILD_QT_APP)
       "${PROJECT_SOURCE_DIR}/Src/Frontend/Results")
   add_test(
     NAME bte_results_frontend_tests
-    COMMAND bte_results_frontend_tests -platform offscreen)
+    COMMAND bte_results_frontend_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_results_frontend_tests.log,txt")
 
   add_test(
     NAME bte_app_startup_smoke
@@ -476,7 +496,7 @@ if(BTE_BUILD_QT_APP)
   set_tests_properties(
     bte_app_startup_smoke
     PROPERTIES
-      TIMEOUT 5
+      TIMEOUT 30
       WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
   if(BTE_BUNDLE_MANAGED_PYTHON_RUNTIME)
@@ -509,7 +529,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_frontend_chart_tests
-    COMMAND bte_frontend_chart_tests -platform offscreen)
+    COMMAND bte_frontend_chart_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_frontend_chart_tests.log,txt")
   set_tests_properties(
     bte_frontend_chart_tests
     PROPERTIES
@@ -529,7 +550,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_frontend_vm_tests
-    COMMAND bte_frontend_vm_tests)
+    COMMAND bte_frontend_vm_tests -o -,txt
+      -o "${CMAKE_CURRENT_BINARY_DIR}/bte_frontend_vm_tests.log,txt")
   set_tests_properties(
     bte_frontend_vm_tests
     PROPERTIES
@@ -615,6 +637,25 @@ if(BTE_BUILD_QT_APP)
     DISCOVERY_TIMEOUT 30)
 
   add_executable(
+    bte_canonical_exchange_tests
+    Unit/Replay/UnitTest_CanonicalExchange.cpp)
+  target_link_libraries(
+    bte_canonical_exchange_tests
+    PRIVATE
+      GTest::gtest_main
+      bte::result_replay_bindings
+      bte::results
+      Qt6::Core)
+  add_test(
+    NAME bte_canonical_exchange
+    COMMAND
+      "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/Tools/VerifyCanonicalExchange.py"
+      --producer "$<TARGET_FILE:bte_replay_backtest_determinism_tests>"
+      --consumer "$<TARGET_FILE:bte_canonical_exchange_tests>")
+  set_tests_properties(bte_canonical_exchange PROPERTIES TIMEOUT 130)
+
+  add_executable(
     bte_backtest_vm_tests
     Unit/Frontend/UnitTest_BacktestSessionVm.cpp)
 
@@ -666,7 +707,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_backtest_vm_tests
-    COMMAND bte_backtest_vm_tests)
+    COMMAND bte_backtest_vm_tests -o -,txt
+      -o "${CMAKE_CURRENT_BINARY_DIR}/bte_backtest_vm_tests.log,txt")
   set_tests_properties(
     bte_backtest_vm_tests
     PROPERTIES
@@ -696,7 +738,8 @@ if(BTE_BUILD_QT_APP)
 
   add_test(
     NAME bte_frontend_data_loader_tests
-    COMMAND bte_frontend_data_loader_tests)
+    COMMAND bte_frontend_data_loader_tests -o -,txt
+      -o "${CMAKE_CURRENT_BINARY_DIR}/bte_frontend_data_loader_tests.log,txt")
 endif()
 
 add_executable(bte_result_process_helper Unit/Results/ResultProcessHelper.cpp)

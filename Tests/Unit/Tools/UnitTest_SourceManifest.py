@@ -101,6 +101,7 @@ class SourceManifestTest(unittest.TestCase):
             writeSourceManifest(manifest.parent, [])
             self.assertEqual(loadSourceManifest(manifest), ())
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_get_from_db_writes_export_timeframe_and_hash_manifest(self) -> None:
         with tempfile.TemporaryDirectory(prefix="bte-get-from-db-manifest-") as temporary:
             root = Path(temporary)
@@ -136,6 +137,7 @@ class SourceManifestTest(unittest.TestCase):
                 (sourceFileDeclaration(csvPath, "ohlcv-1h"),),
             )
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_export_rejects_symbol_filename_collisions_before_writing(self) -> None:
         with tempfile.TemporaryDirectory(prefix="bte-export-collision-") as temporary:
             root = Path(temporary)
@@ -165,6 +167,7 @@ class SourceManifestTest(unittest.TestCase):
             self.assertEqual(existing.read_text(encoding="utf-8"),
                              "symbol,ts\nBRK.B,2024-01-01\n")
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_late_failure_or_empty_symbol_preserves_previous_generation(self) -> None:
         for outcome in ("error", "empty"):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory(prefix="bte-export-atomic-") as temporary:

@@ -189,9 +189,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   auto *trading =
       std::make_unique<frontend::TradingTab>(
           qEnvironmentVariable("BTE_RESULT_STORE", appData + "/Results")
-              .toStdString(),
+              .toStdU16String(),
           qEnvironmentVariable("BTE_DATA_STORE", appData + "/Data")
-              .toStdString(),
+              .toStdU16String(),
           qEnvironmentVariable("BTE_DATA_SNAPSHOT_ID").toStdString(), tabs_)
           .release();
   trading->setExecutionSlot(executionSlot);

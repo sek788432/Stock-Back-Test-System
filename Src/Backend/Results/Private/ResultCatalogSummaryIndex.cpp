@@ -1,5 +1,6 @@
 #include "ResultCatalogSummaryIndex.h"
 
+#include "Bte/Core/Path.h"
 #include "Bte/Core/Result.h"
 #if defined(BTE_ENABLE_TEST_HOOKS)
 #include "ResultStoreTestHooks.h"
@@ -74,7 +75,7 @@ ResultCatalogSummaryIndex::open(const std::filesystem::path &path) {
   auto database = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>{
       nullptr, &sqlite3_close};
   sqlite3 *rawDatabase = nullptr;
-  const auto pathString = path.string();
+  const auto pathString = core::pathUtf8(path);
   const auto opened =
       sqlite3_open_v2(pathString.c_str(), &rawDatabase,
                       SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nullptr);

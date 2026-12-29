@@ -1,6 +1,7 @@
 #include "Bte/Data/ReleaseSnapshot.h"
 
 #include "Bte/Core/Digest.h"
+#include "Bte/Core/Path.h"
 
 #include "Bte/Data/SegmentRetention.h"
 
@@ -63,7 +64,7 @@ lockSnapshotPublication(const std::filesystem::path &storeDirectory) {
   sqlite3 *raw = nullptr;
   const auto path = storeDirectory / "SnapshotOperations.sqlite3";
   const auto opened = sqlite3_open_v2(
-      path.string().c_str(), &raw,
+      core::pathUtf8(path).c_str(), &raw,
       SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
       nullptr);
   lock->database.reset(raw);
@@ -296,8 +297,9 @@ parseSourceLayout(const std::span<const std::string> header) {
         std::ranges::count(trailingColumns, "schemaName") == 1) {
       return SourceLayout{
           .columnCount = header.size(),
-          .schemaColumnIndex = static_cast<std::size_t>(
-              std::distance(header.begin(), schemaColumn)),
+          .schemaColumnIndex =
+              extractedColumns.size() +
+              static_cast<std::size_t>(schemaColumn - trailingColumns.begin()),
           .hasSchemaColumn = true,
       };
     }
@@ -312,7 +314,8 @@ readSourceBytes(const std::filesystem::path &path,
   std::ifstream file{path, std::ios::binary};
   if (!file) {
     return core::makeError(core::ErrorCode::notFound,
-                           "Snapshot source not found: " + path.string());
+                           "Snapshot source not found: " +
+                               core::pathUtf8(path));
   }
   auto sourceBytes = std::string{};
   constexpr std::size_t readBufferSize = 65'536;
@@ -330,10 +333,13 @@ readSourceBytes(const std::filesystem::path &path,
       sourceBytes.append(readBuffer.data(),
                          static_cast<std::size_t>(readCount));
     }
+    if (consumeFailure(testing::SnapshotFailurePoint::sourceRead)) {
+      file.setstate(std::ios::badbit);
+    }
     if (file.bad()) {
       return core::makeError(core::ErrorCode::schemaMismatch,
                              "Unable to read snapshot source: " +
-                                 path.string());
+                                 core::pathUtf8(path));
     }
     if (file.eof()) {
       break;
@@ -346,7 +352,7 @@ core::Result<std::optional<SourceFileDeclaration>>
 sourceDeclarationFor(const std::filesystem::path &path,
                      const std::string &sourceBytes,
                      const SourceManifest &sourceManifest) {
-  const auto sourceFileName = path.filename().string();
+  const auto sourceFileName = core::pathUtf8(path.filename());
   const auto declaration = sourceManifest.files.find(sourceFileName);
   if (sourceManifest.present && declaration == sourceManifest.files.end()) {
     return core::makeError(core::ErrorCode::schemaMismatch,
@@ -484,7 +490,7 @@ readSourceBars(const std::filesystem::path &path, const std::string &symbol,
   std::string line;
   if (!std::getline(input, line)) {
     return core::makeError(core::ErrorCode::schemaMismatch,
-                           "Snapshot source is empty: " + path.string());
+                           "Snapshot source is empty: " + core::pathUtf8(path));
   }
   const auto header = split(line, ',');
   const auto layout = parseSourceLayout(header);
@@ -547,11 +553,14 @@ core::Result<void> writeBytes(const std::filesystem::path &path,
                            "Unable to clear snapshot artifact staging: " +
                                error.message());
   }
-  std::ofstream output{stagingPath, std::ios::binary | std::ios::trunc};
+  std::ofstream output;
+  if (!consumeFailure(testing::SnapshotFailurePoint::artifactOpen)) {
+    output.open(stagingPath, std::ios::binary | std::ios::trunc);
+  }
   if (!output) {
     return core::makeError(core::ErrorCode::permissionDenied,
                            "Unable to create snapshot artifact: " +
-                               stagingPath.string());
+                               core::pathUtf8(stagingPath));
   }
   const auto injectedFailure =
       consumeFailure(testing::SnapshotFailurePoint::artifactWrite);
@@ -564,7 +573,7 @@ core::Result<void> writeBytes(const std::filesystem::path &path,
     std::filesystem::remove(stagingPath, error);
     return core::makeError(core::ErrorCode::permissionDenied,
                            "Unable to write snapshot artifact: " +
-                               path.string());
+                               core::pathUtf8(path));
   }
   std::filesystem::rename(stagingPath, path, error);
   if (error) {
@@ -583,7 +592,8 @@ readBytes(const std::filesystem::path &path) {
   std::ifstream input{path, std::ios::binary};
   if (!input) {
     return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                           "Data Segment is unavailable: " + path.string());
+                           "Data Segment is unavailable: " +
+                               core::pathUtf8(path));
   }
   input.seekg(0, std::ios::end);
   const auto size = input.tellg();
@@ -794,7 +804,7 @@ resolveSourceCsvFiles(const std::filesystem::path &sourceDirectory,
       }
       return sourcePath.error();
     }
-    if (!sourceFilenames.emplace(sourcePath.value().filename().string())
+    if (!sourceFilenames.emplace(core::pathUtf8(sourcePath.value().filename()))
              .second) {
       return core::makeError(
           core::ErrorCode::invalidArgument,
@@ -1288,7 +1298,7 @@ publishedSnapshotSegments(const std::filesystem::path &storeDirectory) {
                              "Unable to inspect published snapshots: " +
                                  error.message());
     }
-    const auto snapshotId = entry->path().filename().string();
+    const auto snapshotId = core::pathUtf8(entry->path().filename());
     if (!validHash(snapshotId)) {
       continue;
     }

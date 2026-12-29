@@ -23,7 +23,9 @@
 #include <QLayout>
 #include <QLegend>
 #include <QLineSeries>
+#include <QList>
 #include <QMap>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPoint>
@@ -301,6 +303,10 @@ void QtChartsCandlestickViewTest::
 }
 
 void QtChartsCandlestickViewTest::oscillatorPaneResizeRestoresSavedRatio() {
+  const auto previousOrganization = QCoreApplication::organizationName();
+  QCoreApplication::setOrganizationName("StockBacktesterChartPaneTest");
+  const auto restoreOrganization = qScopeGuard(
+      [&] { QCoreApplication::setOrganizationName(previousOrganization); });
   const std::array bars{makeBar(2, 100.0, 102.0), makeBar(3, 102.0, 104.0)};
   const auto setup = [&bars](bte::frontend::QtChartsCandlestickView &view) {
     view.resize(1100, 800);
@@ -333,18 +339,42 @@ void QtChartsCandlestickViewTest::oscillatorPaneResizeRestoresSavedRatio() {
   bte::frontend::QtChartsCandlestickView original;
   auto *splitter = setup(original);
   QVERIFY(splitter && splitter->count() == 3);
-  auto *handle = splitter->handle(1);
   const auto before = splitter->sizes();
-  const auto center = handle->rect().center();
-  QTest::mousePress(handle, Qt::LeftButton, {}, center);
-  QTest::mouseMove(handle, center - QPoint{0, 55});
-  QTest::mouseRelease(handle, Qt::LeftButton, {}, center - QPoint{0, 55});
+  // Exercise the persistence connection without relying on the offscreen
+  // platform's native mouse delivery to emit splitterMoved.
+  auto requested = before;
+  requested[0] -= 55;
+  requested[1] += 55;
+  splitter->setSizes(requested);
+  QVERIFY(QMetaObject::invokeMethod(splitter, "splitterMoved",
+                                    Qt::DirectConnection, Q_ARG(int, 0),
+                                    Q_ARG(int, 1)));
+  const auto savedSizes = splitter->sizes();
+  settings.sync();
+  QCOMPARE(settings.status(), QSettings::NoError);
+  for (int index = 0; index < savedSizes.size(); ++index) {
+    const auto key =
+        QString{"%1/%2"}.arg(group, splitter->widget(index)->objectName());
+    QVERIFY(settings.contains(key));
+    QCOMPARE(settings.value(key).toInt(), savedSizes.at(index));
+  }
+  QCoreApplication::processEvents();
   const auto resized = splitter->sizes();
   QVERIFY(resized.at(1) > before.at(1));
   bte::frontend::QtChartsCandlestickView reopened;
   auto *restored = setup(reopened);
   QVERIFY(restored && restored->count() == 3);
-  QVERIFY(std::abs(restored->sizes().at(1) - resized.at(1)) <= 2);
+  const auto fraction = [](const QList<int> &sizes) {
+    const auto total = sizes.at(0) + sizes.at(1) + sizes.at(2);
+    return static_cast<double>(sizes.at(1)) / static_cast<double>(total);
+  };
+  QVERIFY2(bte::test::waitUntil([&] {
+             return std::abs(fraction(restored->sizes()) - fraction(resized)) <
+                    0.01;
+           }),
+           qPrintable(QString{"resized=%1, restored=%2"}
+                          .arg(fraction(resized))
+                          .arg(fraction(restored->sizes()))));
 }
 
 void QtChartsCandlestickViewTest::
@@ -1015,9 +1045,6 @@ void QtChartsCandlestickViewTest::longRangeDoesNotTruncateCandles() {
   qInfo("23,777-candle chart load: %lld ms", timer.elapsed());
   QCOMPARE(view.candleCount(), static_cast<std::size_t>(candleCount));
   QCOMPARE(view.volumePointCount(), static_cast<std::size_t>(candleCount));
-  const auto visible = view.visibleSlots();
-  QCOMPARE(visible.end, static_cast<std::size_t>(candleCount));
-  QVERIFY(visible.first > static_cast<std::size_t>(candleCount - 150));
   view.show();
   QVERIFY(QTest::qWaitForWindowExposed(&view));
   QCoreApplication::processEvents();
@@ -1025,6 +1052,14 @@ void QtChartsCandlestickViewTest::longRangeDoesNotTruncateCandles() {
   auto *series =
       qobject_cast<QCandlestickSeries *>(price->chart()->series().front());
   QVERIFY(series != nullptr);
+  QVERIFY(bte::test::waitUntil([&] {
+    const auto current = view.visibleSlots();
+    return static_cast<std::size_t>(series->count()) ==
+           current.end - current.first;
+  }));
+  const auto visible = view.visibleSlots();
+  QCOMPARE(visible.end, static_cast<std::size_t>(candleCount));
+  QVERIFY(visible.first > static_cast<std::size_t>(candleCount - 150));
   QCOMPARE(static_cast<std::size_t>(series->count()),
            visible.end - visible.first);
   const auto sets = series->sets();
@@ -2011,55 +2046,23 @@ void QtChartsCandlestickViewTest::
   QVERIFY(bte::test::waitUntil(
       [&] { return (clearAndVisible(/*requireExactClearance=*/true)); }));
 
-  const auto waitForPlotAreaToSettle = [&] {
-    auto previousHeight = viewport->chart()->plotArea().height();
-    auto stableSamples = 0;
+  // Qt's automatic layout can quantize plot heights differently across
+  // platforms. Set the plot boundary directly to exercise both sides exactly.
+  const auto setPlotHeight = [&](const qreal height) {
+    auto plot = viewport->chart()->plotArea();
+    plot.setHeight(height);
+    viewport->chart()->setPlotArea(plot);
     return bte::test::waitUntil([&] {
-      const auto currentHeight = viewport->chart()->plotArea().height();
-      stableSamples = std::abs(currentHeight - previousHeight) < 0.01
-                          ? stableSamples + 1
-                          : 0;
-      previousHeight = currentHeight;
-      return stableSamples >= 2;
+      return std::abs(viewport->chart()->plotArea().height() - height) < 0.01;
     });
   };
-  auto reachedBoundary = false;
-  for (auto widgetHeight = view.height() - 1; widgetHeight >= 150;
-       --widgetHeight) {
-    view.resize(900, widgetHeight);
-    QVERIFY(waitForPlotAreaToSettle());
-    const auto plotHeight = viewport->chart()->plotArea().height();
-    if (plotHeight < 132.0) {
-      view.resize(900, widgetHeight + 1);
-      QVERIFY(waitForPlotAreaToSettle());
-      reachedBoundary = true;
-      break;
-    }
-  }
-  QVERIFY(reachedBoundary);
-  QVERIFY2(viewport->chart()->plotArea().height() >= 132.0,
-           qPrintable(QString{"plot height=%1"}.arg(
-               viewport->chart()->plotArea().height())));
-  QVERIFY(viewport->chart()->plotArea().height() < 134.0);
+  QVERIFY(setPlotHeight(132.0));
   QVERIFY(bte::test::waitUntil(
-      [&] { return (clearAndVisible(/*requireExactClearance=*/true)); }));
-
-  auto reachedShortPlot = false;
-  for (auto widgetHeight = view.height() - 1; widgetHeight >= 150;
-       --widgetHeight) {
-    view.resize(900, widgetHeight);
-    QVERIFY(waitForPlotAreaToSettle());
-    if (viewport->chart()->plotArea().height() < 128.0) {
-      reachedShortPlot = true;
-      break;
-    }
-  }
-  QVERIFY(reachedShortPlot);
-  QVERIFY(viewport->chart()->plotArea().height() >= 126.0);
-  QVERIFY(viewport->chart()->plotArea().height() < 128.0);
+      [&] { return clearAndVisible(/*requireExactClearance=*/true); }));
+  QVERIFY(setPlotHeight(127.0));
   QVERIFY(bte::test::waitUntil([&] {
-    return (clearAndVisible(/*requireExactClearance=*/false,
-                            /*expectReducedClearance=*/true));
+    return clearAndVisible(/*requireExactClearance=*/false,
+                           /*expectReducedClearance=*/true);
   }));
   QCOMPARE(view.markerCount(), 2U);
   QCOMPARE(view.candleCount(), 1U);

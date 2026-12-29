@@ -10,6 +10,7 @@
 #include <QDate>
 #include <QString>
 #include <QTemporaryDir>
+#include <QtGlobal>
 
 #include <algorithm>
 #include <array>
@@ -81,7 +82,7 @@ class ReplayBacktestDeterminism : public testing::Test {
 protected:
   void SetUp() override {
     ASSERT_TRUE(directory_.isValid());
-    root_ = directory_.path().toStdString();
+    root_ = directory_.path().toStdU16String();
   }
 
   static bte::core::Timestamp hour(const int value) {
@@ -320,9 +321,10 @@ protected:
     };
   }
 
-  QTemporaryDir directory_{QString::fromStdString(
-      (std::filesystem::temp_directory_path() / "bte-replay-backtest-XXXXXX")
-          .string())};
+  QTemporaryDir directory_{
+      QString::fromStdU16String((std::filesystem::temp_directory_path() /
+                                 u"bte replay \u6e2c\u8a66-XXXXXX")
+                                    .u16string())};
   std::filesystem::path root_;
 };
 
@@ -773,6 +775,19 @@ TEST_F(ReplayBacktestDeterminism,
   EXPECT_EQ(costIndex, fillHours.size());
   EXPECT_EQ(warningCount, 1U);
   EXPECT_EQ(portfolioIndex, expectedPortfolioHours.size());
+
+  const auto exportDirectory = qEnvironmentVariable("BTE_CANONICAL_EXPORT");
+  if (!exportDirectory.isEmpty()) {
+    ASSERT_FALSE(HasFailure());
+    std::move(store).value().reset();
+    const auto destination =
+        std::filesystem::path{exportDirectory.toStdU16String()};
+    ASSERT_TRUE(std::filesystem::is_empty(destination));
+    std::filesystem::copy(root_ / "Results", destination / "Results",
+                          std::filesystem::copy_options::recursive);
+    std::filesystem::copy(root_ / "MissingBarData", destination / "Data",
+                          std::filesystem::copy_options::recursive);
+  }
 }
 
 TEST_F(ReplayBacktestDeterminism,

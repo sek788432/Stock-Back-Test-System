@@ -34,6 +34,7 @@
 #include <QSplitter>
 #include <QString>
 #include <QTimeZone>
+#include <QTimer>
 #include <QValueAxis>
 #include <QVariant>
 #include <QtCharts/qabstractaxis.h>
@@ -268,6 +269,18 @@ QImage makeTradeGlyph(const bool isBuy, const QColor &color) {
                               : QPolygonF{{1.0, 1.0}, {15.0, 1.0}, {8.0, 14.0}};
   painter.drawPolygon(triangle);
   return image;
+}
+
+void restoreChartPaneSizes(QSplitter &splitter, const QList<int> &sizes) {
+  // Equal stretch factors preserve the saved proportions when the splitter
+  // receives its final layout size.
+  for (int index = 0; index < sizes.size(); ++index) {
+    splitter.setStretchFactor(index, 1);
+  }
+  splitter.setSizes(sizes);
+  // The view may not have its final geometry until it is shown.
+  auto *target = &splitter;
+  QTimer::singleShot(0, target, [target, sizes] { target->setSizes(sizes); });
 }
 
 } // namespace
@@ -912,7 +925,7 @@ void QtChartsCandlestickView::setIndicatorSeries(
         }
       }
       if (hasSavedSize) {
-        chartStackSplitter_->setSizes(sizes);
+        restoreChartPaneSizes(*chartStackSplitter_, sizes);
       }
       paneAxisX->setRange(
           static_cast<double>(axisX_->min().toMSecsSinceEpoch()),

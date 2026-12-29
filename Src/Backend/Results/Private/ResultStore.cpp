@@ -1,4 +1,5 @@
 #include "Bte/Results/ResultStore.h"
+#include "Bte/Core/Path.h"
 
 #include "Bte/Core/CanonicalJson.h"
 #include "Bte/Core/Digest.h"
@@ -385,8 +386,8 @@ public:
                              "SQLite 3.53.4 is required");
     }
     // GCOVR_EXCL_STOP
-    if (sqlite3_open_v2(path.string().c_str(), &handle_, flags, nullptr) !=
-        SQLITE_OK) {
+    if (sqlite3_open_v2(core::pathUtf8(path).c_str(), &handle_, flags,
+                        nullptr) != SQLITE_OK) {
       return error("Unable to open Result database");
     }
     sqlite3_busy_timeout(handle_, 5'000);
@@ -2084,7 +2085,7 @@ private:
     const auto flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX |
                        (create ? SQLITE_OPEN_CREATE : 0);
     const auto status =
-        sqlite3_open_v2(path.string().c_str(), &raw, flags, nullptr);
+        sqlite3_open_v2(core::pathUtf8(path).c_str(), &raw, flags, nullptr);
     database_.reset(raw);
     if (status != SQLITE_OK) {
       return error("Unable to open Result lease");
@@ -5453,24 +5454,30 @@ ResultStore::importResult(const std::filesystem::path &source) const {
     return database.error();
   }
   auto databaseOwner = std::move(database).value();
-  Statement metadata;
-  auto prepared = metadata.prepare(
-      *databaseOwner,
-      "UPDATE result_meta SET result_id=?1,created_utc_ms=?2,saved_utc_ms=?2");
   const auto saved = nowUtcMillis();
-  if (!prepared.ok() || !metadata.text(1, importedId).ok() ||
-      !metadata.integer(2, saved).ok()) {
-    return databaseOwner->error("Unable to bind imported Result identity");
+  {
+    Statement metadata;
+    auto prepared = metadata.prepare(
+        *databaseOwner, "UPDATE result_meta SET "
+                        "result_id=?1,created_utc_ms=?2,saved_utc_ms=?2");
+    if (!prepared.ok() || !metadata.text(1, importedId).ok() ||
+        !metadata.integer(2, saved).ok()) {
+      return databaseOwner->error("Unable to bind imported Result identity");
+    }
+    auto updated = metadata.done();
+    if (!updated.ok()) {
+      return updated.error();
+    }
+    auto checkpointed =
+        databaseOwner->execute("PRAGMA wal_checkpoint(TRUNCATE)");
+    if (!checkpointed.ok()) {
+      return checkpointed.error();
+    }
   }
-  auto updated = metadata.done();
-  if (!updated.ok()) {
-    return updated.error();
+  auto closed = databaseOwner->close();
+  if (!closed.ok()) {
+    return closed.error();
   }
-  auto checkpointed = databaseOwner->execute("PRAGMA wal_checkpoint(TRUNCATE)");
-  if (!checkpointed.ok()) {
-    return checkpointed.error();
-  }
-  databaseOwner.reset();
 
   auto validated = readResultFile(stagingPath, dataStore_,
                                   DataValidationPolicy::validateExact);

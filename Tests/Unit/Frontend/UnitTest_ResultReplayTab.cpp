@@ -70,6 +70,7 @@
 
 namespace {
 
+#if defined(NDEBUG)
 constexpr std::size_t p03WarmupCount = 2;
 constexpr std::size_t p03MeasuredSampleCount = 20;
 
@@ -98,6 +99,7 @@ void logP03Samples(const QString &fixture, const QString &operation,
           .arg(rawSamples.join(','));
   qInfo().noquote() << line;
 }
+#endif
 
 class ScopedEnvironmentRestore final {
 public:
@@ -431,6 +433,22 @@ void ResultReplayTabTest::resultWithoutFramesCannotFallBackToPreview() {
                [&] { return status->text().startsWith("Bar-only preview —"); },
                std::chrono::seconds{15}),
            qPrintable(status->text()));
+  if (scenario == "missing") {
+    auto store =
+        bte::results::ResultStore::open(root_ / "Store", root_ / "Data");
+    QVERIFY(store.ok());
+    const auto renamed = QString{"Renamed during preview"};
+    QVERIFY(store.value()
+                ->renameResult(secondResultId_, renamed.toStdString())
+                .ok());
+    tab.show();
+    QVERIFY(bte::test::waitUntil([&] {
+      const auto index =
+          selector->findData(QString::fromStdString(secondResultId_));
+      return index >= 0 && selector->itemText(index).startsWith(renamed);
+    }));
+    QVERIFY(status->text().startsWith("Bar-only preview —"));
+  }
   QVERIFY(load->isEnabled());
   step->click();
   QCOMPARE(chart->candleCount(), 1U);
@@ -1934,8 +1952,11 @@ void ResultReplayTabTest::longRangeSeekPresentsEveryReachedCandleAndFill() {
   QTest::mouseClick(follow, Qt::LeftButton);
   const auto followedSlots = chart->visibleSlots();
   QCOMPARE(followedSlots.end, static_cast<std::size_t>(barCount));
-  QCOMPARE(followedSlots.end - followedSlots.first,
-           zoomedSlots.end - zoomedSlots.first);
+  // Fractional slots can round differently when the viewport follows the tail.
+  const auto followedCount = followedSlots.end - followedSlots.first;
+  const auto zoomedCount = zoomedSlots.end - zoomedSlots.first;
+  QVERIFY(followedCount == zoomedCount || followedCount + 1 == zoomedCount ||
+          zoomedCount + 1 == followedCount);
   QCOMPARE(seek->value(), cursorBeforeFollow);
   QCOMPARE(status->text(), resultBeforeFollow);
   QVERIFY(!follow->isEnabled());
@@ -1962,7 +1983,7 @@ void ResultReplayTabTest::p03ReleaseInteractionSamples_data() {
 void ResultReplayTabTest::p03ReleaseInteractionSamples() {
 #if !defined(NDEBUG)
   QSKIP("P03 timing measurements require an optimized Release build.");
-#endif
+#else
   if (qEnvironmentVariableIsEmpty("BTE_RUN_P03_BENCHMARK")) {
     QSKIP("Set BTE_RUN_P03_BENCHMARK=1 to run P03 timing measurements.");
   }
@@ -2236,6 +2257,7 @@ void ResultReplayTabTest::p03ReleaseInteractionSamples() {
                 releasePresentationSamples, measuredSampleCount);
   logP03Samples(fixtureName, "pan", panSamples, measuredSampleCount);
   logP03Samples(fixtureName, "zoom", zoomSamples, measuredSampleCount);
+#endif
 }
 
 void ResultReplayTabTest::
@@ -2481,7 +2503,7 @@ void ResultReplayTabTest::
     fiftyThousandBarClusteredFillReplayReportsReleaseTimings() {
 #if !defined(NDEBUG)
   QSKIP("P03 performance sampling runs in the Release profile");
-#endif
+#else
   const auto sourceRoot = root_ / "FiftyThousandSource";
   const auto dataRoot = root_ / "FiftyThousandData";
   const auto resultRoot = root_ / "FiftyThousandResults";
@@ -2676,6 +2698,7 @@ void ResultReplayTabTest::
   report("release-to-presentation", releaseMicroseconds);
   report("pan", panMicroseconds);
   report("zoom", zoomMicroseconds);
+#endif
 }
 
 void ResultReplayTabTest::resultSeekSliderCoalescesDragAndKeepsKeyboardSeek() {

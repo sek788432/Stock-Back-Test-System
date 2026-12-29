@@ -1053,7 +1053,8 @@ struct PythonWorkerStrategy::Impl final {
     if (handshake.value().messageType != "handshake-complete" ||
         !hasExactKeys(handshake.value().payload, handshakeKeys) ||
         handshake.value().payload.at("stockbtApiVersion") != "1" ||
-        handshake.value().payload.at("pythonVersion") != workerPythonVersion) {
+        handshake.value().payload.at("pythonVersion") !=
+            nlohmann::json(workerPythonVersion)) {
       terminate();
       return makeStrategyError(core::ErrorCode::workerHandshakeFailed,
                                "Python worker handshake response is invalid.");

@@ -33,6 +33,14 @@ Windows Arm64 build, Intel macOS build, and other Linux distributions are not
 accepted V1 contracts. A future change requires explicit maintainer approval
 and coordinated specification and decision updates.
 
+The application CI matrix is defined in [CI and Development Flow](CiDevFlow.md).
+For issue #90, development acceptance combines Windows Server 2025 x64 tests
+with x64 binaries tested under emulation on Windows 11 ARM64. Native Windows
+11 x64 desktop release acceptance remains required. The hosted macOS
+runner and both Ubuntu runner images supply development evidence for their
+actual versions and architectures. Installer, native GUI, and clean-machine
+release acceptance remain required separately.
+
 ## Package contents and locations
 
 The macOS installer contains the application, required dynamically linked Qt

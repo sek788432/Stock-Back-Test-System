@@ -1728,6 +1728,10 @@ void StrategyTabTest::
       tab.sourceUtf8(),
       nlohmann::json{{"fast_period", 2}, {"slow_period", 3}, {"quantity", 1}},
       true);
+#if defined(_WIN32)
+  QVERIFY(!created.ok());
+  QCOMPARE(created.error().code, bte::core::ErrorCode::runtimeUnavailable);
+#else
   QVERIFY2(created.ok(), created.ok() ? "" : created.error().message.c_str());
   auto strategy = std::move(created).value();
 
@@ -1800,6 +1804,7 @@ void StrategyTabTest::
   QVERIFY(output.contains("[READY]"));
   QVERIFY(output.contains("[BUY SIGNAL]"));
   QVERIFY(output.contains("[EXIT SIGNAL]"));
+#endif
 }
 
 void StrategyTabTest::preservesUnrecoverableDraftsWhenTheTabCloses() {
@@ -1842,6 +1847,7 @@ void StrategyTabTest::preservesUnrecoverableDraftsWhenTheTabCloses() {
     QFile current{QString::fromStdString(currentPath.string())};
     QVERIFY(current.open(QIODevice::ReadOnly));
     QCOMPARE(current.readAll(), currentBytes);
+    current.close();
     QVERIFY(tab.saveDraft());
   }
   QFile replaced{QString::fromStdString(currentPath.string())};

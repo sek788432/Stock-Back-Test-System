@@ -34,6 +34,7 @@ class SnapshotBuilderCommandTest(unittest.TestCase):
             check=False,
             capture_output=True,
             text=True,
+            timeout=30,
         )
 
     def test_one_row_build_is_deterministic_and_published_outside_source(self) -> None:
@@ -61,7 +62,8 @@ class SnapshotBuilderCommandTest(unittest.TestCase):
 
     def test_invalid_arguments_and_out_of_order_rows_fail_without_snapshot(self) -> None:
         invalid = subprocess.run(
-            [str(self.executable)], check=False, capture_output=True, text=True
+            [str(self.executable)], check=False, capture_output=True, text=True,
+            timeout=30,
         )
         self.assertEqual(invalid.returncode, 2)
         self.assertIn("Usage:", invalid.stderr)

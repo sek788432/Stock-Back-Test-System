@@ -491,7 +491,19 @@ IWYU/scan-build analysis, separate ASan/UBSan/LSan and TSan jobs, and 98 percent
 changed-line plus 90 percent changed-branch coverage. On macOS, the merge gate
 also repeats `ManagedWorkerProcessTest.reportsSpawnSetupFailuresAndReleasesEveryDescriptor`
 three times after the full CTest suite to catch intermittent process setup
-failures. `RunQuality.sh` is the matching local entry point. The CI coverage job
+failures. The application test matrix uses explicit Ubuntu 22.04 and 24.04
+x64, macOS 15 arm64, Windows Server 2025 x64 and Windows 11 ARM64 hosted
+runners. The Windows 11 runner executes x64 binaries under emulation.
+Every platform must build with warnings as errors and pass registered tests.
+The Ubuntu, macOS and Windows Server platforms each export the same verified
+synthetic Selectable Conditions Result and retained Data Segments. Each
+replay-only consumer must reopen every producer artifact and validate the
+frozen canonical hash and replay assertions.
+Failure, cancellation, skipped required jobs, and missing or invalid exchanged
+artifacts cannot satisfy the aggregate. For issue #90, the approved development
+acceptance combines Windows 11 ARM64 x64 emulation and native Windows Server
+x64 testing. Native Windows 11 x64 desktop verification remains a release
+acceptance requirement. `RunQuality.sh` is the matching local entry point. The CI coverage job
 uses its Clang source-based profile and report pipeline on the supported macOS
 arm64 target, with verified locked managed Python runtime artifacts so
 successful Python Strategy paths are measured. Changed-line and branch
@@ -546,6 +558,13 @@ supply-chain exposure. Committed generated reports were rejected because they
 can be stale and create merge noise. Treating regular expressions as proof of
 design, performance, or ownership was rejected because those judgments require
 AST/runtime evidence and review.
+
+A compile-only Windows job and comparing physical SQLite file hashes were
+rejected because they cannot demonstrate the persisted functional contract or
+replay compatibility. Windows Server alone omits the Windows 11 desktop OS.
+Windows 11 ARM64 emulation exercises x64 application binaries on the desktop
+OS, while native Server x64 testing covers the processor architecture.
+Neither establishes native Windows 11 x64 release acceptance.
 
 Blanket removal of zero-hit or compiler-unmapped records was rejected because
 it could hide executable code or decision evidence. Inferring multiline C++
