@@ -10,8 +10,10 @@ import os
 from pathlib import Path
 import signal
 import socket
+import struct
 import subprocess
 import sys
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -119,7 +121,7 @@ class DualTrackFormatTests(unittest.TestCase):
         self.assertEqual(bar_event['event_type'], 'http_1m_bar')
         self.assertEqual(bar_event['track'], 'http_1m')
         self.assertEqual(bar_event['bar_interval'], '1m')
-        self.assertTrue(bar_event['is_final_ohlcv'])
+        self.assertFalse(bar_event['is_final_ohlcv'])
         self.assertIsNone(bar_event['volume'])
 
         hourly_bar = dual.Bar(
@@ -138,6 +140,57 @@ class DualTrackFormatTests(unittest.TestCase):
         hourly_event = dual.format_http_bar_event(hourly_bar)
         self.assertEqual(hourly_event['bar_interval'], '1h')
         self.assertEqual(hourly_event['requested_interval'], '1h')
+
+
+def delayed_output_worker(fd):
+    with socket.socket(fileno=int(fd)) as channel:
+        def read_exact(size):
+            data = b''
+            while len(data) < size:
+                part = channel.recv(size - len(data))
+                if not part:
+                    return None
+                data += part
+            return data
+
+        while header := read_exact(4):
+            payload = read_exact(struct.unpack('!I', header)[0])
+            if payload is None:
+                return
+            os.write(1, payload)
+            time.sleep(0.05)
+            channel.sendall(b'\x01')
+
+
+@unittest.skipUnless(os.name == 'posix', 'POSIX subprocess and signal tests require POSIX')
+class ConcurrentOutputTests(unittest.TestCase):
+    def test_concurrent_track_events_complete_and_are_delivered(self) -> None:
+        script = r"""
+import asyncio
+import subprocess
+import sys
+import DataFetcher.YahooDualTrackMonitor as monitor
+
+def spawn(fd):
+    worker = ('from Tests.Unit.Tools.UnitTest_YahooDualTrackMonitor import delayed_output_worker; '
+              f'delayed_output_worker({fd})')
+    return subprocess.Popen([sys.executable, '-c', worker], pass_fds=(fd,), start_new_session=True)
+
+monitor.minute_bars._spawn_output = spawn
+
+async def concurrent(symbols, emit, **kwargs):
+    await asyncio.wait_for(asyncio.gather(*(emit({'sequence': i}) for i in range(8))), 3)
+    await emit({'sequence': 8})
+monitor.run_dual_track = concurrent
+raise SystemExit(monitor.main(['AAPL']))
+"""
+        result = subprocess.run(
+            [sys.executable, '-c', script], cwd=ROOT,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sequences = sorted(json.loads(line)['sequence'] for line in result.stdout.splitlines())
+        self.assertEqual(sequences, list(range(9)))
 
 
 @unittest.skipUnless(os.name == 'posix', 'POSIX subprocess and signal tests require POSIX')
@@ -207,7 +260,7 @@ class DualTrackIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(tick['change'], 1.25)
         self.assertEqual(tick['day_volume'], 123456)
         self.assertEqual(tick['session'], 'regular')
-        self.assertTrue(bar['is_final_ohlcv'])
+        self.assertFalse(bar['is_final_ohlcv'])
         self.assertEqual(bar['bar_interval'], '1h')
         self.assertEqual(bar['volume'], 420)
         self.assertEqual(bar['symbol_identity'], 'matched')

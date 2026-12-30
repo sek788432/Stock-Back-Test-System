@@ -31,12 +31,25 @@ inline constexpr std::string_view yahooResearchWarning =
 enum class SnapshotProfile : std::uint8_t {
   vendorExtendedHours,
   yahooRegularSession,
+  mixedAlignedHourly,
 };
 
 [[nodiscard]] std::string_view
 snapshotProfileName(SnapshotProfile profile) noexcept;
 [[nodiscard]] std::optional<SnapshotProfile>
 parseSnapshotProfile(std::string_view name) noexcept;
+
+enum class SnapshotBarSource : std::uint8_t {
+  unspecified = 0,
+  databento = 1,
+  yahoo = 2
+};
+
+inline constexpr std::string_view mixedResearchWarning =
+    "Mixed Databento and Yahoo research data; Yahoo adjustment and volume "
+    "basis "
+    "are unverified; missing intervals may remain; no automatic split "
+    "adjustment";
 
 struct SnapshotBar {
   core::Timestamp timestamp;
@@ -45,6 +58,7 @@ struct SnapshotBar {
   std::int64_t lowNanodollars = 0;
   std::int64_t closeNanodollars = 0;
   std::int64_t volumeMicroshares = 0;
+  SnapshotBarSource source = SnapshotBarSource::unspecified;
 
   bool operator==(const SnapshotBar &) const = default;
 };
@@ -160,6 +174,14 @@ public:
        const std::string &snapshotId,
        const core::CancellationToken &cancellation = {});
 
+  /// Validates the manifest and only the requested symbols' segments. An empty
+  /// symbol list is manifest-only; selection outside the list is rejected.
+  [[nodiscard]] static core::Result<std::unique_ptr<ReleaseSnapshotReader>>
+  openForSymbols(const std::filesystem::path &storeDirectory,
+                 const std::string &snapshotId,
+                 const std::vector<std::string> &symbols,
+                 const core::CancellationToken &cancellation = {});
+
   /// Opens only the segments named by a persisted selection. General range and
   /// history queries require a complete snapshot reader.
   [[nodiscard]] static core::Result<std::unique_ptr<ReleaseSnapshotReader>>
@@ -208,6 +230,7 @@ private:
   [[nodiscard]] static core::Result<std::unique_ptr<ReleaseSnapshotReader>>
   openImpl(const std::filesystem::path &storeDirectory,
            const std::string &snapshotId, const DataSelectionIdentity *identity,
+           const std::vector<std::string> *symbols,
            const core::CancellationToken &cancellation);
   std::unique_ptr<Impl> impl_;
 };

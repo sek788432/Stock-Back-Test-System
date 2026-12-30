@@ -56,8 +56,9 @@ class MarketDataStoreTest(unittest.TestCase):
             YAHOO_IDENTITY,
             BarIdentity("yahoo", "ohlcv-1h", "regular", "unknown"),
         )
+        self.assertEqual(BarIdentity("yahoo", "ohlcv-1h", "all", "unknown").session, "all")
         with self.assertRaisesRegex(ValueError, "Yahoo identity"):
-            BarIdentity("yahoo", "ohlcv-1h", "all", "unknown")
+            BarIdentity("yahoo", "ohlcv-1h", "extended", "unknown")
         with self.assertRaisesRegex(ValueError, "adjustment basis"):
             BarIdentity("yahoo", "ohlcv-1h", "regular", "raw")
         with self.assertRaisesRegex(ValueError, "Unsupported provider"):

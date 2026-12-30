@@ -49,7 +49,7 @@ struct MarketMonitorMinuteBar final {
   QString status;
   QString symbolIdentity;
   QString change;
-  bool isFinalOhlcv = true;
+  bool isFinalOhlcv = false;
 };
 
 struct MarketMonitorTrackStatus final {

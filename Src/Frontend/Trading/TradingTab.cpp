@@ -226,6 +226,7 @@ struct TradingTab::State final {
   QToolButton *indicatorsButton = nullptr;
   QMenu *indicatorsMenu = nullptr;
   QLabel *status = nullptr;
+  QLabel *dataWarning = nullptr;
   QDoubleSpinBox *capital = nullptr;
   QDoubleSpinBox *cashPercent = nullptr;
   QDoubleSpinBox *stopLoss = nullptr;
@@ -289,6 +290,11 @@ TradingTab::TradingTab(std::filesystem::path resultStore,
       std::make_unique<QLabel>(tr("Simulated Trading"), this).release();
   title->setObjectName("tradingPageTitle");
   layout->addWidget(title);
+  state_->dataWarning = std::make_unique<QLabel>(this).release();
+  state_->dataWarning->setObjectName("tradingDataWarningLabel");
+  state_->dataWarning->setWordWrap(true);
+  state_->dataWarning->setVisible(false);
+  layout->addWidget(state_->dataWarning);
 
   auto *setup = std::make_unique<QHBoxLayout>().release();
   state_->symbol = std::make_unique<QComboBox>(this).release();
@@ -781,6 +787,14 @@ void TradingTab::setSymbolModel(QAbstractItemModel *model) {
             updateAvailability();
           });
   updateAvailability();
+}
+
+void TradingTab::setDataSnapshot(const QString &snapshotId) {
+  state_->snapshotId = snapshotId.toStdString();
+  const auto available =
+      !state_->snapshotId.empty() && state_->symbol->count() > 0;
+  state_->startDate->setEnabled(available);
+  state_->randomDay->setEnabled(available);
 }
 
 void TradingTab::setSelectedSymbol(const QString &symbol) {
@@ -1309,6 +1323,9 @@ void TradingTab::onLoaded() {
   }
   state_->data =
       std::make_unique<bte::bindings::TradingData>(std::move(loaded).value());
+  state_->dataWarning->setText(
+      QString::fromStdString(state_->data->researchWarning));
+  state_->dataWarning->setVisible(!state_->data->researchWarning.empty());
   bte::core::Result<bte::bindings::TradingStart> start = bte::core::makeError(
       bte::core::ErrorCode::internal, "Start selection was not performed");
   if (state_->blind) {

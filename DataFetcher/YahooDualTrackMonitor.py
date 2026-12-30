@@ -104,7 +104,7 @@ def format_http_bar_event(bar: Bar) -> dict:
         'status': bar.status,
         'symbol_identity': bar.symbol_identity,
         'change': bar.change,
-        'is_final_ohlcv': True,
+        'is_final_ohlcv': False,
     }
 
 
@@ -413,18 +413,21 @@ def main(argv=None, *, provider=None, connector=None, decoder=None) -> int:
                         await asyncio.shield(spawn)
                         writer.close()
 
+                        output_lock = asyncio.Lock()
+
                         async def emit(payload: dict) -> None:
                             data = _encode_event(payload)
                             if len(data) > _MAX_REPLY:
                                 raise ValueError('output record exceeds size limit')
-                            try:
-                                await loop.sock_sendall(
-                                    reader, struct.pack('!I', len(data)) + data
-                                )
-                                if await loop.sock_recv(reader, 1) != b'\x01':
-                                    raise ValueError('output failed')
-                            except OSError:
-                                raise ValueError('output failed') from None
+                            async with output_lock:
+                                try:
+                                    await loop.sock_sendall(
+                                        reader, struct.pack('!I', len(data)) + data
+                                    )
+                                    if await loop.sock_recv(reader, 1) != b'\x01':
+                                        raise ValueError('output failed')
+                                except OSError:
+                                    raise ValueError('output failed') from None
 
                         await run_dual_track(
                             args.symbols,

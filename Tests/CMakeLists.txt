@@ -425,9 +425,12 @@ if(BTE_BUILD_QT_APP)
   add_executable(
     bte_app_shell_tests
     Unit/Frontend/UnitTest_MainWindow.cpp
-    ${CMAKE_SOURCE_DIR}/Src/App/MainWindow.cpp)
+    ${CMAKE_SOURCE_DIR}/Src/App/MainWindow.cpp
+    ${CMAKE_SOURCE_DIR}/Src/App/MarketUpdateController.cpp
+    ${CMAKE_SOURCE_DIR}/Src/App/MarketUpdateController.h)
 
   set_target_properties(bte_app_shell_tests PROPERTIES AUTOMOC ON)
+  target_compile_definitions(bte_app_shell_tests PRIVATE BTE_TEST_PYTHON_EXECUTABLE="${bte_test_python_executable}")
 
   target_include_directories(
     bte_app_shell_tests

@@ -21,6 +21,7 @@ namespace bte::bindings {
 struct TradingData final {
   std::vector<core::Bar> bars;
   data::DataSelectionIdentity identity;
+  std::string researchWarning;
 };
 
 struct TradingStart final {

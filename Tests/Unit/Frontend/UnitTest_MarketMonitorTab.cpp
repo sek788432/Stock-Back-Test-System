@@ -452,6 +452,10 @@ void MarketMonitorTabTest::
   QCOMPARE(std::get<MarketMonitorMinuteBar>(barFallback).barInterval,
            QStringLiteral("1h"));
   QVERIFY(!std::get<MarketMonitorMinuteBar>(barFallback).isFinalOhlcv);
+  const auto barWithoutFinality = parseMarketMonitorJsonLine(
+      R"({"event_type":"http_1m_bar","symbol":"AAPL","provider_timestamp":"t"})");
+  QVERIFY(std::holds_alternative<MarketMonitorMinuteBar>(barWithoutFinality));
+  QVERIFY(!std::get<MarketMonitorMinuteBar>(barWithoutFinality).isFinalOhlcv);
   QVERIFY(std::holds_alternative<MarketMonitorParseError>(
       parseMarketMonitorJsonLine(
           R"({"event_type":"track_status","track":"wss"})")));

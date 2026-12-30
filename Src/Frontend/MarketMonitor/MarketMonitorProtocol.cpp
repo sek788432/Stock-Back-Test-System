@@ -300,7 +300,7 @@ MarketMonitorEvent parseMinuteBar(const QJsonObject &object) {
       .symbolIdentity =
           readOptionalString(object, QStringLiteral("symbol_identity")),
       .change = readOptionalString(object, QStringLiteral("change")),
-      .isFinalOhlcv = !finalFlag.isBool() || finalFlag.toBool(),
+      .isFinalOhlcv = finalFlag.isBool() && finalFlag.toBool(),
   };
 }
 

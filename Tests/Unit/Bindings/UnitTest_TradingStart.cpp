@@ -1,4 +1,5 @@
 #include "Bte/Bindings/TradingStart.h"
+#include "Bte/Core/Digest.h"
 #include "Bte/Core/Time.h"
 #include "Bte/Data/ReleaseSnapshot.h"
 
@@ -798,3 +799,49 @@ TEST(TradingStartTest,
 }
 
 } // namespace
+
+TEST(TradingStartTest, MixedSnapshotCanStartRecordedSessionWithWarning) {
+  TemporaryDirectory temporary;
+  const auto root = temporary.path();
+  const auto sourceDirectory = root / "Source";
+  const auto dataStore = root / "Data";
+  const auto resultStore = root / "Results";
+  std::filesystem::create_directories(sourceDirectory);
+  std::ofstream source{sourceDirectory / "SYN.csv"};
+  source << "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+            "adjustmentBasis\n"
+            "SYN,2024-01-02 "
+            "14:00:00+00:00,100,102,99,101,1200,databento,ohlcv-1h,all,raw\n"
+            "SYN,2024-01-02 "
+            "15:00:00+00:00,101,103,100,102,2300,yahoo,ohlcv-1h,all,unknown\n";
+  source.close();
+  std::ifstream sourceInput{sourceDirectory / "SYN.csv", std::ios::binary};
+  const std::string bytes{std::istreambuf_iterator<char>{sourceInput},
+                          std::istreambuf_iterator<char>{}};
+  std::ofstream manifest{sourceDirectory / "SourceManifest.btesource"};
+  manifest << "BTE-SOURCE-MANIFEST-V1\nfile=SYN.csv|ohlcv-1h|"
+           << bte::core::sha256(bytes) << "\n";
+  manifest.close();
+  const auto built = bte::data::buildReleaseSnapshot({
+      .sourceDirectory = sourceDirectory,
+      .storeDirectory = dataStore,
+      .symbols = {"SYN"},
+      .rowsPerSegment = 2,
+      .calendarHash = std::string(64, 'a'),
+      .splitManifestHash = std::string(64, 'b'),
+      .profile = bte::data::SnapshotProfile::mixedAlignedHourly,
+  });
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  const auto loaded =
+      bte::bindings::loadTradingData({.dataStore = dataStore,
+                                      .snapshotId = built.value().snapshotId,
+                                      .symbol = "SYN"});
+  ASSERT_TRUE(loaded.ok()) << loaded.error().message;
+  ASSERT_EQ(loaded.value().bars.size(), 2U);
+  EXPECT_FALSE(loaded.value().researchWarning.empty());
+  auto session = bte::bindings::TradingSession::startRecorded(
+      loaded.value().bars, 0U, 100'000'000, resultStore, dataStore,
+      loaded.value().identity, "SYN",
+      bte::results::TradingStartMode::selectedDate);
+  ASSERT_TRUE(session.ok()) << session.error().message;
+}

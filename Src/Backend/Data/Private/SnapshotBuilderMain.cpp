@@ -3,6 +3,7 @@
 #include "Bte/Core/Result.h"
 
 #include <algorithm> // IWYU pragma: keep
+#include <charconv>
 #include <cstddef>
 #include <exception>
 #include <filesystem>
@@ -17,10 +18,10 @@
 
 namespace {
 
-constexpr auto usage =
-    "Usage: bte_snapshot_builder [--profile <profile>] <source-dir> "
-    "<store-dir> <calendar-sha256> "
-    "<split-sha256> <symbol> [symbol...]";
+constexpr auto usage = "Usage: bte_snapshot_builder [--profile <profile>] "
+                       "[--rows-per-segment <count>] <source-dir> "
+                       "<store-dir> <calendar-sha256> "
+                       "<split-sha256> <symbol> [symbol...]";
 
 } // namespace
 
@@ -28,20 +29,35 @@ int run(const int argc, char **argv) {
   const auto arguments = std::span{argv, static_cast<std::size_t>(argc)};
   auto firstArgument = std::size_t{1};
   auto profile = bte::data::SnapshotProfile::vendorExtendedHours;
-  if (arguments.size() > firstArgument &&
-      std::string_view{arguments[firstArgument]} == "--profile") {
+  std::size_t rowsPerSegment = 512;
+  while (arguments.size() > firstArgument &&
+         std::string_view{arguments[firstArgument]}.starts_with("--")) {
     if (arguments.size() <= firstArgument + 1) {
       std::cerr << usage << '\n';
       return 2;
     }
-    const auto parsedProfile = bte::data::parseSnapshotProfile(
-        std::string_view{arguments[firstArgument + 1]});
-    if (!parsedProfile.has_value()) {
-      std::cerr << "Unsupported snapshot profile: "
-                << arguments[firstArgument + 1] << '\n';
+    const std::string_view option{arguments[firstArgument]};
+    const std::string_view value{arguments[firstArgument + 1]};
+    if (option == "--profile") {
+      const auto parsed = bte::data::parseSnapshotProfile(value);
+      if (!parsed.has_value()) {
+        std::cerr << "Unsupported snapshot profile\n";
+        return 2;
+      }
+      profile = parsed.value();
+    } else if (option == "--rows-per-segment") {
+      const auto parsed = std::from_chars(
+          value.data(), value.data() + value.size(), rowsPerSegment);
+      if (parsed.ec != std::errc{} ||
+          parsed.ptr != value.data() + value.size() || rowsPerSegment == 0 ||
+          rowsPerSegment > 65'536) {
+        std::cerr << "Invalid rows-per-segment\n";
+        return 2;
+      }
+    } else {
+      std::cerr << usage << '\n';
       return 2;
     }
-    profile = parsedProfile.value();
     firstArgument += 2;
   }
   if (arguments.size() < firstArgument + 5) {
@@ -59,6 +75,7 @@ int run(const int argc, char **argv) {
       .sourceDirectory = std::filesystem::path{arguments[firstArgument]},
       .storeDirectory = std::filesystem::path{arguments[firstArgument + 1]},
       .symbols = std::move(symbols),
+      .rowsPerSegment = rowsPerSegment,
       .calendarHash = arguments[firstArgument + 2],
       .splitManifestHash = arguments[firstArgument + 3],
       .profile = profile,

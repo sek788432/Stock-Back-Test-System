@@ -963,6 +963,9 @@ struct BacktestTab::RunState final {
   std::shared_ptr<ExecutionSlot> executionSlot;
   const void *slotOwner = nullptr;
   bool dataSourceReady = true;
+  std::optional<bindings::PersistedBacktestStorage> applicationStorage;
+  std::string snapshotId;
+  std::size_t snapshotGeneration = 0;
   SelectableConditionControls conditionControls;
   BacktestFillModel *fillModel = nullptr;
 };
@@ -981,8 +984,12 @@ VerificationResult runPersistedVerification(
     const bindings::BacktestConfiguration &configuration,
     const core::CancellationToken &cancellation,
     const bindings::PythonVerificationProgressObserver &observe) {
+  auto selectedStorage = storage;
+  if (!configuration.snapshotId.empty()) {
+    selectedStorage.snapshotId = configuration.snapshotId;
+  }
   return bindings::verifyPersistedPythonBacktestConfiguration(
-      configuration, storage, workerPaths.resourcesRoot,
+      configuration, selectedStorage, workerPaths.resourcesRoot,
       workerPaths.workerBootstrapPath, observe, cancellation);
 }
 
@@ -1016,8 +1023,12 @@ BacktestResult
 runConfigured(const bindings::PersistedBacktestStorage &storage,
               const bindings::BacktestConfiguration &configuration,
               const core::CancellationToken &cancellation) {
-  return bindings::runPersistedBacktestConfiguration(configuration, storage,
-                                                     cancellation);
+  auto selectedStorage = storage;
+  if (!configuration.snapshotId.empty()) {
+    selectedStorage.snapshotId = configuration.snapshotId;
+  }
+  return bindings::runPersistedBacktestConfiguration(
+      configuration, selectedStorage, cancellation);
 }
 
 struct DraftActionWidgets final {
@@ -1410,6 +1421,8 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
       std::bind_front(bindings::publishBacktestDraft, storage),
       std::bind_front(bindings::listBacktestDraftCatalog, storage),
       std::bind_front(bindings::discardBacktestDraft, storage), parent);
+  tab->runState_->applicationStorage = storage;
+  tab->runState_->snapshotId = storage.snapshotId;
   auto applicationPath = std::filesystem::path{
       QCoreApplication::applicationDirPath().toStdU16String()};
   auto resources = applicationPath / "Resources";
@@ -1454,6 +1467,9 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
       tab.get(),
       [tabPointer = tab.get(), sourceWatcher, run, verify, symbol,
        sourceStatus] {
+        if (tabPointer->runState_->snapshotGeneration != 0) {
+          return;
+        }
         const auto result = sourceWatcher->result();
         if (!result.ok()) {
           setLabelText(
@@ -1484,7 +1500,8 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
             static_cast<bool>(tabPointer->runState_->verificationRunner));
         setLabelText(
             sourceStatus,
-            QObject::tr("Verified %1 — %2 symbols, %3 hourly bars")
+            QObject::tr("Verified snapshot manifest %1 — %2 symbols, %3 hourly "
+                        "bars; selected data is validated at run time")
                 .arg(QString::fromStdString(summary.snapshotId.substr(0, 8)))
                 .arg(summary.symbols.size())
                 .arg(static_cast<qulonglong>(summary.barCount)));
@@ -1495,6 +1512,72 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
       &detail::loadSnapshotSummaryWithoutExceptions);
   sourceWatcher->setFuture(QtConcurrent::run(snapshotSummaryLoader, storage));
   return tab;
+}
+
+void BacktestTab::setDataSnapshot(const QString &snapshotId) {
+  if (!runState_->applicationStorage.has_value()) {
+    emit dataSnapshotApplied(snapshotId, false);
+    return;
+  }
+  auto storage = *runState_->applicationStorage;
+  storage.snapshotId = snapshotId.toStdString();
+  const auto generation = ++runState_->snapshotGeneration;
+  using SnapshotSummaryResult =
+      core::Result<bindings::BacktestDataSnapshotSummary>;
+  auto *watcher =
+      std::make_unique<QFutureWatcher<SnapshotSummaryResult>>(this).release();
+  QObject::connect(
+      watcher, &QFutureWatcher<SnapshotSummaryResult>::finished, this,
+      [this, watcher, generation, snapshotId, storage] {
+        const auto result = watcher->result();
+        watcher->deleteLater();
+        if (generation != runState_->snapshotGeneration) {
+          emit dataSnapshotApplied(snapshotId, false);
+          return;
+        }
+        if (!result.ok() || result.value().symbols.empty() ||
+            result.value().barCount == 0U) {
+          emit dataSnapshotApplied(snapshotId, false);
+          return;
+        }
+        auto *symbol = findChild<QComboBox *>("backtestSymbolCombo");
+        const auto selected = symbol->currentText();
+        {
+          symbol->clear();
+          for (const auto &item : result.value().symbols) {
+            symbol->addItem(QString::fromStdString(item));
+          }
+          const auto index = symbol->findText(selected);
+          if (index >= 0) {
+            symbol->setCurrentIndex(index);
+          }
+        }
+        runState_->snapshotId = storage.snapshotId;
+        runState_->applicationStorage = storage;
+        runState_->dataSourceReady = true;
+        auto *run = findChild<QPushButton *>("backtestRunButton");
+        run->setProperty("dataSourceReady", true);
+        run->setEnabled(true);
+        auto *verify =
+            findChild<QPushButton *>("backtestVerifyReproducibilityButton");
+        verify->setEnabled(
+            findChild<QComboBox *>("backtestStrategyCombo")->currentIndex() ==
+                2 &&
+            static_cast<bool>(runState_->verificationRunner));
+        setLabelText(
+            findChild<QLabel *>("backtestSourceStatusLabel"),
+            tr("Verified snapshot manifest %1 — %2 symbols, %3 hourly bars; "
+               "selected data is validated at run time")
+                .arg(snapshotId.left(8))
+                .arg(result.value().symbols.size())
+                .arg(static_cast<qulonglong>(result.value().barCount)));
+        emit dataSnapshotApplied(snapshotId, true);
+      });
+  using SnapshotSummaryLoader = detail::SnapshotSummaryResult (*)(
+      const bindings::PersistedBacktestStorage &) noexcept;
+  const auto loader = static_cast<SnapshotSummaryLoader>(
+      &detail::loadSnapshotSummaryWithoutExceptions);
+  watcher->setFuture(QtConcurrent::run(loader, storage));
 }
 
 BacktestTab::BacktestTab(BacktestRunner runner, QWidget *parent)
@@ -2307,6 +2390,7 @@ BacktestTab::backtestConfigurationFromWidgets() const {
       .initialCapital = capital->value(),
       .quantityShares = quantity->value(),
       .selectableStrategy = {},
+      .snapshotId = runState_->snapshotId,
   };
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
 

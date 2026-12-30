@@ -78,6 +78,19 @@ run the same Strategy draft save guard as closing the window.
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
+### 2.0 Local market data status
+
+When a local DuckDB and updater environment are configured, the app starts an
+update process in the background and schedules another attempt hourly. A status
+bar reports progress and **Data Gaps** lists per-symbol unverified history and
+intervals; an absent hour can also mean a closed market or no trades. A newly
+published mixed snapshot is adopted only after the shared Backtest/Trading
+execution slot becomes free. Each started operation keeps its captured snapshot
+ID. Selected Data Segments are validated at run time. Simulated Trading shows a
+persistent research warning when the selected mixed snapshot includes the Yahoo
+fallback contract. The Market Monitor remains a separate manual WebSocket
+preview and does not write quotes to DuckDB.
+
 ### 2.1 Script tab
 
 The first Python milestone is a focused editor and one recoverable draft, not a
@@ -460,7 +473,7 @@ buffer limit, 200-line diagnostics log).
 - **Distinct dual-track presentation:** WSS preview ticks (`is_final_ohlcv:
   false`) populate price, colorized signed change/percent, session, day volume,
   and compact UTC receipt time separately from HTTP OHLCV bars (`is_final_ohlcv:
-  true`, `bar_interval: "1h" | "1m"`), which adapt column headers (`1h` / `1m`),
+  false`, `bar_interval: "1h" | "1m"`), whose finality is unverified; they adapt column headers (`1h` / `1m`),
   render missing volume/OHLC as `N/A`, and show symbol identity plus local
   `new`/`revised` change markers. Full ISO-8601 timestamps stay in cell
   tooltips. Per-symbol HTTP failures aggregate cleanly across requested symbols

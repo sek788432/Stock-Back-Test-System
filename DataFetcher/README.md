@@ -1,6 +1,6 @@
 # DataFetcher
 
-Python tooling that fetches Databento and Yahoo Finance OHLCV history into an identity-separated DuckDB store and exports CSV snapshots. This module is the **only writer** to `StockData/MarketData.duckdb`. The database is a developer ingestion/verification store; the V1 release design builds an immutable snapshot from approved extracted CSV inputs. Yahoo data is developer-only, regular-session, hourly, and has unknown split-adjustment provenance. Yahoo output is eligible only for explicitly warned local research snapshots and backtests; it is not cleared for redistribution.
+Python tooling that fetches Databento and Yahoo Finance OHLCV history into an identity-separated DuckDB store and exports CSV snapshots. This module is the **only writer** to `StockData/MarketData.duckdb`. The database is a developer ingestion/verification store; the V1 release design builds an immutable snapshot from approved extracted CSV inputs. Yahoo data is developer-only and has unknown split-adjustment provenance. Native Yahoo hourly downloads cover the regular session; the local gap updater separately aggregates complete minute data to aligned UTC hours. Yahoo output is eligible only for explicitly warned local research snapshots and backtests; it is not cleared for redistribution.
 
 For the system architecture, see [`Docs/Specs/`](../Docs/Specs/README.md) (in
 particular [`DataLayer.md`](../Docs/Specs/DataLayer.md)).
@@ -18,7 +18,7 @@ particular [`DataLayer.md`](../Docs/Specs/DataLayer.md)).
 
 The fetch scripts locate the **project root** by walking upward from `DataFetcher/` until they find **`StockData/Symbols.txt`**, or use **`STOCK_REPO_ROOT`** (see below).
 
-Bar interval for **Databento** must be a **native Databento schema** (`ohlcv-1s`, **`ohlcv-1m`**, **`ohlcv-1h`**, `ohlcv-1d`, `ohlcv-eod`; there is no **`ohlcv-30min`**). Configure its schema and time range via CLI flags or env vars (**`--schema-name` / `SCHEMA_NAME`**, **`--start-ts` / `START_TS`**, **`--end-ts` / `END_TS`**). The default end timestamp is fixed (see `DEFAULT_END_TS` in **`FetchDatabento.py`**); bump it or pass **`--end-ts`** to extend the window. For 30-minute bars, fetch finer data (e.g. `ohlcv-1m`) and resample in pandas. Yahoo acquisition is hourly only. The DuckDB table **`hourlyBars`** keeps a legacy name; each stored row is keyed by symbol, UTC timestamp, provider, timeframe, session, and adjustment basis.
+Bar interval for **Databento** must be a **native Databento schema** (`ohlcv-1s`, **`ohlcv-1m`**, **`ohlcv-1h`**, `ohlcv-1d`, `ohlcv-eod`; there is no **`ohlcv-30min`**). Configure its schema and time range via CLI flags or env vars (**`--schema-name` / `SCHEMA_NAME`**, **`--start-ts` / `START_TS`**, **`--end-ts` / `END_TS`**). The default end timestamp is fixed (see `DEFAULT_END_TS` in **`FetchDatabento.py`**); bump it or pass **`--end-ts`** to extend the window. For 30-minute bars, fetch finer data (e.g. `ohlcv-1m`) and resample in pandas. The DuckDB table **`hourlyBars`** keeps a legacy name; each stored row is keyed by symbol, UTC timestamp, provider, timeframe, session, and adjustment basis.
 
 ---
 
@@ -257,6 +257,48 @@ python3 DataFetcher/YahooDualTrackMonitor.py --help
 
 ---
 
+## Local DuckDB update and mixed snapshots
+
+The desktop app invokes `python -m DataFetcher.YahooMarketUpdate` in a separate
+configured Python environment. It uses an OS-owned per-database updater lock,
+publishes a baseline snapshot, and processes the existing Databento hourly symbol
+universe. Absent closed UTC-hour windows are requested in at most seven-day
+chunks within a recent 29-day window. Requests are paced and a Yahoo rate-limit
+response stops further network requests for that cycle. The most recent two
+closed hours are processed for all symbols and published before older gaps.
+Existing Databento and Yahoo bars are never overwritten by the gap-fill path.
+Recent unresolved hours are deferred for one hour; older provider errors are
+retried after six hours and older unverified hours after seven days.
+
+Only a complete set of 60 unique validated minutes with positive known volume
+is aggregated. Missing minutes, provider errors, unknown volume, and open hours
+are not fabricated. `yahooUnresolvedHours` records unverified hours and
+`yahooHistoricalCoverage` retains initial historic bounds; these can include
+market closures or no-trade periods. Old data outside the recent window is not
+claimed complete. **Data Gaps** displays these bounds and intervals.
+
+The mixed exporter reads the selected DuckDB rows in one transaction, prefers
+Databento at overlapping UTC-hour timestamps, and writes hash-bound source
+files to a temporary directory. The snapshot builder validates complete source
+identity and uses version-2 segments containing each bar's provider. The app
+adopts new snapshots only between execution sessions. A verified unchanged
+source manifest and segment hashes allow an existing snapshot to be reused;
+`CurrentMixedSnapshot` changes atomically after successful publication.
+
+For isolated testing, pass explicit paths to a **copy** of a database and a
+scratch store. This command changes the database named by `--db-path`:
+
+```sh
+Output/MarketDataVenv/bin/python -m DataFetcher.YahooMarketUpdate \
+  --db-path /path/to/database-copy.duckdb \
+  --snapshot-store /path/to/scratch-data \
+  --snapshot-builder /path/to/bte_snapshot_builder
+```
+
+Yahoo adjustment and volume basis, provider finality, calendar completeness,
+and redistribution rights are not verified. The WebSocket preview is not
+persisted as bar data. Public-release requirements remain separate.
+
 ## Dual-track Yahoo research monitor (WSS preview + 1h/1m HTTP OHLCV)
 
 **Developer-only research tooling; not V1 release runtime data, no DuckDB writes,
@@ -285,12 +327,12 @@ Each line emitted by `YahooDualTrackMonitor.py` declares `event_type` and `track
   live preview tick from Yahoo WebSocket. Not authoritative OHLCV and not a
   verified exchange-wide trade feed; `provider_timestamp_unit` remains
   `"unknown"`.
-- `event_type: "http_1m_bar"` (also accepted as `"http_bar"`), `track: "http_1m"`, `bar_interval: "1h" | "1m"`, `is_final_ohlcv: true` —
+- `event_type: "http_1m_bar"` (also accepted as `"http_bar"`), `track: "http_1m"`, `bar_interval: "1h" | "1m"`, `is_final_ohlcv: false` —
   `yfinance`-normalized HTTP OHLCV bar snapshot (`1h` default to align with the
   hourly research pipeline and avoid Yahoo's ~16-minute `1m` chart gap; `1m`
   selectable via `--bar-interval 1m`). `yfinance 1.8.0` imputes missing volume
   as `0`, so normalized `0` is emitted as `null`; upstream duplicate drops are
-  unobservable. `interval_provenance` and `status` remain `"unknown"`; `change`
+  unobservable. Finality is unverified, including for the current interval. `interval_provenance` and `status` remain `"unknown"`; `change`
   is `"new"` or `"revised"` from local LRU comparison, not provider finality.
 - `event_type: "track_status"`, `track: "wss" | "http_1m" | "monitor"` —
   lifecycle, retry, `stale`, `degraded`, and `exhausted` states (carrying

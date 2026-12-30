@@ -430,8 +430,9 @@ preparePythonBacktest(const BacktestConfiguration &configuration,
   if (!runtime.ok()) {
     return runtime.error();
   }
-  auto reader = data::ReleaseSnapshotReader::open(
-      storage.dataStore, storage.snapshotId, cancellation);
+  auto reader = data::ReleaseSnapshotReader::openForSymbols(
+      storage.dataStore, storage.snapshotId,
+      {configuration.symbol.toStdString()}, cancellation);
   if (!reader.ok()) {
     return reader.error();
   }
@@ -506,8 +507,8 @@ loadPythonWarmupBars(const PythonWarmupRequest &request,
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Python Strategy warm-up range is invalid");
   }
-  auto reader =
-      data::ReleaseSnapshotReader::open(dataStore, snapshotId, cancellation);
+  auto reader = data::ReleaseSnapshotReader::openForSymbols(
+      dataStore, snapshotId, {symbol}, cancellation);
   if (!reader.ok()) {
     return reader.error();
   }
@@ -654,8 +655,9 @@ preparePersistedBacktestData(const BacktestConfiguration &configuration,
   if (!capital.ok()) {
     return capital.error();
   }
-  auto reader = data::ReleaseSnapshotReader::open(
-      storage.dataStore, storage.snapshotId, cancellation);
+  auto reader = data::ReleaseSnapshotReader::openForSymbols(
+      storage.dataStore, storage.snapshotId,
+      {configuration.symbol.toStdString()}, cancellation);
   if (!reader.ok()) {
     return reader.error();
   }
@@ -858,8 +860,8 @@ loadBacktestDataSnapshotSummary(const std::filesystem::path &dataStore,
                                 const std::string &snapshotId,
                                 const core::CancellationToken &cancellation) {
   try {
-    auto reader =
-        data::ReleaseSnapshotReader::open(dataStore, snapshotId, cancellation);
+    auto reader = data::ReleaseSnapshotReader::openForSymbols(
+        dataStore, snapshotId, {}, cancellation);
     if (!reader.ok()) {
       return reader.error();
     }

@@ -3,12 +3,16 @@ if(APPLE)
     stockBacktester
     MACOSX_BUNDLE
       MainWindow.cpp
+      MarketUpdateController.cpp
+      MarketUpdateController.h
       main.cpp)
 else()
   add_executable(
     stockBacktester
     WIN32
       MainWindow.cpp
+      MarketUpdateController.cpp
+      MarketUpdateController.h
       main.cpp)
 endif()
 

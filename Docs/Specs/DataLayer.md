@@ -111,9 +111,10 @@ The boundary has these consequences:
    prices have unknown adjustment basis, and a later split may affect historic
    prices even when no split occurs in the backtest window. Local research does
    not grant redistribution rights.
-6. Updating DuckDB alone cannot change application or release inputs. A change
-   becomes a candidate V1 input only after re-extraction, validation, review,
-   and inclusion of the resulting CSV revision.
+6. Updating DuckDB alone cannot change public-release inputs. Local research
+   snapshots may be rebuilt from the user-owned database by the updater below;
+   public V1 inputs still require re-extraction, validation, review, and
+   inclusion of the resulting CSV revision.
 
 The Release Snapshot builder uses the canonical symbol stored in each validated
 row; an extract filename is transport metadata and cannot define snapshot
@@ -127,13 +128,51 @@ requested symbols that resolve to one CSV and rejects row-symbol mismatches.
 | Source | Role | Release runtime authority |
 |---|---|---|
 | Databento | Upstream developer acquisition source | No |
-| Yahoo Finance via `yfinance` | Developer-only regular-session hourly history source and standalone dual-track research monitor (WSS preview + 1h default / optional 1m HTTP poll, never written to DuckDB or snapshots) | No |
+| Yahoo Finance via `yfinance` | Local research source: regular-session hourly history, separately aggregated minute fallback, and standalone WSS/HTTP preview. The preview itself is not written to DuckDB. | No |
 | `DataFetcher/` | Developer-only ingestion, validation, and extraction pipeline | No |
-| `StockData/MarketData.duckdb` | Mutable developer store owned by Python | No |
+| `StockData/MarketData.duckdb` | Mutable, user-owned local store written by the Python updater | No |
 | `StockData/Extracted` | Tracked input to the release snapshot build | Build input only |
 | Release Snapshot | Immutable, validated, versioned application dataset | Yes |
 
-C++ must never write the DuckDB file. V1 users cannot select an arbitrary database, import pricing data, or provide provider credentials. Database integration is deferred.
+C++ never writes the DuckDB file directly. The local user-owned updater described below is separate from V1 release data and writes through its Python process; the V1 public-release pipeline remains unchanged.
+
+### 2.0 Local automatic research updates
+
+The desktop launcher configures a local background Python updater when the
+user-owned `StockData/MarketData.duckdb` exists. It publishes a baseline
+immutable snapshot, updates the existing Databento symbol universe, and runs
+again hourly while the app is open. A process lock prevents overlapping updater
+instances. Existing Databento and Yahoo rows are not overwritten by gap fills;
+requests cover only UTC-hour windows with no aligned stored row. Each Yahoo
+request is bounded to seven days. The recent scan covers at most 29 days because
+Yahoo minute availability is limited; old history and intervals outside that
+window are retained as unverified. This is local research data, not a public
+release input.
+
+Yahoo 1-minute input must match its symbol and requested granularity. Exactly 60
+unique UTC minutes with finite valid OHLC and positive known volume are required
+to create a closed UTC-hour bar. Zero normalized volume is rejected because the
+provider adapter can impute missing volume as zero. Incomplete periods, provider
+errors, and expired unverified hours remain recorded in `yahooUnresolvedHours`;
+`yahooHistoricalCoverage` preserves the initial unverified historical bounds.
+These intervals can include market closures or no-trade periods and are not
+proof that a trade occurred. The UI lists them as unverified.
+
+The `mixedAlignedHourly` profile requires hash-bound source CSV declarations,
+exact UTC-hour timestamps, and `(databento, ohlcv-1h, all, raw)` or `(yahoo,
+ohlcv-1h, all, unknown)` row identity. Version-2 segments encode the provider
+for each row and hash it with the OHLCV values. The snapshot manifest binds the
+input manifest hash, segment size, warnings, and segment identities. A run
+captures one immutable selection, so later store updates cannot change an
+existing Backtest or Simulated Trading session. Snapshot manifest summaries
+validate the manifest; selected symbols' segments are validated when opened.
+Unchanged input snapshots may be reused only after the manifest and each segment
+hash are checked. The saved pointer is atomically replaced after publication.
+
+The local updater uses a separately installed Python environment; it does not
+modify the managed Strategy runtime. Yahoo WebSocket quotes remain ephemeral
+preview values. Yahoo price, volume, split, and finality semantics are not
+certified; the persistent research warning is not a market-data quality claim.
 
 ### 2.1 Seven-column source manifest
 
@@ -257,19 +296,13 @@ The builder also prints it to stderr, leaving the snapshot ID alone on stdout.
 A declared `raw` value is rejected: it is not proof of adjustment or coverage.
 Yahoo snapshots remain unsuitable for public redistribution.
 
-When no existing `BTE_DATA_STORE`/`BTE_DATA_SNAPSHOT_ID` pair is supplied, the
-root `Launch.sh` developer workflow invokes `bte_snapshot_builder` before
-starting the application and selects the resulting snapshot through environment
-configuration. This is a separate build-time process, not runtime CSV fallback:
-the application remains read-only with respect to market data. That generated
-local snapshot is limited to the three symbols currently offered by the UI and
-uses the SHA-256 digest of empty content to state that calendar and split
-manifests are unavailable. Such a snapshot does not satisfy corporate-action
-requirements for a corporate-action-safe Yahoo backtest; explicit warned
-research remains possible without claiming that safety. If both variables identify a valid existing
-snapshot, the launcher uses it without rebuilding. The generated local
-snapshot is not redistribution-cleared release data and cannot satisfy the
-release gates below.
+When no existing `BTE_DATA_STORE`/`BTE_DATA_SNAPSHOT_ID` pair is supplied,
+`Launch.sh` uses a previously published `CurrentMixedSnapshot` if the local
+DuckDB exists, or starts without a selection until the background updater
+publishes one. Without a local DuckDB it builds the tracked developer CSV
+snapshot. An explicitly supplied valid store and ID pair remains supported.
+These local snapshots use the empty-content SHA-256 for unavailable calendar
+and split manifests and do not satisfy public-release gates.
 
 ## 4. Release reader contract
 
@@ -353,6 +386,15 @@ microshares, in that order. Rows are strictly ascending by timestamp. A row
 outside the header's UTC year, a duplicate/nonascending timestamp, invalid
 UTF-8, an invalid OHLCV value, trailing bytes, or a count/length mismatch makes
 the segment invalid.
+
+The implemented local `mixedAlignedHourly` segment format is distinct from the
+planned schema above: it uses ASCII `BTEDATA1`, an unsigned 64-bit version `2`,
+a length-prefixed symbol, unsigned 64-bit row count, and seven unsigned or
+signed 64-bit big-endian fields per row. The first six carry the existing
+millisecond/OHLCV values; the last is provider `1` for Databento or `2` for
+Yahoo. Version-1 segments retain their original six-field encoding and do not
+claim per-row source identity. The segment hash includes the version and every
+provider value.
 
 The segment ID is lowercase hexadecimal SHA-256 over the complete byte stream,
 including the domain separator and header. Paths, compression, archive

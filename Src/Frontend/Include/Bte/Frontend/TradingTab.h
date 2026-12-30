@@ -44,6 +44,7 @@ public:
 
   void setSymbolModel(QAbstractItemModel *model);
   void setSelectedSymbol(const QString &symbol);
+  void setDataSnapshot(const QString &snapshotId);
   void setExecutionSlot(std::shared_ptr<ExecutionSlot> slot);
   [[nodiscard]] bool prepareForShutdown();
 

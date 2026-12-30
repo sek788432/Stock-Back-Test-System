@@ -23,6 +23,12 @@ in [`EngineReplayPnL.md`](EngineReplayPnL.md).
 
 The UI, README, release notes, and screenshots must preserve these distinctions.
 
+Local Backtest and Simulated Trading may also use the user-owned DuckDB-derived
+`mixedAlignedHourly` research snapshot. Provider identity is retained per bar
+in immutable segments, and Yahoo fallback adjustment and completeness are
+unverified. New snapshots are adopted between operations; existing results and
+sessions retain their original selection. This does not replace release data.
+
 ## Application navigation
 
 The accepted product has separate **Script**, **Backtest**, **Trading**,

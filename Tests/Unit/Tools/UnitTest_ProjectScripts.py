@@ -279,6 +279,53 @@ class ProjectScriptsTest(unittest.TestCase):
             ],
         )
 
+    def test_launch_configures_background_market_updater_when_database_exists(self) -> None:
+        script = self.copy_script("Launch.sh")
+        self.install_fake_command("cmake", 'printf "cmake %s\\n" "$*" >> "$BTE_SCRIPT_TEST_LOG"\n')
+        self.install_fake_snapshot_builder()
+        database = self.root / "StockData/MarketData.duckdb"
+        database.parent.mkdir(parents=True)
+        database.touch()
+        python = self.root / "Output/MarketDataVenv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        python.chmod(python.stat().st_mode | stat.S_IXUSR)
+        app = self.root / "Output/qt-dev/Src/App/stockBacktester"
+        app.parent.mkdir(parents=True)
+        app.write_text('#!/bin/sh\nprintf "update=%s|%s|%s|%s snapshot=%s\\n" "$BTE_MARKET_UPDATE_PYTHON" "$BTE_MARKET_UPDATE_ROOT" "$BTE_MARKET_UPDATE_DB" "$BTE_MARKET_UPDATE_BUILDER" "$BTE_DATA_SNAPSHOT_ID" >> "$BTE_SCRIPT_TEST_LOG"\n', encoding="utf-8")
+        app.chmod(app.stat().st_mode | stat.S_IXUSR)
+        result = self.run_script(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"update={python}|{self.root}|{database}|{self.root / 'Output/qt-dev/Src/Backend/Data/bte_snapshot_builder'}", self.logged_commands()[-1])
+        self.assertTrue(self.logged_commands()[-1].endswith(" snapshot="))
+        self.assertFalse(any(line.startswith("snapshot-builder ") for line in self.logged_commands()))
+
+    def test_launch_reuses_database_snapshot_pointer_and_rejects_invalid_pointer(self) -> None:
+        script = self.copy_script("Launch.sh")
+        self.install_fake_command("cmake", 'printf "cmake %s\\n" "$*" >> "$BTE_SCRIPT_TEST_LOG"\n')
+        self.install_fake_snapshot_builder()
+        database = self.root / "StockData/MarketData.duckdb"
+        database.parent.mkdir(parents=True)
+        database.touch()
+        store = self.root / "Output/DevData"
+        snapshot_id = "b" * 64
+        manifest = store / "Snapshots" / snapshot_id / "Manifest.btesnapshot"
+        manifest.parent.mkdir(parents=True)
+        manifest.touch()
+        pointer = store / "CurrentMixedSnapshot"
+        pointer.write_text(snapshot_id + "\n", encoding="ascii")
+        app = self.root / "Output/qt-dev/Src/App/stockBacktester"
+        app.parent.mkdir(parents=True)
+        app.write_text('#!/bin/sh\nprintf "snapshot=%s\\n" "$BTE_DATA_SNAPSHOT_ID" >> "$BTE_SCRIPT_TEST_LOG"\n', encoding="utf-8")
+        app.chmod(app.stat().st_mode | stat.S_IXUSR)
+        result = self.run_script(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.logged_commands()[-1], f"snapshot={snapshot_id}")
+        pointer.write_text("invalid", encoding="ascii")
+        result = self.run_script(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.logged_commands()[-1], "snapshot=")
+
     def test_launch_reports_checkout_build_and_snapshot_identity(self) -> None:
         script = self.copy_script("Launch.sh")
         self.install_fake_command("cmake", 'printf "cmake %s\\n" "$*" >> "$BTE_SCRIPT_TEST_LOG"\n')
