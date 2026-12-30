@@ -249,6 +249,7 @@ protected:
         .initialCapital = 2'000.0,
         .quantityShares = 10,
         .selectableStrategy = plan,
+        .snapshotId = {},
     };
     const auto storage = bte::bindings::PersistedBacktestStorage{
         .resultStore = root_ / "Results",
@@ -302,6 +303,7 @@ protected:
         .initialCapital = 2'000.0,
         .quantityShares = 10,
         .selectableStrategy = plan,
+        .snapshotId = {},
     };
     const auto storage = bte::bindings::PersistedBacktestStorage{
         .resultStore = root_ / "Results",
@@ -349,6 +351,7 @@ TEST_F(ReplayBacktestDeterminism,
       .initialCapital = 2'000.0,
       .quantityShares = 10,
       .selectableStrategy = {},
+      .snapshotId = {},
   };
   const auto storage = bte::bindings::PersistedBacktestStorage{
       .resultStore = root_ / "Results",
