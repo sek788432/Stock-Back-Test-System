@@ -220,6 +220,7 @@ void BacktestSessionVmTest::configuredRunPreservesDataSourceError() {
       .initialCapital = 1'000.0,
       .quantityShares = 1,
       .selectableStrategy = {},
+      .snapshotId = {},
   });
 
   QVERIFY(!result.ok());
@@ -303,6 +304,7 @@ void BacktestSessionVmTest::persistedRunPreservesHistoryLookupCancellation() {
       .initialCapital = 1'000.0,
       .quantityShares = 1,
       .selectableStrategy = plan,
+      .snapshotId = {},
   };
 
   bte::data::testing::failSnapshotAt(
@@ -362,6 +364,7 @@ void BacktestSessionVmTest::
       .initialCapital = 1'000.0,
       .quantityShares = 1,
       .selectableStrategy = plan,
+      .snapshotId = {},
   };
 
   const auto result =
@@ -411,6 +414,7 @@ void BacktestSessionVmTest::persistedRunRejectsAnEmptySnapshotSelection() {
       .initialCapital = 1'000.0,
       .quantityShares = 1,
       .selectableStrategy = {},
+      .snapshotId = {},
   };
 
   const auto result =
@@ -466,6 +470,7 @@ void BacktestSessionVmTest::
       .initialCapital = 1'000.0,
       .quantityShares = 1,
       .selectableStrategy = plan,
+      .snapshotId = {},
   };
 
   bte::data::testing::failSnapshotAt(
@@ -508,7 +513,8 @@ void BacktestSessionVmTest::persistedRunKeepsExactHighPriceSnapshotBars() {
        .endDate = QDate{2024, 1, 2},
        .initialCapital = 20'000'000.0,
        .quantityShares = 1,
-       .selectableStrategy = {}},
+       .selectableStrategy = {},
+       .snapshotId = {}},
       {.resultStore = root / "Results",
        .dataStore = root / "Data",
        .snapshotId = built.value().snapshotId,
@@ -636,6 +642,7 @@ void BacktestSessionVmTest::configuredRunComposesTrackedDataAndEngine() {
       .initialCapital = 100'000.0,
       .quantityShares = 7,
       .selectableStrategy = {},
+      .snapshotId = {},
   });
 
   QVERIFY(result.ok());
@@ -678,6 +685,7 @@ void BacktestSessionVmTest::
               .canonicalParametersJson = R"({"quantity":1})",
               .sourceConsentGranted = true,
           },
+      .snapshotId = {},
   };
 
   const auto result =
@@ -714,6 +722,7 @@ void BacktestSessionVmTest::
         .quantityShares = 1,
         .selectableStrategy = {},
         .pythonStrategy = validStrategy,
+        .snapshotId = {},
     };
   };
   const auto resourcesRoot = root / "MissingRuntime";
@@ -991,6 +1000,7 @@ def create_strategy(params):
                   R"({"fast_period":1,"quantity":1,"slow_period":2})",
               .sourceConsentGranted = true,
           },
+      .snapshotId = {},
   };
 
   auto unavailableSnapshotStorage = storage;
