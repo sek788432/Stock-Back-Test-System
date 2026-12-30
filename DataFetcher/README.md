@@ -269,6 +269,9 @@ closed hours are processed for all symbols and published before older gaps.
 Existing Databento and Yahoo bars are never overwritten by the gap-fill path.
 Recent unresolved hours are deferred for one hour; older provider errors are
 retried after six hours and older unverified hours after seven days.
+Each update phase keeps a shared DuckDB connection open while committing
+individual windows, avoiding a checkpoint and small storage blocks for every
+symbol. The connection closes before snapshot export and on failure.
 
 Only a complete set of 60 unique validated minutes with positive known volume
 is aggregated. Missing minutes, provider errors, unknown volume, and open hours

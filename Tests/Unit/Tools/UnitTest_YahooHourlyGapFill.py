@@ -253,6 +253,30 @@ class GapSyncTest(unittest.TestCase):
 
 @unittest.skipUnless(HAS_DEPENDENCIES, 'DataFetcher dependencies are not installed')
 class BackgroundUpdateTest(unittest.TestCase):
+    def test_interrupted_progress_closes_update_session_and_keeps_recorded_gaps(self):
+        import tempfile
+        from pathlib import Path
+        import duckdb
+        from DataFetcher.MarketDataStore import databentoIdentity, saveBarsToDuckdb
+        from DataFetcher.YahooHourlyGapFill import run_incremental_update
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / 'market.duckdb')
+            now = pd.Timestamp('2026-12-29T12:30:00Z')
+            start = now.floor('h') - pd.Timedelta('1d')
+            frame = pd.DataFrame({'symbol': ['AAPL'], 'ts': [start], 'open': [10.], 'high': [12.],
+                                  'low': [9.], 'close': [11.], 'volume': [100.]})
+            saveBarsToDuckdb(frame, database, databentoIdentity('ohlcv-1h'))
+            def empty(symbol, begin, end):
+                return pd.DataFrame(index=pd.DatetimeIndex([], tz='UTC'))
+            def fail_progress(item):
+                raise RuntimeError('stop progress')
+            with self.assertRaisesRegex(RuntimeError, 'stop progress'):
+                run_incremental_update(database, now, empty, fail_progress)
+            with duckdb.connect(database, read_only=True) as connection:
+                self.assertGreater(connection.execute('select count(*) from yahooUnresolvedHours').fetchone()[0], 0)
+                self.assertEqual(connection.execute("select count(*) from hourlyBars where source='databento'").fetchone()[0], 1)
+
     def test_updates_each_existing_symbol_and_remembers_older_unverified_range(self):
         import tempfile
         from pathlib import Path
@@ -287,6 +311,8 @@ class BackgroundUpdateTest(unittest.TestCase):
             with duckdb.connect(database, read_only=True) as connection:
                 self.assertEqual(connection.execute('select count(*) from yahooHistoricalCoverage').fetchone()[0], 2)
                 self.assertGreater(connection.execute('select count(*) from yahooUnresolvedHours').fetchone()[0], 0)
+                groups = connection.execute("select count(distinct row_group_id) from pragma_storage_info('yahooUnresolvedHours')").fetchone()[0]
+                self.assertLessEqual(groups, 8)
             run_incremental_update(database, now, provider)
             self.assertEqual(len(calls), 12)
 

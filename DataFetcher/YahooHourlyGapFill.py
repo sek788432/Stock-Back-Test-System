@@ -1,10 +1,38 @@
 """Conservatively aggregate complete Yahoo minute observations into UTC hours."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
 _COLUMNS = ['symbol', 'ts', 'open', 'high', 'low', 'close', 'volume']
+_update_connection = ContextVar('hourly_update_connection', default=None)
+
+
+def _connect(db_path, *, read_only=False):
+    import duckdb
+
+    current = _update_connection.get()
+    if current is not None and current[0] == Path(db_path).resolve():
+        return current[1].cursor()
+    return duckdb.connect(db_path, read_only=read_only)
+
+
+@contextmanager
+def _update_session(db_path):
+    import duckdb
+
+    resolved = Path(db_path).resolve()
+    connection = duckdb.connect(db_path)
+    token = _update_connection.set((resolved, connection))
+    try:
+        yield
+    finally:
+        _update_connection.reset(token)
+        connection.close()
 
 
 def aggregate_complete_hours(frame: pd.DataFrame, symbol: str, observed_at: pd.Timestamp) -> pd.DataFrame:
@@ -44,7 +72,6 @@ def aggregate_complete_hours(frame: pd.DataFrame, symbol: str, observed_at: pd.T
 
 def insert_missing_hours(frame: pd.DataFrame, db_path: str) -> int:
     """Insert validated Yahoo hours only where neither provider already has a bar."""
-    import duckdb
     from .MarketDataStore import ensureHourlyBarsTable
 
     if frame.empty:
@@ -67,7 +94,7 @@ def insert_missing_hours(frame: pd.DataFrame, db_path: str) -> int:
     if ((data['high'] < data[['open', 'low', 'close']].max(axis=1)).any()
             or (data['low'] > data[['open', 'high', 'close']].min(axis=1)).any()):
         raise ValueError('invalid OHLC range')
-    connection = duckdb.connect(db_path)
+    connection = _connect(db_path)
     try:
         ensureHourlyBarsTable(connection)
         connection.register('incomingGapHours', data)
@@ -99,9 +126,7 @@ def insert_missing_hours(frame: pd.DataFrame, db_path: str) -> int:
 
 def load_resume_positions(db_path: str) -> dict[str, pd.Timestamp]:
     """Find the first hour after each stored aligned bar without modifying the store."""
-    import duckdb
-
-    connection = duckdb.connect(db_path, read_only=True)
+    connection = _connect(db_path, read_only=True)
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info('hourlyBars')").fetchall()}
         identity_columns = {'session', 'adjustmentBasis'} & columns
@@ -153,9 +178,7 @@ def plan_missing_windows(start, end, known_timestamps):
 
 
 def _load_known_hours(db_path: str, symbol: str, start: pd.Timestamp, end: pd.Timestamp):
-    import duckdb
-
-    connection = duckdb.connect(db_path, read_only=True)
+    connection = _connect(db_path, read_only=True)
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info('hourlyBars')").fetchall()}
         identity_columns = {'session', 'adjustmentBasis'} & columns
@@ -230,11 +253,9 @@ def sync_window(db_path: str, symbol: str, start, end, provider, *, retry_after=
 
 def _record_unresolved_hours(db_path: str, symbol: str, start: pd.Timestamp,
                              end: pd.Timestamp, reason: str) -> None:
-    import duckdb
-
     if reason not in {'pending', 'unverified', 'provider_error'}:
         raise ValueError('invalid unresolved reason')
-    connection = duckdb.connect(db_path)
+    connection = _connect(db_path)
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info('hourlyBars')").fetchall()}
         identity_columns = {'session', 'adjustmentBasis'} & columns
@@ -294,39 +315,39 @@ def run_incremental_update(db_path: str, now, provider, on_result=None, on_tail_
         connection.close()
     if not rows:
         return []
-    _record_historical_coverage(db_path, rows, recent_start)
-    historical = _load_historical_coverage(db_path)
     tail_start = end - pd.Timedelta(hours=2)
     tail_inserted = {}
-    for symbol, earliest, _ in rows:
-        start = max(pd.Timestamp(earliest).tz_convert('UTC').ceil('h'), tail_start)
-        tail_inserted[symbol] = sync_window(db_path, symbol, min(start, end), end, provider,
-                                            retry_after=pd.Timedelta(hours=1)).inserted
+    with _update_session(db_path):
+        _record_historical_coverage(db_path, rows, recent_start)
+        historical = _load_historical_coverage(db_path)
+        for symbol, earliest, _ in rows:
+            start = max(pd.Timestamp(earliest).tz_convert('UTC').ceil('h'), tail_start)
+            tail_inserted[symbol] = sync_window(db_path, symbol, min(start, end), end, provider,
+                                                retry_after=pd.Timedelta(hours=1)).inserted
     if on_tail_complete is not None:
         on_tail_complete(sum(tail_inserted.values()))
     results = []
-    for symbol, earliest, _ in rows:
-        start = max(pd.Timestamp(earliest).tz_convert('UTC').ceil('h'), recent_start)
-        history_end = min(end, tail_start)
-        result = sync_window(db_path, symbol, min(start, history_end), history_end, provider,
-                             retry_after=pd.Timedelta(hours=6), retry_unverified=False)
-        first, last, cutoff = historical[symbol]
-        after_last = last + pd.Timedelta(hours=1)
-        outside = (after_last, cutoff) if after_last < cutoff else None
-        summary = SymbolUpdateResult(symbol, tail_inserted[symbol] + result.inserted,
-                                     _load_all_unresolved(db_path, symbol),
-                                     (first, after_last), outside)
-        results.append(summary)
-        if on_result is not None:
-            on_result(summary)
+    with _update_session(db_path):
+        for symbol, earliest, _ in rows:
+            start = max(pd.Timestamp(earliest).tz_convert('UTC').ceil('h'), recent_start)
+            history_end = min(end, tail_start)
+            result = sync_window(db_path, symbol, min(start, history_end), history_end, provider,
+                                 retry_after=pd.Timedelta(hours=6), retry_unverified=False)
+            first, last, cutoff = historical[symbol]
+            after_last = last + pd.Timedelta(hours=1)
+            outside = (after_last, cutoff) if after_last < cutoff else None
+            summary = SymbolUpdateResult(symbol, tail_inserted[symbol] + result.inserted,
+                                         _load_all_unresolved(db_path, symbol),
+                                         (first, after_last), outside)
+            results.append(summary)
+            if on_result is not None:
+                on_result(summary)
     return results
 
 
 def _record_historical_coverage(db_path: str, rows, recent_start: pd.Timestamp) -> None:
     """Remember old coverage as unverified; existing timestamps do not prove completeness."""
-    import duckdb
-
-    connection = duckdb.connect(db_path)
+    connection = _connect(db_path)
     try:
         connection.execute('BEGIN TRANSACTION')
         try:
@@ -347,9 +368,7 @@ def _record_historical_coverage(db_path: str, rows, recent_start: pd.Timestamp) 
 
 def _load_recent_attempts(db_path: str, symbol: str, start: pd.Timestamp,
                           end: pd.Timestamp, retry_after: pd.Timedelta, retry_unverified: bool):
-    import duckdb
-
-    connection = duckdb.connect(db_path, read_only=True)
+    connection = _connect(db_path, read_only=True)
     try:
         exists = connection.execute("""SELECT count(*) FROM information_schema.tables
             WHERE table_schema = 'main' AND table_name = 'yahooUnresolvedHours'""").fetchone()[0]
@@ -369,9 +388,7 @@ def _load_recent_attempts(db_path: str, symbol: str, start: pd.Timestamp,
 
 
 def _load_historical_coverage(db_path: str):
-    import duckdb
-
-    connection = duckdb.connect(db_path, read_only=True)
+    connection = _connect(db_path, read_only=True)
     try:
         rows = connection.execute("SELECT symbol, firstStored, lastStored, recentWindowStart FROM yahooHistoricalCoverage").fetchall()
         return {symbol: tuple(pd.Timestamp(value).tz_convert('UTC') for value in (first, last, cutoff))
@@ -381,9 +398,7 @@ def _load_historical_coverage(db_path: str):
 
 
 def _load_all_unresolved(db_path: str, symbol: str):
-    import duckdb
-
-    connection = duckdb.connect(db_path, read_only=True)
+    connection = _connect(db_path, read_only=True)
     try:
         exists = connection.execute("""SELECT count(*) FROM information_schema.tables
             WHERE table_schema = 'main' AND table_name = 'yahooUnresolvedHours'""").fetchone()[0]
