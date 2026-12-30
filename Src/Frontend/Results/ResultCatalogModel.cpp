@@ -4,6 +4,7 @@
 #include <QTimeZone>
 #include <QVariant>
 #include <QtCore/qcontainerfwd.h>
+#include <QtCore/qtversionchecks.h>
 #include <QtGlobal>
 
 #include <algorithm> // IWYU pragma: keep

@@ -186,16 +186,22 @@ constexpr std::array snapshotProfiles{
 
 const SnapshotProfileDefinition *
 profileDefinition(const SnapshotProfile profile) noexcept {
-  const auto *const found = std::ranges::find(
-      snapshotProfiles, profile, &SnapshotProfileDefinition::profile);
-  return found == snapshotProfiles.end() ? nullptr : &*found;
+  for (const auto &definition : snapshotProfiles) {
+    if (definition.profile == profile) {
+      return &definition;
+    }
+  }
+  return nullptr;
 }
 
 const SnapshotProfileDefinition *
 profileDefinition(const std::string_view name) noexcept {
-  const auto *const found = std::ranges::find(snapshotProfiles, name,
-                                              &SnapshotProfileDefinition::name);
-  return found == snapshotProfiles.end() ? nullptr : &*found;
+  for (const auto &definition : snapshotProfiles) {
+    if (definition.name == name) {
+      return &definition;
+    }
+  }
+  return nullptr;
 }
 
 struct SegmentMetadata {
