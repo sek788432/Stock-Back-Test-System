@@ -9,18 +9,25 @@ inline QString desktopTabStyleSheet() {
     QWidget#pythonStrategyTab,
     QWidget#backtestTab,
     QWidget#resultsTab,
-    QWidget#replayTab {
+    QWidget#replayTab,
+    QWidget#tradingTab,
+    QWidget#marketMonitorTab {
       background: #07111b;
       color: #dce9f5;
       font-family: "SF Pro Text", "Segoe UI", Arial;
       font-size: 13px;
+    }
+    QLabel {
+      color: #d9e2ec;
     }
     #pythonStrategyScrollArea,
     #pythonStrategyScrollContent,
     #backtestScrollArea,
     #backtestScrollContent,
     #replayScrollArea,
-    #replayScrollContent {
+    #replayScrollContent,
+    #marketMonitorScrollArea,
+    #marketMonitorScrollContent {
       background: #07111b;
       border: 0;
     }
@@ -28,6 +35,8 @@ inline QString desktopTabStyleSheet() {
     #resultsDetailsPanel,
     #backtestTab QGroupBox,
     #replayTab QGroupBox,
+    #tradingTab QGroupBox,
+    #marketMonitorTab QGroupBox,
     #replayChartPanel,
     #replayPlaybackBar,
     #replayTradeLogPanel {
@@ -37,12 +46,16 @@ inline QString desktopTabStyleSheet() {
     }
     #backtestTab QGroupBox,
     #replayTab QGroupBox,
+    #tradingTab QGroupBox,
+    #marketMonitorTab QGroupBox,
     #replayChartPanel {
       margin-top: 10px;
       padding-top: 12px;
     }
     #backtestTab QGroupBox::title,
-    #replayTab QGroupBox::title {
+    #replayTab QGroupBox::title,
+    #tradingTab QGroupBox::title,
+    #marketMonitorTab QGroupBox::title {
       color: #8ed6df;
       left: 12px;
       padding: 0 5px;
@@ -50,6 +63,9 @@ inline QString desktopTabStyleSheet() {
     #pythonStrategyTitleLabel,
     #backtestTitleLabel,
     #resultsDetailsTitleLabel,
+    #tradingPageTitle,
+    #tradingOrderTicketTitle,
+    #marketMonitorTitleLabel,
     #pythonStrategyParametersTitleLabel,
     #pythonStrategyStateTitleLabel,
     #pythonStrategyDiagnosticsTitleLabel {
@@ -58,13 +74,19 @@ inline QString desktopTabStyleSheet() {
       font-weight: 700;
     }
     #pythonStrategyTitleLabel,
-    #backtestTitleLabel {
+    #backtestTitleLabel,
+    #tradingPageTitle,
+    #marketMonitorTitleLabel {
       font-size: 20px;
       font-weight: 800;
     }
     #pythonStrategyDescriptionLabel,
     #backtestScopeLabel {
       color: #9bb2c8;
+    }
+    #marketMonitorStatusLabel,
+    #tradingStatusLabel {
+      color: #b8cadb;
     }
     QLineEdit,
     QComboBox,
@@ -89,6 +111,10 @@ inline QString desktopTabStyleSheet() {
       gridline-color: #233a52;
       selection-background-color: #145fc7;
     }
+    QHeaderView {
+      background: #111f2f;
+      border: 0;
+    }
     QHeaderView::section {
       background: #111f2f;
       border: 0;
@@ -110,6 +136,11 @@ inline QString desktopTabStyleSheet() {
     QToolButton:hover:enabled {
       background: #1a3145;
       border-color: #71899a;
+    }
+    QToolButton:checked {
+      background: #162b3f;
+      border-color: #72d4d5;
+      color: #e8f1f8;
     }
     QPushButton:pressed:enabled,
     QToolButton:pressed:enabled {
@@ -143,7 +174,8 @@ inline QString desktopTabStyleSheet() {
     #backtestRunButton:enabled,
     #resultsOpenReplayButton:enabled,
     #replayLoadButton:enabled,
-    #replayPlayPauseButton:enabled {
+    #replayPlayPauseButton:enabled,
+    #marketMonitorStartButton:enabled {
       background: #176e78;
       border-color: #72d4d5;
       color: #ffffff;
@@ -153,7 +185,8 @@ inline QString desktopTabStyleSheet() {
     #backtestRunButton:hover:enabled,
     #resultsOpenReplayButton:hover:enabled,
     #replayLoadButton:hover:enabled,
-    #replayPlayPauseButton:hover:enabled {
+    #replayPlayPauseButton:hover:enabled,
+    #marketMonitorStartButton:hover:enabled {
       background: #1d747d;
       border-color: #7ed6c3;
     }
@@ -161,7 +194,8 @@ inline QString desktopTabStyleSheet() {
     #backtestRunButton:focus,
     #resultsOpenReplayButton:focus,
     #replayLoadButton:focus,
-    #replayPlayPauseButton:focus {
+    #replayPlayPauseButton:focus,
+    #marketMonitorStartButton:focus {
       border: 2px solid #ffffff;
     }
   )");

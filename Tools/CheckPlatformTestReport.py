@@ -26,6 +26,7 @@ QT_LOGS = {
         "bte_result_library_requests_tests", "bte_results_frontend_tests",
         "bte_frontend_chart_tests", "bte_frontend_vm_tests",
         "bte_backtest_vm_tests", "bte_frontend_data_loader_tests",
+        "bte_market_monitor_frontend_tests",
     )
 }
 QT_LOGS["bte_strategy_frontend_tests"] = "StrategyTest.log"
@@ -64,6 +65,9 @@ QT_SKIPS = {
     ("bte_result_replay_frontend_tests",
      "ResultReplayTabTest::fiftyThousandBarClusteredFillReplayReportsReleaseTimings"):
         {"P03 performance sampling runs in the Release profile"},
+    ("bte_market_monitor_frontend_tests",
+     "MarketMonitorTabTest::stopsTrappedAndIgnoredTermChildrenWithinBound"):
+        {"POSIX signals required"},
 }
 
 PYTHON_SKIP_REASONS = {
@@ -77,6 +81,7 @@ WINDOWS_PYTHON_SKIP_REASONS = {
     "RunTest.sh is the Unix developer entry point",
     "The GCC and Clang coverage probes use the supported Unix quality toolchains",
     "Atomic directory exchange requires POSIX",
+    "POSIX subprocess and signal tests require POSIX",
 }
 
 

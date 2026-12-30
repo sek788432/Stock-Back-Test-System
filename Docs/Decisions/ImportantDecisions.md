@@ -658,6 +658,45 @@ review settings must enforce the maintainer-review requirement.
 **Owning specification.** [`CiDevFlow.md`](../Specs/CiDevFlow.md) and
 [`Docs/Governance/AGENTS.md`](../Governance/AGENTS.md).
 
+## Developer-only dual-track Yahoo Market Monitor boundary
+
+**Current decision.** Keep the hybrid Yahoo market monitor (WebSocket tick
+preview plus HTTP OHLCV polling defaulting to `1h` with optional `1m` via
+`DataFetcher/YahooDualTrackMonitor.py`) strictly isolated as a macOS/POSIX
+developer research tool surfaced through the standalone **Market Monitor** Qt
+tab. The tab launches only an explicitly configured external Python
+executable over a single UI-thread `QProcess` after manual user action, parses
+bounded `schema_version: 1` JSON lines (carrying `bar_interval` and sanitized
+allowlisted error codes), never uses the bundled strategy Python
+runtime, never falls back to system Python, and never writes DuckDB,
+`StockData/Extracted`, Backtest, or Simulated Trading state.
+
+**Why.** Dual-track WSS preview plus hourly (`1h`) HTTP polling aligns with the
+`ohlcv-1h` research pipeline, avoids Yahoo's ~16-minute `1m` chart gap (while
+keeping `1m` selectable under collapsible Developer Settings), and lets
+developers inspect provider observations without conflating unofficial Yahoo
+WebSocket ticks with authoritative OHLCV or introducing network access,
+provider credentials, or unverified Yahoo data into the Engine or release
+runtime.
+
+**Important rejected alternatives.** Integrating live Yahoo feeds into
+`TradingTab`, DuckDB, or the bundled strategy runtime was rejected because V1
+runtime excludes live provider feeds, Yahoo Terms of Service prohibit
+unauthorized automated collection, and WebSocket quotes do not supply verified
+OHLCV. Using `YahooMinuteBars.py` polling alone without WSS preview was
+rejected after maintainer review selected the hybrid preview-plus-HTTP pattern.
+
+**Consequences.** **Market Monitor** stays visibly warning-labeled, manual-only,
+and disabled on Windows. WSS events declare `is_final_ohlcv: false` and HTTP
+bars keep `interval_provenance: "unknown"` and `null` for `yfinance`-imputed
+zero volumes. Per-symbol HTTP failures report partial health instead of
+overwriting the global status badge as exhausted. Live Yahoo probing remains
+gated on established authorization.
+
+**Owning specification.** [`FrontendQt.md`](../Specs/FrontendQt.md) §2.6,
+[`DataLayer.md`](../Specs/DataLayer.md) §2, and
+[`Architecture.md`](../Specs/Architecture.md) §2.
+
 ## Maintenance rules
 
 - Update the applicable entry in place with its owning specification.

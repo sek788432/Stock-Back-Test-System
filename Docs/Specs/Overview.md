@@ -37,6 +37,12 @@ multi-run concurrency are outside the accepted product scope.
   execution; fixed slippage; affordability rejection; final-close
   open-position marking; and a multi-fill trade log.
 - `DataFetcher/` developer pipeline for Databento ingestion into DuckDB and tracked CSV extraction.
+- Standalone macOS/POSIX developer dual-track Yahoo research monitor
+  (`DataFetcher/YahooDualTrackMonitor.py`, `YahooStream.py`,
+  `YahooMinuteBars.py`, `YahooMinuteBarsParser.py`) and an isolated Qt
+  **Market Monitor** tab (`QProcess` JSONL consumer, manual start only, no DB
+  or Engine coupling, no bundled runtime changes). Live Yahoo access requires
+  separate Terms of Service authorization.
 - Internal Python backend: bounded canonical protocol, owned POSIX process,
   bootstrap, runtime-manifest verification, typed Strategy adapter, C++ SMA
   scheduling, bounded actual-bar history, schema-3 provenance, and bounded

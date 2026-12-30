@@ -55,6 +55,11 @@ SnapshotBuilder ──► Data + Core
 - **Metrics** derives values from canonical engine records.
 - **Results** owns transactional `.bteresult` persistence and snapshot references.
 - **Bindings** translates backend values to queued Qt-facing values; Frontend never reaches into engine internals.
+- **MarketMonitorTab** (developer-only Frontend view) runs an explicitly
+  configured external Python `QProcess` for `DataFetcher/YahooDualTrackMonitor.py`
+  on the Qt UI thread using bounded JSONL parsing. It has no dependency on
+  Engine, Data, Results, DuckDB, or `ManagedWorkerProcess`, and never writes
+  persisted market or result artifacts.
 
 An updater, launcher, repair service, native plugin host, AI action router, and
 advanced multi-run scheduler are not V1 modules.

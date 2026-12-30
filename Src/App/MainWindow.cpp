@@ -3,6 +3,7 @@
 
 #include "Bte/Frontend/BacktestTab.h"
 #include "Bte/Frontend/ExecutionSlot.h"
+#include "Bte/Frontend/MarketMonitorTab.h"
 #include "Bte/Frontend/ReplayTab.h"
 #include "Bte/Frontend/ResultsTab.h"
 #include "Bte/Frontend/StrategyTab.h"
@@ -203,6 +204,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   const auto resultsIndex = tabs_->addTab(results, tr("Results"));
   auto *replay = std::make_unique<frontend::ReplayTab>(tabs_).release();
   const auto replayIndex = tabs_->addTab(replay, tr("Replay"));
+  auto *marketMonitor =
+      std::make_unique<frontend::MarketMonitorTab>(tabs_).release();
+  tabs_->addTab(marketMonitor, tr("Market Monitor"));
   QObject::connect(backtest, &frontend::BacktestTab::openResultInReplay, this,
                    [this, replay, replayIndex](const QString &resultId) {
                      replay->openResult(resultId);
@@ -273,11 +277,28 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     dialog.exec();
     if (dialog.clickedButton() == discard) {
       strategyTab->discardDraftForShutdown();
+      for (auto stopIndex = 0; stopIndex < tabs_->count(); ++stopIndex) {
+        auto *const marketMonitorTab =
+            qobject_cast<frontend::MarketMonitorTab *>(
+                tabs_->widget(stopIndex));
+        if (marketMonitorTab != nullptr) {
+          static_cast<void>(marketMonitorTab->prepareForShutdown());
+        }
+      }
       event->accept();
       return;
     }
     event->ignore();
     return;
+  }
+  for (auto stopIndex = 0; stopIndex < tabs_->count(); ++stopIndex) {
+    auto *const marketMonitorTab =
+        qobject_cast<frontend::MarketMonitorTab *>(tabs_->widget(stopIndex));
+    if (marketMonitorTab != nullptr &&
+        !marketMonitorTab->prepareForShutdown()) {
+      event->ignore();
+      return;
+    }
   }
   QMainWindow::closeEvent(event);
 }

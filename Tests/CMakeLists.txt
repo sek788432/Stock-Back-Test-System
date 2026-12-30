@@ -740,6 +740,38 @@ if(BTE_BUILD_QT_APP)
     NAME bte_frontend_data_loader_tests
     COMMAND bte_frontend_data_loader_tests -o -,txt
       -o "${CMAKE_CURRENT_BINARY_DIR}/bte_frontend_data_loader_tests.log,txt")
+
+  add_executable(
+    bte_market_monitor_frontend_tests
+    Unit/Frontend/UnitTest_MarketMonitorTab.cpp)
+
+  set_target_properties(bte_market_monitor_frontend_tests PROPERTIES AUTOMOC ON)
+
+  target_link_libraries(
+    bte_market_monitor_frontend_tests
+    PRIVATE
+      bte::frontend
+      Qt6::Test
+      Qt6::Widgets)
+
+  target_include_directories(
+    bte_market_monitor_frontend_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/Src/Frontend/MarketMonitor")
+
+  target_compile_definitions(
+    bte_market_monitor_frontend_tests
+    PRIVATE
+      BTE_TEST_PYTHON_EXECUTABLE="${bte_test_python_executable}")
+
+  add_test(
+    NAME bte_market_monitor_frontend_tests
+    COMMAND bte_market_monitor_frontend_tests -platform offscreen
+      -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/bte_market_monitor_frontend_tests.log,txt")
+  set_tests_properties(
+    bte_market_monitor_frontend_tests
+    PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endif()
 
 add_executable(bte_result_process_helper Unit/Results/ResultProcessHelper.cpp)
