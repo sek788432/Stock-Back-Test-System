@@ -206,6 +206,7 @@ bootstrap_python_tools() {
   if [[ -n "${BTE_QUALITY_PYTHON:-}" && -n "${BTE_QUALITY_DIFF_COVER:-}" ]]; then
     quality_python="$BTE_QUALITY_PYTHON"
     diff_cover="$BTE_QUALITY_DIFF_COVER"
+    datafetcher_test_python="${BTE_DATAFETCHER_TEST_PYTHON:-$quality_python}"
     return
   fi
 
@@ -255,8 +256,26 @@ bootstrap_python_tools() {
       --requirement "$requirements"
     cp "$requirements" "$requirements_stamp"
   fi
-  quality_python="$quality_environment/bin/python"
+  quality_python="$ROOT/$quality_environment/bin/python"
   diff_cover="$quality_environment/bin/diff-cover"
+
+  if [[ -n "${BTE_DATAFETCHER_TEST_PYTHON:-}" ]]; then
+    datafetcher_test_python="$BTE_DATAFETCHER_TEST_PYTHON"
+    return
+  fi
+  local datafetcher_environment="Output/DataFetcherTestVenv"
+  local datafetcher_requirements="DataFetcher/requirements.txt"
+  local datafetcher_stamp="$datafetcher_environment/DataFetcherRequirements.txt"
+  if [[ ! -x "$datafetcher_environment/bin/python" ]] || \
+     ! cmp -s "$datafetcher_requirements" "$datafetcher_stamp"; then
+    echo "== First-run setup: creating the isolated DataFetcher test environment =="
+    "$python_312" -m venv "$datafetcher_environment"
+    "$datafetcher_environment/bin/python" -m pip install \
+      --disable-pip-version-check \
+      --requirement "$datafetcher_requirements"
+    cp "$datafetcher_requirements" "$datafetcher_stamp"
+  fi
+  datafetcher_test_python="$ROOT/$datafetcher_environment/bin/python"
 }
 
 if [[ -z "${BTE_QUALITY_PYTHON:-}" || -z "${BTE_QUALITY_DIFF_COVER:-}" ]]; then
@@ -332,6 +351,8 @@ export CC CXX
 cmake -E remove_directory Output/coverage
 coverage_arguments=(-DBTE_BUILD_QT_APP=ON)
 include_managed_python_runtime=0
+coverage_arguments+=("-DPython3_EXECUTABLE=$(command -v "$datafetcher_test_python")")
+export BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES=1
 if [[ "$operating_system" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
   runtime_artifacts_dir="${BTE_PYTHON_RUNTIME_ARTIFACTS_DIR:-${ROOT}/Output/PythonRuntimeArtifacts}"
   if "$quality_python" Tools/BuildPythonRuntime.py \
@@ -379,7 +400,13 @@ case "$coverage_format" in
     llvm_coverage_binaries=()
     while IFS= read -r coverage_binary; do
       [[ -n "$coverage_binary" ]] || continue
-      llvm_coverage_binaries+=(--llvm-cov-binary "$coverage_binary")
+      if [[ "${#llvm_coverage_binaries[@]}" -eq 0 ]]; then
+        llvm_coverage_binaries+=(--llvm-cov-binary "$coverage_binary")
+      else
+        # gcovr forwards these verbatim to llvm-cov export; bare positional
+        # paths after the first binary are source filters, not extra objects.
+        llvm_coverage_binaries+=("--llvm-cov-binary=--object=$coverage_binary")
+      fi
     done < "$coverage_binaries_file"
     if [[ "${#llvm_coverage_binaries[@]}" -eq 0 ]]; then
       echo "No instrumented test binaries were collected for LLVM coverage." >&2

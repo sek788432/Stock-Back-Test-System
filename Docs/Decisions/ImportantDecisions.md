@@ -105,6 +105,18 @@ artifacts, or split data. Public product releases remain blocked until
 redistribution rights, a verified redistribution-cleared split manifest, and
 the exact snapshot hashes are recorded.
 
+Explicit `yahooRegularSession` local research is a separate, limited contract:
+only complete `(yahoo, ohlcv-1h, regular, unknown)` identity is accepted. A
+hash-bound readable snapshot warning and a persisted Result warning preserve
+unknown adjustment basis, unverified split coverage, best-effort or unavailable events, and
+no automatic split adjustment. Missing comprehensive split evidence does not
+block this honestly labeled mode. Relabeling Yahoo as raw and automatically
+applying a second split adjustment were rejected because either can manufacture
+false economic meaning. Older Yahoo manifests without the warning remain
+rejected. Simulated Trading (schema 4) explicitly rejects `yahooRegularSession`
+snapshots rather than recording sessions without the Yahoo research warning.
+This exception does not remove public data-release gates.
+
 **Why.** One execution authority prevents semantic drift between authoring
 modes and makes replay reproducible. Immutable data and content-addressed
 references keep stored results portable without duplicating OHLCV. Fixed-point
@@ -385,9 +397,11 @@ never fabricates values, and a signal cannot fill on the bar that produced it.
 
 The implemented Task 17 prior-close condition and Task 18 historical conditions
 use CSV-derived **UTC data days**, not official exchange sessions.
-Each UTC date with actual immutable source rows counts once; its last close
-includes extended hours. Task 17 reads one last close strictly before the
-current UTC date from the same immutable snapshot as the selected bars. The
+Each UTC date with actual immutable source rows counts once; its last close uses
+all rows in the selected snapshot profile. `vendorExtendedHours` includes
+extended-hours rows, while `yahooRegularSession` contains regular-session rows
+only. Task 17 reads one last close strictly before the current UTC date from the
+same immutable snapshot as the selected bars. The
 positive-magnitude Down/Up comparisons are inclusive, missing history does not
 match, and the pre-range reference never becomes an executed or replayed bar.
 Legacy Strategy plans keep v1 hash framing, Task 17 plans use v2, and plans
@@ -513,10 +527,11 @@ then compare that merge-base tree with the head tree (`base...head`). The
 workflow passes the resolved commit to both diff-cover and the changed-branch
 checker. The aggregate check is named `Merge gate (all required checks)` for
 pull requests and `Post-merge verification` for pushes, so post-merge results
-remain visible without being mistaken for a pre-merge decision. External
-actions use immutable commit SHAs, checkout credentials are not persisted, and
-coverage dependencies use an exact hash-locked closure. Generated reports stay
-untracked and CI publishes per-commit evidence.
+remain visible without being mistaken for a pre-merge decision. External actions use immutable commit SHAs, checkout credentials are not
+persisted, and coverage dependencies use an exact hash-locked closure
+(`Output/QualityVenv` / `quality-venv`), isolated from DataFetcher test
+dependencies (`Output/DataFetcherTestVenv` / `datafetcher-test-venv`).
+Generated reports stay untracked and CI publishes per-commit evidence.
 
 The line-hit merge removes a gcovr noncode record only when a readable source
 and LLVM DA records for that file establish that the line is not compiler-mapped,

@@ -3173,6 +3173,7 @@ TEST_F(ResultStoreFixture, schemaFourRecoveryAddsInterruptedTerminalRecord) {
     auto writer = store.value()->begin(tradingDescriptor());
     ASSERT_TRUE(writer.ok()) << writer.error().message;
     resultId = writer.value()->resultId();
+    EXPECT_EQ(writer.value()->dataProfile(), "vendorExtendedHours");
     ASSERT_TRUE(
         writer.value()
             ->appendTradingRecords("checkpoint", {tradingRecords().front()})
@@ -3429,6 +3430,7 @@ TEST_F(ResultStoreFixture, schemaFourInterruptedRecoveryRetriesSqlFailures) {
         const auto writer = store.value()->begin(tradingDescriptor());
         ASSERT_TRUE(writer.ok()) << writer.error().message;
         resultId = writer.value()->resultId();
+        EXPECT_EQ(writer.value()->dataProfile(), "vendorExtendedHours");
         ASSERT_TRUE(
             writer.value()->appendTradingRecords("ledger", records).ok());
       }
@@ -3464,6 +3466,7 @@ TEST_F(ResultStoreFixture,
     auto writer = store.value()->begin(tradingDescriptor());
     ASSERT_TRUE(writer.ok()) << writer.error().message;
     resultId = writer.value()->resultId();
+    EXPECT_EQ(writer.value()->dataProfile(), "vendorExtendedHours");
     auto records = tradingRecords();
     ASSERT_TRUE(writer.value()
                     ->appendTradingRecords("checkpoint", {records.front()})
@@ -3679,6 +3682,7 @@ TEST_F(ResultStoreFixture,
     auto writer = store.value()->begin(schemaThreeDescriptor());
     ASSERT_TRUE(writer.ok()) << writer.error().message;
     resultId = writer.value()->resultId();
+    EXPECT_EQ(writer.value()->dataProfile(), "vendorExtendedHours");
     ASSERT_TRUE(writer.value()->append(records()).ok());
   }
 
@@ -4720,6 +4724,46 @@ TEST_F(ResultStoreFixture,
     EXPECT_EQ(begun.error().code, bte::core::ErrorCode::invalidArgument)
         << index;
   }
+}
+
+TEST_F(ResultStoreFixture, beginAcceptsArchivedExactSelection) {
+  auto value = descriptor();
+  auto retention = bte::data::SegmentRetentionStore::open(root_ / "Data");
+  ASSERT_TRUE(retention.ok());
+  std::vector<std::string> segments;
+  for (const auto &span : value.dataSelection.spans) {
+    segments.push_back(span.segmentId);
+  }
+  ASSERT_TRUE(retention.value()->acquire("existing-result", segments).ok());
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(root_ / "Data",
+                                               value.dataSelection.snapshotId)
+                  .ok());
+  ASSERT_TRUE(bte::data::ReleaseSnapshotReader::openExact(root_ / "Data",
+                                                          value.dataSelection)
+                  .ok());
+  auto store =
+      bte::results::ResultStore::open(root_ / "ArchivedStore", root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  auto writer = store.value()->begin(value);
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+}
+
+TEST_F(ResultStoreFixture, beginReadsOnlySelectedSegments) {
+  auto value = descriptor();
+  ASSERT_EQ(value.dataSelection.spans.size(), 2U);
+  const auto unselected = value.dataSelection.spans.front().segmentId;
+  value.dataSelection.spans.erase(value.dataSelection.spans.begin());
+  auto store =
+      bte::results::ResultStore::open(root_ / "SelectedStore", root_ / "Data");
+  ASSERT_TRUE(store.ok()) << store.error().message;
+  bte::data::testing::resetSnapshotSegmentReadCount();
+  auto writer = store.value()->begin(value);
+  ASSERT_TRUE(writer.ok()) << writer.error().message;
+  EXPECT_EQ(bte::data::testing::snapshotSegmentReadCount(), 2U);
+  ASSERT_TRUE(std::filesystem::remove(root_ / "Data" / "Segments" /
+                                      (unselected + ".btedata")));
+  auto another = store.value()->begin(value);
+  ASSERT_TRUE(another.ok()) << another.error().message;
 }
 
 TEST_F(ResultStoreFixture,
@@ -6245,6 +6289,7 @@ TEST_F(ResultStoreFixture,
       auto writer = store.value()->begin(descriptor());
       ASSERT_TRUE(writer.ok()) << writer.error().message;
       resultId = writer.value()->resultId();
+      EXPECT_EQ(writer.value()->dataProfile(), "vendorExtendedHours");
       ASSERT_TRUE(writer.value()->append(records()).ok());
       bte::results::testing::failNext(point);
       const auto failed = writer.value()->finalizeAndPromote(
@@ -7074,6 +7119,7 @@ TEST_F(ResultStoreFixture,
       auto writer = store.value()->begin(descriptor());
       EXPECT_TRUE(writer.ok());
       resultId = writer.value()->resultId();
+      EXPECT_EQ(writer.value()->dataProfile(), "vendorExtendedHours");
       if (withRecords) {
         EXPECT_TRUE(writer.value()->append(records()).ok());
       }

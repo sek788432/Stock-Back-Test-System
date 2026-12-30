@@ -21,6 +21,7 @@ from SourceManifest import (  # noqa: E402
     writeSourceManifest,
 )
 import GetFromDb  # noqa: E402
+from MarketDataStore import BarIdentity  # noqa: E402
 
 
 class SourceManifestTest(unittest.TestCase):
@@ -127,6 +128,11 @@ class SourceManifestTest(unittest.TestCase):
             with (
                 patch.object(GetFromDb, "parseArgs", return_value=arguments),
                 patch.object(GetFromDb, "loadSymbols", return_value=["SYN"]),
+                patch.object(
+                    GetFromDb,
+                    "resolveExportIdentity",
+                    return_value=BarIdentity("databento", "ohlcv-1h", "all", "raw"),
+                ),
                 patch.object(GetFromDb, "exportDuckdbToCsv", side_effect=exportCsv),
             ):
                 GetFromDb.main()
@@ -194,6 +200,7 @@ class SourceManifestTest(unittest.TestCase):
                     return 1, "ohlcv-1h"
                 with (patch.object(GetFromDb, "parseArgs", return_value=arguments),
                       patch.object(GetFromDb, "loadSymbols", return_value=["AAA", "BBB"]),
+                      patch.object(GetFromDb, "resolveExportIdentity", return_value=BarIdentity("databento", "ohlcv-1h", "all", "raw")),
                       patch.object(GetFromDb, "exportDuckdbToCsv", side_effect=exportCsv)):
                     with self.assertRaises((ValueError, SystemExit)):
                         GetFromDb.main()
@@ -226,6 +233,7 @@ class SourceManifestTest(unittest.TestCase):
                 def child() -> None:
                     with (patch.object(GetFromDb, "parseArgs", return_value=arguments),
                           patch.object(GetFromDb, "loadSymbols", return_value=["AAA"]),
+                          patch.object(GetFromDb, "resolveExportIdentity", return_value=BarIdentity("databento", "ohlcv-1h", "all", "raw")),
                           patch.object(GetFromDb, "exportDuckdbToCsv", side_effect=exportCsv),
                           patch.object(GetFromDb, "_publishGeneration", side_effect=interrupt)):
                         GetFromDb.main()

@@ -4078,6 +4078,7 @@ struct ResultWriter::Impl {
   std::filesystem::path stagingPath;
   std::string id;
   RunDescriptor descriptor;
+  std::string researchWarning;
   std::vector<CanonicalRecord> records;
   std::vector<TradingRecord> tradingRecords;
   std::unique_ptr<ResultLease> lease;
@@ -4091,6 +4092,14 @@ ResultWriter::ResultWriter(ConstructionKey, std::unique_ptr<Impl> impl)
 ResultWriter::~ResultWriter() { impl_->database.reset(); }
 
 const std::string &ResultWriter::resultId() const noexcept { return impl_->id; }
+
+std::string_view ResultWriter::dataProfile() const noexcept {
+  return impl_->descriptor.dataSelection.profile;
+}
+
+std::string_view ResultWriter::researchWarning() const noexcept {
+  return impl_->researchWarning;
+}
 
 namespace {
 struct TradingRequestIdentity final {
@@ -4620,10 +4629,12 @@ ResultStore::begin(const RunDescriptor &descriptor) const {
   if (!validated.ok()) {
     return validated.error();
   }
-  auto exact = validateDataSelection(dataStore_, descriptor.dataSelection);
-  if (!exact.ok()) {
-    return exact.error();
+  auto reader = data::ReleaseSnapshotReader::openExact(
+      dataStore_, descriptor.dataSelection);
+  if (!reader.ok()) {
+    return reader.error();
   }
+  const auto researchWarning = reader.value()->researchWarning();
   for (int attempt = 0; attempt < 8; ++attempt) {
     const auto resultId = allocateResultId();
     const auto stagingPath = root_ / "Staging" / (resultId + ".bteresult");
@@ -4669,6 +4680,7 @@ ResultStore::begin(const RunDescriptor &descriptor) const {
     impl->stagingPath = stagingPath;
     impl->id = resultId;
     impl->descriptor = descriptor;
+    impl->researchWarning = researchWarning;
     impl->lease = std::move(lease).value();
     impl->database = std::move(database).value();
     return std::make_unique<ResultWriter>(ResultWriter::ConstructionKey{},

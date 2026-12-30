@@ -107,8 +107,15 @@ product-release requirements.
 - C++ owns market data presented to executable strategies, chronology, execution, portfolio state, and persistence.
 - Python may propose commands but cannot mutate engine state or replace bars.
 - Runtime downloads, provider credentials, user market-data imports, and arbitrary `pip install` are out of V1 scope.
-- Actual rows are used as supplied, including extended-hours hourly bars. Missing bars stay absent.
-- Splits require verified metadata; dividends are excluded and every result states that it is price-return rather than total-return.
+- Backtests use actual rows from the selected profile. `vendorExtendedHours`
+  includes extended-hours bars. Explicit `yahooRegularSession` snapshots and
+  recorded backtests support local research with unknown basis and durable
+  warnings: best-effort or unavailable split events, coverage unknown/unverified, no automatic
+  split adjustment, and calendar completeness unverified. Missing bars stay absent.
+- Splits require verified metadata. The current local snapshot builder stores
+  a split-manifest hash and best-effort unverified event observations, so its snapshots
+  are not corporate-action-safe for Yahoo backtests. Dividends are excluded
+  and every result states that it is price-return rather than total-return.
 - Public backend failures use `bte::core::Result<T>`; exceptions do not cross module seams.
 
 ## 5. Where details live

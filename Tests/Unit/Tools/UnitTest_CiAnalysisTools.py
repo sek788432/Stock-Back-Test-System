@@ -465,6 +465,37 @@ class StaticAnalysisToolTest(unittest.TestCase):
             ):
                 self.assertEqual(static_analysis.main(), 17)
 
+class PythonTestDependencyConfigurationTest(unittest.TestCase):
+    def test_every_ctest_job_installs_datafetcher_dependencies_for_selected_python(self) -> None:
+        coverage = WORKFLOW_TEXT.split("  coverage:", 1)[1].split("  sanitizers:", 1)[0]
+        sanitizers = WORKFLOW_TEXT.split("  sanitizers:", 1)[1].split("  merge-gate:", 1)[0]
+        for job in (coverage, sanitizers):
+            with self.subTest(job=job[:40]):
+                self.assertIn('python3 -m venv "$RUNNER_TEMP/datafetcher-test-venv"', job)
+                self.assertIn("--requirement DataFetcher/requirements.txt", job)
+                self.assertIn("BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES", job)
+        quality_step = coverage.split("- name: Install coverage tools", 1)[1].split(
+            "- name: Install pinned DataFetcher test dependencies", 1
+        )[0]
+        self.assertNotIn("DataFetcher/requirements.txt", quality_step)
+        self.assertIn('BTE_QUALITY_PYTHON: ${{ runner.temp }}/quality-venv/bin/python', coverage)
+        self.assertIn(
+            'BTE_DATAFETCHER_TEST_PYTHON: ${{ runner.temp }}/datafetcher-test-venv/bin/python',
+            coverage,
+        )
+        self.assertIn('-DPython3_EXECUTABLE="$RUNNER_TEMP/datafetcher-test-venv/bin/python"', sanitizers)
+
+    def test_local_quality_installs_datafetcher_requirements_into_isolated_test_python(self) -> None:
+        coverage_block = RUN_QUALITY_TEXT.split('local datafetcher_environment=', 1)[0]
+        self.assertNotIn('DataFetcher/requirements.txt', coverage_block)
+        self.assertIn('local datafetcher_environment="Output/DataFetcherTestVenv"', RUN_QUALITY_TEXT)
+        self.assertIn('DataFetcher/requirements.txt', RUN_QUALITY_TEXT)
+        self.assertIn(
+            'coverage_arguments+=("-DPython3_EXECUTABLE=$(command -v "$datafetcher_test_python")")',
+            RUN_QUALITY_TEXT,
+        )
+
+
 class ChangedBranchCoverageTest(unittest.TestCase):
     def test_workflow_installs_html_report_dependency_at_an_exact_version(self) -> None:
         self.assertIn("jinja2==3.1.6", COVERAGE_REQUIREMENTS)

@@ -59,6 +59,28 @@ class CoverageBinaryDiscoveryTest(unittest.TestCase):
                 sorted([str(test_binary.resolve()), str(app_binary.resolve())]),
             )
 
+    def test_collects_executable_from_ctest_environment_property(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            build = Path(temporary_directory) / "build"
+            build.mkdir()
+            builder = build / "snapshot-builder"
+            unrelated = build / "unrelated-helper"
+            for executable in (builder, unrelated):
+                executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                executable.chmod(0o755)
+            manifest = {"tests": [{
+                "name": "python-tests",
+                "command": ["/usr/bin/python3", "-m", "unittest"],
+                "properties": [{"name": "ENVIRONMENT", "value": [
+                    f"BTE_SNAPSHOT_BUILDER={builder}",
+                    f"UNRELATED_EXECUTABLE={unrelated}",
+                ]}],
+            }]}
+            self.assertEqual(
+                coverage_binaries.coverage_binary_paths(manifest, build),
+                [str(builder.resolve())],
+            )
+
     def test_reads_ctest_manifest_and_writes_binary_list(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             build = Path(temporary_directory) / "build"

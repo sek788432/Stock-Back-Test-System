@@ -4,6 +4,7 @@
 #include <QTimeZone>
 #include <QVariant>
 #include <QtCore/qcontainerfwd.h>
+#include <QtCore/qtversionchecks.h>
 #include <QtGlobal>
 
 #include <algorithm> // IWYU pragma: keep
@@ -287,45 +288,91 @@ ResultCatalogProxyModel::ResultCatalogProxyModel(QObject *parent)
 }
 
 void ResultCatalogProxyModel::setSearchText(QString searchText) {
+#if defined(QT_VERSION) && QT_VERSION >= 0x060a00
+  beginFilterChange();
+  searchText_ = std::move(searchText).trimmed();
+  endFilterChange(Direction::Rows);
+#else
   searchText_ = std::move(searchText).trimmed();
   invalidateFilter();
+#endif
 }
 
 void ResultCatalogProxyModel::setStatusFilter(const int status) {
+#if defined(QT_VERSION) && QT_VERSION >= 0x060a00
+  beginFilterChange();
+  statusFilter_ = status;
+  endFilterChange(Direction::Rows);
+#else
   statusFilter_ = status;
   invalidateFilter();
+#endif
 }
 
 void ResultCatalogProxyModel::setStrategyFilter(QString strategyId) {
+#if defined(QT_VERSION) && QT_VERSION >= 0x060a00
+  beginFilterChange();
+  strategyFilter_ = std::move(strategyId);
+  endFilterChange(Direction::Rows);
+#else
   strategyFilter_ = std::move(strategyId);
   invalidateFilter();
+#endif
 }
 
 void ResultCatalogProxyModel::setUniverseFilter(QString symbol) {
+#if defined(QT_VERSION) && QT_VERSION >= 0x060a00
+  beginFilterChange();
+  universeFilter_ = std::move(symbol).trimmed();
+  endFilterChange(Direction::Rows);
+#else
   universeFilter_ = std::move(symbol).trimmed();
   invalidateFilter();
+#endif
 }
 
 void ResultCatalogProxyModel::setTimeframeFilter(QString timeframe) {
+#if defined(QT_VERSION) && QT_VERSION >= 0x060a00
+  beginFilterChange();
+  timeframeFilter_ = std::move(timeframe);
+  endFilterChange(Direction::Rows);
+#else
   timeframeFilter_ = std::move(timeframe);
   invalidateFilter();
+#endif
 }
 
 void ResultCatalogProxyModel::setDateRangeFilter(const bool enabled,
                                                  QDate fromDate, QDate toDate) {
+#if defined(QT_VERSION) && QT_VERSION >= 0x060a00
+  beginFilterChange();
+  dateRangeEnabled_ = enabled;
+  fromDate_ = fromDate;
+  toDate_ = toDate;
+  endFilterChange(Direction::Rows);
+#else
   dateRangeEnabled_ = enabled;
   fromDate_ = fromDate;
   toDate_ = toDate;
   invalidateFilter();
+#endif
 }
 
 void ResultCatalogProxyModel::setRunDateRangeFilter(const bool enabled,
                                                     QDate fromDate,
                                                     QDate toDate) {
+#if defined(QT_VERSION) && QT_VERSION >= 0x060a00
+  beginFilterChange();
+  runDateRangeEnabled_ = enabled;
+  runFromDate_ = fromDate;
+  runToDate_ = toDate;
+  endFilterChange(Direction::Rows);
+#else
   runDateRangeEnabled_ = enabled;
   runFromDate_ = fromDate;
   runToDate_ = toDate;
   invalidateFilter();
+#endif
 }
 
 bool ResultCatalogProxyModel::filterAcceptsRow(
