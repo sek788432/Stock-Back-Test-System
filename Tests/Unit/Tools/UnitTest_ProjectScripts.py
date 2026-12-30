@@ -71,6 +71,7 @@ class ProjectScriptsTest(unittest.TestCase):
         environment.pop("CXX", None)
         environment.pop("BTE_QUALITY_PYTHON", None)
         environment.pop("BTE_QUALITY_DIFF_COVER", None)
+        environment.pop("BTE_DATAFETCHER_TEST_PYTHON", None)
         environment["PATH"] = f"{self.bin_directory}{os.pathsep}{environment['PATH']}"
         environment["BTE_SCRIPT_TEST_LOG"] = str(self.command_log)
         return environment
