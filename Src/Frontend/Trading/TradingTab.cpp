@@ -9,6 +9,7 @@
 #include "Bte/Frontend/ExecutionSlot.h"
 #include "Bte/Frontend/IChartView.h"
 #include "Bte/Frontend/QtChartsCandlestickView.h"
+#include "DesktopTabStyle.h"
 #include "SymbolPicker.h"
 
 #include <QAbstractItemView>
@@ -280,6 +281,7 @@ TradingTab::TradingTab(std::filesystem::path resultStore,
                                                       std::move(snapshotId))} {
   setObjectName("tradingTab");
   setAccessibleName(tr("Simulated Trading"));
+  setStyleSheet(desktopTabStyleSheet());
   auto *layout = std::make_unique<QVBoxLayout>(this).release();
   layout->setContentsMargins(16, 12, 16, 12);
   layout->setSpacing(10);
