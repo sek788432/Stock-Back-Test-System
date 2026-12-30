@@ -527,10 +527,11 @@ then compare that merge-base tree with the head tree (`base...head`). The
 workflow passes the resolved commit to both diff-cover and the changed-branch
 checker. The aggregate check is named `Merge gate (all required checks)` for
 pull requests and `Post-merge verification` for pushes, so post-merge results
-remain visible without being mistaken for a pre-merge decision. External
-actions use immutable commit SHAs, checkout credentials are not persisted, and
-coverage dependencies use an exact hash-locked closure. Generated reports stay
-untracked and CI publishes per-commit evidence.
+remain visible without being mistaken for a pre-merge decision. External actions use immutable commit SHAs, checkout credentials are not
+persisted, and coverage dependencies use an exact hash-locked closure
+(`Output/QualityVenv` / `quality-venv`), isolated from DataFetcher test
+dependencies (`Output/DataFetcherTestVenv` / `datafetcher-test-venv`).
+Generated reports stay untracked and CI publishes per-commit evidence.
 
 The line-hit merge removes a gcovr noncode record only when a readable source
 and LLVM DA records for that file establish that the line is not compiler-mapped,

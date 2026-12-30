@@ -3,10 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import duckdb
-import pandas as pd
+if TYPE_CHECKING:
+    import duckdb
+    import pandas as pd
 
 if __package__:
     from .SourceManifest import SUPPORTED_TIMEFRAMES
@@ -143,6 +144,8 @@ def _migrateLegacyTable(
     connection: duckdb.DuckDBPyConnection,
     tableInfo: list[tuple[Any, ...]],
 ) -> None:
+    import duckdb
+
     columns = tuple(str(row[1]) for row in tableInfo)
     if columns != LEGACY_COLUMNS or _primaryKey(tableInfo) != (
         "symbol",
@@ -225,6 +228,9 @@ def saveBarsToDuckdb(
         raise TypeError("identity must be a validated BarIdentity")
     if frame.empty:
         return {"rowsBefore": 0, "incomingRows": 0, "newKeyCount": 0, "rowsAfter": 0}
+
+    import duckdb
+    import pandas as pd
 
     missingColumns = [column for column in BAR_COLUMNS if column not in frame.columns]
     if missingColumns:

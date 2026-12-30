@@ -30,14 +30,12 @@ else:
     )
 
 if __package__:
-    from .YahooSplitEvents import loadSplitObservations
     from .MarketDataStore import (
         BarIdentity,
         ensureHourlyBarsTable,
         hourlyBarsTableExists,
     )
 else:
-    from YahooSplitEvents import loadSplitObservations
     from MarketDataStore import (
         BarIdentity,
         ensureHourlyBarsTable,
@@ -402,6 +400,10 @@ def exportDuckdbToCsv(
         else:
             frame = pd.DataFrame(columns=DATABASE_COLUMNS)
         if selectedIdentity is not None and selectedIdentity.provider == "yahoo" and not frame.empty:
+            if __package__:
+                from .YahooSplitEvents import loadSplitObservations
+            else:
+                from YahooSplitEvents import loadSplitObservations
             observations = {name: loadSplitObservations(connection, str(name)) for name in frame["symbol"].unique()}
             frame["splitEventInfo"] = frame["symbol"].map(observations)
     finally:

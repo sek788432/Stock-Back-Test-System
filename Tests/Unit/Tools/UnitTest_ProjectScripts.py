@@ -1251,12 +1251,21 @@ printf "python3.12 %s\\n" "$*" >> "$BTE_SCRIPT_TEST_LOG"
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.root / "Output/QualityVenv/bin/python").is_file())
+        self.assertTrue((self.root / "Output/DataFetcherTestVenv/bin/python").is_file())
         self.assertIn("First-run setup: creating the locked coverage environment", result.stdout)
+        self.assertIn(
+            "First-run setup: creating the isolated DataFetcher test environment",
+            result.stdout,
+        )
         self.assertTrue(any(
             "-m pip install --disable-pip-version-check --requirement DataFetcher/requirements.txt" in command
             for command in self.logged_commands()
         ))
         self.assertTrue(any(
+            f"-DPython3_EXECUTABLE={self.root / 'Output/DataFetcherTestVenv/bin/python'}" in command
+            for command in self.logged_commands()
+        ))
+        self.assertFalse(any(
             f"-DPython3_EXECUTABLE={self.root / 'Output/QualityVenv/bin/python'}" in command
             for command in self.logged_commands()
         ))

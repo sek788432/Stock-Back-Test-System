@@ -304,7 +304,9 @@ all coverage-instrumented registered tests, the 98%
 changed-line gate, and the 90% changed-branch gate. During iteration,
 `./RunQuality.sh --fast` skips scan-build; it does not replace the complete
 pre-CI run. Its first invocation installs missing quality tools and creates its
-private coverage environment; no activation or `PATH` setup is required.
+private hash-locked coverage environment (`Output/QualityVenv/`) plus an
+isolated DataFetcher test environment (`Output/DataFetcherTestVenv/`); no
+activation or `PATH` setup is required.
 Reports are written to `Output/CoverageReport/` and remain untracked.
 
 After a GitHub Actions run, the coverage totals and changed-code gate results

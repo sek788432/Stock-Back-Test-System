@@ -626,11 +626,15 @@ jobs:
             --only-binary=:all: \
             --require-hashes \
             --requirement Tools/CoverageRequirements.txt
-          "$RUNNER_TEMP/quality-venv/bin/python" -m pip install \
-            --disable-pip-version-check \
-            --requirement DataFetcher/requirements.txt
           "$RUNNER_TEMP/quality-venv/bin/python" -m gcovr --version
           "$RUNNER_TEMP/quality-venv/bin/diff-cover" --version
+
+      - name: Install pinned DataFetcher test dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/datafetcher-test-venv"
+          "$RUNNER_TEMP/datafetcher-test-venv/bin/python" -m pip install \
+            --disable-pip-version-check \
+            --requirement DataFetcher/requirements.txt
 
       - name: Run Clang source-based coverage and changed-code gates
         env:
@@ -640,6 +644,7 @@ jobs:
           VCPKG_ROOT: ${{ runner.temp }}/vcpkg
           BTE_QUALITY_PYTHON: ${{ runner.temp }}/quality-venv/bin/python
           BTE_QUALITY_DIFF_COVER: ${{ runner.temp }}/quality-venv/bin/diff-cover
+          BTE_DATAFETCHER_TEST_PYTHON: ${{ runner.temp }}/datafetcher-test-venv/bin/python
           BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES: "1"
         run: ./RunQuality.sh --coverage-only --base "$BASE_SHA" --head "$GITHUB_SHA"
 
