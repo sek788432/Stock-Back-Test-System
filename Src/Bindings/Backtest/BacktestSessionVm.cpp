@@ -430,6 +430,10 @@ preparePythonBacktest(const BacktestConfiguration &configuration,
   if (!runtime.ok()) {
     return runtime.error();
   }
+  if (configuration.symbol.isEmpty()) {
+    return core::makeError(core::ErrorCode::dataUnavailable,
+                           "Backtest Data Selection is empty");
+  }
   auto reader = data::ReleaseSnapshotReader::openForSymbols(
       storage.dataStore, storage.snapshotId,
       {configuration.symbol.toStdString()}, cancellation);
@@ -654,6 +658,10 @@ preparePersistedBacktestData(const BacktestConfiguration &configuration,
   auto capital = normalizedCapitalMicrodollars(configuration.initialCapital);
   if (!capital.ok()) {
     return capital.error();
+  }
+  if (configuration.symbol.isEmpty()) {
+    return core::makeError(core::ErrorCode::dataUnavailable,
+                           "Backtest Data Selection is empty");
   }
   auto reader = data::ReleaseSnapshotReader::openForSymbols(
       storage.dataStore, storage.snapshotId,
