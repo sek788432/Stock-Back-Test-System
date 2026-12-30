@@ -138,8 +138,121 @@ class CiWorkflowSecurityTest(unittest.TestCase):
         self.assertIn("- sanitizers", merge_gate)
         self.assertIn("needs.sanitizers.result", merge_gate)
 
+    def test_main_push_uses_a_post_merge_status_name(self) -> None:
+        merge_gate = self.workflow.split("  merge-gate:", 1)[1]
+
+        self.assertIn(
+            "name: ${{ github.event_name == 'push' && 'Post-merge verification' "
+            "|| 'Merge gate (all required checks)' }}",
+            merge_gate,
+        )
+
+    def test_macos_ci_repeats_the_spawn_failure_regression_before_merge(self) -> None:
+        all_tests = self.workflow.split("  all-tests:", 1)[1].split(
+            "  project-standards:", 1
+        )[0]
+
+        self.assertIn("if: matrix.os == 'macos-15'", all_tests)
+        self.assertIn("name: Repeat macOS spawn setup failure test", all_tests)
+        self.assertIn(
+            "--tests-regex '^ManagedWorkerProcessTest\\."
+            "reportsSpawnSetupFailuresAndReleasesEveryDescriptor$'",
+            all_tests,
+        )
+        self.assertIn("--no-tests=error", all_tests)
+        self.assertIn("--repeat until-fail:3", all_tests)
+        self.assertIn("--output-on-failure", all_tests)
+        self.assertLess(
+            all_tests.index("ctest --preset qt-dev --no-tests=error --output-on-failure"),
+            all_tests.index("name: Repeat macOS spawn setup failure test"),
+        )
+
+    def test_windows_development_job_uses_consistent_native_configuration(self) -> None:
+        windows_job = self.workflow.split("  windows-tests:", 1)[1].split(
+            "  project-standards:", 1
+        )[0]
+        presets = json.loads((REPOSITORY_ROOT / "CMakePresets.json").read_text())
+        configure = next(
+            preset for preset in presets["configurePresets"]
+            if preset["name"] == "qt-dev-windows"
+        )
+        build = next(
+            preset for preset in presets["buildPresets"]
+            if preset["name"] == "qt-dev-windows"
+        )
+        test = next(
+            preset for preset in presets["testPresets"]
+            if preset["name"] == "qt-dev-windows"
+        )
+
+        self.assertEqual(configure["generator"], "Visual Studio 17 2022")
+        self.assertEqual(configure["architecture"], "x64")
+        self.assertEqual(configure["cacheVariables"]["VCPKG_TARGET_TRIPLET"], "x64-windows")
+        self.assertEqual(build["configuration"], test["configuration"])
+        self.assertEqual(test["execution"]["noTestsAction"], "error")
+        for required in (
+            "runs-on: windows-2025",
+            "-G 'Visual Studio 18 2026'",
+            "bootstrap-vcpkg.bat",
+            "win64_msvc2022_64",
+            "-DCMAKE_COMPILE_WARNING_AS_ERROR=ON",
+            "cmake --build --preset qt-dev-windows --config Release --parallel",
+            "ctest --preset qt-dev-windows -C Release --show-only=json-v1",
+            "ctest --preset qt-dev-windows -C Release --no-tests=error",
+            "BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES",
+            "if: always()",
+            "CTestResults.xml",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, windows_job)
+
+    def test_all_platforms_and_exchange_are_required_by_the_aggregate(self) -> None:
+        platform_job = self.workflow.split("  all-tests:", 1)[1].split(
+            "  windows-tests:", 1
+        )[0]
+        exchange_job = self.workflow.split("  canonical-exchange:", 1)[1].split(
+            "  project-standards:", 1
+        )[0]
+        windows_11_job = self.workflow.split("  windows-11-emulation:", 1)[1].split(
+            "  canonical-exchange:", 1
+        )[0]
+        merge_gate = self.workflow.split("  merge-gate:", 1)[1]
+        for platform in ("ubuntu-22.04", "ubuntu-24.04", "macos-15"):
+            self.assertIn(f"- {platform}", platform_job)
+            self.assertIn(platform, exchange_job)
+        self.assertIn("windows-2025", exchange_job)
+        self.assertIn("--config Release --target bte_canonical_exchange_tests", exchange_job)
+        self.assertIn("Tests/Release/bte_canonical_exchange_tests.exe", exchange_job)
+        self.assertIn("needs: [all-tests, windows-tests]", exchange_job)
+        self.assertIn("runs-on: windows-11-arm", windows_11_job)
+        self.assertNotIn("\n    if:", windows_11_job)
+        self.assertIn("Tools/CheckPlatformTestReport.py", windows_11_job)
+        self.assertIn("--platform Windows", windows_11_job)
+        self.assertIn("if: always()", merge_gate)
+        for job in ("all-tests", "windows-tests", "windows-11-emulation", "canonical-exchange"):
+            with self.subTest(job=job):
+                self.assertIn(f"- {job}", merge_gate)
+                self.assertIn(f"needs.{job}.result != 'success'", merge_gate)
+                self.assertIn(f"needs.{job}.result == 'success'", merge_gate)
+
 
 class StaticAnalysisToolTest(unittest.TestCase):
+    def test_static_analysis_allows_time_for_the_full_tool_chain(self) -> None:
+        job = WORKFLOW_TEXT.split("  static-analysis:", 1)[1].split(
+            "  coverage:", 1
+        )[0]
+        timeout = re.search(r"^\s+timeout-minutes:\s*(\d+)\s*$", job, re.MULTILINE)
+        self.assertIsNotNone(timeout)
+        self.assertGreaterEqual(int(timeout.group(1)), 60)
+        for command in (
+            "RunStaticAnalysis.py clang-tidy",
+            "RunStaticAnalysis.py cppcheck",
+            "RunStaticAnalysis.py iwyu",
+            "scan-build-18 --use-analyzer=",
+        ):
+            with self.subTest(command=command):
+                self.assertIn(command, job)
+
     def test_iwyu_maps_platform_headers_to_portable_public_includes(self) -> None:
         mappings = {tuple(entry["include"]) for entry in IWYU_MAPPINGS}
         expected = {
@@ -294,29 +407,28 @@ class StaticAnalysisToolTest(unittest.TestCase):
 
         command = static_analysis.analyzer_command("clang-tidy", build_directory, [source])
 
-        self.assertEqual(command, ["/usr/bin/clang-tidy-18", "-p", "/tmp/build", str(source)])
+        self.assertEqual(command, ["/usr/bin/clang-tidy-18", "-p", str(build_directory), str(source)])
 
     @mock.patch.object(static_analysis.shutil, "which", return_value="/usr/bin/cppcheck")
     def test_cppcheck_command_uses_database_and_repository_suppressions(
         self, unused_which: mock.Mock
     ) -> None:
-        command = static_analysis.analyzer_command(
-            "cppcheck", Path("/tmp/build"), [Path("/tmp/repository/Src/Bar.cpp")]
-        )
+        build_directory = Path("/tmp/build")
+        source = Path("/tmp/repository/Src/Bar.cpp")
+        command = static_analysis.analyzer_command("cppcheck", build_directory, [source])
 
-        self.assertIn("--project=/tmp/build/compile_commands.json", command)
+        self.assertIn(f"--project={build_directory / 'compile_commands.json'}", command)
         self.assertIn("--error-exitcode=1", command)
-        self.assertIn("--file-filter=/tmp/repository/Src/Bar.cpp", command)
+        self.assertIn(f"--file-filter={source}", command)
         self.assertTrue(command[-1].endswith("Cppcheck.suppressions"))
 
     @mock.patch.object(static_analysis.shutil, "which", return_value="/usr/bin/iwyu_tool.py")
     def test_iwyu_command_uses_mapping_and_finding_exit_code(self, unused_which: mock.Mock) -> None:
-        command = static_analysis.analyzer_command(
-            "iwyu", Path("/tmp/build"), [Path("/tmp/repository/Src/Bar.cpp")]
-        )
+        source = Path("/tmp/repository/Src/Bar.cpp")
+        command = static_analysis.analyzer_command("iwyu", Path("/tmp/build"), [source])
 
-        self.assertIn("/tmp/repository/Src/Bar.cpp", command)
-        self.assertTrue(any(argument.endswith("Tools/Iwyu.imp") for argument in command))
+        self.assertIn(str(source), command)
+        self.assertIn(f"--mapping_file={static_analysis.REPOSITORY_ROOT / 'Tools/Iwyu.imp'}", command)
         self.assertIn("--no_fwd_decls", command)
         self.assertEqual(command[-2:], ["-Xiwyu", "--error=1"])
 

@@ -249,6 +249,7 @@ class DataFetcherTest(unittest.TestCase):
         self.assertLessEqual(max(aliveCounts), 3)
         self.assertIsNotNone(last)
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_dotted_export_preserves_symbol_and_rejects_later_alias(self) -> None:
         with tempfile.TemporaryDirectory(prefix="bte-dotted-export-") as temporary:
             root = Path(temporary)
@@ -281,6 +282,7 @@ class DataFetcherTest(unittest.TestCase):
             self.assertEqual(exported.read_bytes(), original)
             self.assertEqual((output / "SourceManifest.btesource").read_bytes(), manifest)
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_real_duckdb_late_schema_failure_preserves_published_generation(self) -> None:
         with tempfile.TemporaryDirectory(prefix="bte-export-real-rollback-") as temporary:
             root = Path(temporary)

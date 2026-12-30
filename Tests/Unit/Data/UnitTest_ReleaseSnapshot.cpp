@@ -7,6 +7,7 @@
 
 #include "Bte/Core/Cancellation.h"
 #include "Bte/Core/Digest.h"
+#include "Bte/Core/Path.h"
 #include "Bte/Core/Time.h"
 
 #include <gtest/gtest.h>
@@ -113,6 +114,7 @@ std::string readFile(const std::filesystem::path &path) {
           std::istreambuf_iterator<char>{}};
 }
 
+#if defined(NDEBUG)
 std::optional<std::uint64_t> peakResidentSetBytes() {
 #if defined(__APPLE__) || defined(__linux__)
   rusage usage{};
@@ -128,6 +130,7 @@ std::optional<std::uint64_t> peakResidentSetBytes() {
   return std::nullopt;
 #endif
 }
+#endif
 
 void writeFile(const std::filesystem::path &path, const std::string &content) {
   std::ofstream output{path, std::ios::binary | std::ios::trunc};
@@ -722,6 +725,10 @@ TEST(SegmentRetentionTest,
 
 TEST(SegmentRetentionTest,
      releaseReportsActiveSegmentDirectoryInspectionErrors) {
+#if defined(_WIN32)
+  GTEST_SKIP()
+      << "POSIX directory mode bits do not deny Windows directory traversal.";
+#else
   ScopedSnapshotFixture fixture{"release-active-directory-inspection-error"};
   fixture.writeSymbol("SYN", threeHourlyRows);
   auto request = fixture.buildRequest();
@@ -751,10 +758,15 @@ TEST(SegmentRetentionTest,
   const auto retainedPins = retention.value()->references(pinId);
   ASSERT_TRUE(retainedPins.ok()) << retainedPins.error().message;
   EXPECT_EQ(retainedPins.value(), built.value().segments);
+#endif
 }
 
 TEST(SegmentRetentionTest,
      releaseReportsTrashDirectoryInspectionErrorsAndRetainsReferences) {
+#if defined(_WIN32)
+  GTEST_SKIP()
+      << "POSIX directory mode bits do not deny Windows directory traversal.";
+#else
   ScopedSnapshotFixture fixture{"release-trash-directory-inspection-error"};
   fixture.writeSymbol("SYN", threeHourlyRows);
   auto request = fixture.buildRequest();
@@ -788,6 +800,7 @@ TEST(SegmentRetentionTest,
   const auto retainedPins = retention.value()->references(pinId);
   ASSERT_TRUE(retainedPins.ok()) << retainedPins.error().message;
   EXPECT_EQ(retainedPins.value(), built.value().segments);
+#endif
 }
 
 TEST(SegmentRetentionTest,
@@ -1280,6 +1293,38 @@ TEST(ReleaseSnapshotTest,
 
   ASSERT_TRUE(retried.ok()) << retried.error().message;
   EXPECT_EQ(retried.value().snapshotId, expected.value().snapshotId);
+}
+
+TEST(ReleaseSnapshotTest, reportsFileFailuresWithUnicodePaths) {
+  using bte::data::testing::SnapshotFailurePoint;
+  ScopedSnapshotFixture fixture{"unicode-file-failures"};
+  fixture.writeSymbol("SYN", threeHourlyRows);
+  const auto source = fixture.source() / std::filesystem::path{u"\u8cc7\u6599"};
+  std::filesystem::create_directory(source);
+  std::filesystem::copy_file(fixture.source() / "SYN.csv", source / "SYN.csv");
+  auto request = fixture.buildRequest();
+  request.sourceDirectory = source;
+  request.storeDirectory =
+      fixture.store() / std::filesystem::path{u"\u7d50\u679c"};
+
+  bte::data::testing::failSnapshotAt(SnapshotFailurePoint::sourceRead);
+  const auto read = bte::data::buildReleaseSnapshot(request);
+  bte::data::testing::clearSnapshotFailure();
+  ASSERT_FALSE(read.ok());
+  EXPECT_EQ(read.error().code, bte::core::ErrorCode::schemaMismatch);
+  EXPECT_NE(read.error().message.find(bte::core::pathUtf8(source / "SYN.csv")),
+            std::string::npos);
+
+  bte::data::testing::failSnapshotAt(SnapshotFailurePoint::artifactOpen);
+  const auto open = bte::data::buildReleaseSnapshot(request);
+  bte::data::testing::clearSnapshotFailure();
+  ASSERT_FALSE(open.ok());
+  EXPECT_EQ(open.error().code, bte::core::ErrorCode::permissionDenied);
+  EXPECT_NE(
+      open.error().message.find(bte::core::pathUtf8(request.storeDirectory)),
+      std::string::npos);
+  const auto retried = bte::data::buildReleaseSnapshot(request);
+  EXPECT_TRUE(retried.ok()) << retried.error().message;
 }
 
 TEST(ReleaseSnapshotTest, snapshotBuildReportsNonEmptySegmentStagingPath) {
@@ -2007,7 +2052,7 @@ TEST(ReleaseSnapshotTest,
      releaseSnapshotSelectionReportsOpenSelectHistoryAndSpanMetrics) {
 #if !defined(NDEBUG)
   GTEST_SKIP() << "P04 performance sampling runs in the Release profile";
-#endif
+#else
   ScopedSnapshotFixture fixture{"selection-stage-measurement"};
   constexpr auto barsPerSymbol = 10'000;
   const auto firstTimestamp = timestamp("2020-01-01 00:00:00+00:00");
@@ -2154,6 +2199,7 @@ TEST(ReleaseSnapshotTest,
     RecordProperty("peakRssBeforeSamplingBytes", *peakRssBefore);
     RecordProperty("peakRssAfterSamplingBytes", *peakRssAfter);
   }
+#endif
 }
 
 TEST(ReleaseSnapshotTest, lastCloseBeforeUtcDateExcludesRowsFromBoundaryDate) {
@@ -2643,8 +2689,7 @@ TEST(ReleaseSnapshotTest,
   EXPECT_EQ(built.value().barCount, 1U);
 }
 
-TEST(ReleaseSnapshotTest,
-     buildReportsInspectionFailureForAnUnrepresentableExactFilename) {
+TEST(ReleaseSnapshotTest, buildRejectsAnUnrepresentableExactFilename) {
   ScopedSnapshotFixture fixture{"unrepresentable-dotted-symbol-filename"};
   const auto symbol = std::string(260, 'A') + ".B";
 
@@ -2652,10 +2697,17 @@ TEST(ReleaseSnapshotTest,
       bte::data::buildReleaseSnapshot(fixture.buildRequest({symbol}));
 
   ASSERT_FALSE(built.ok());
+#if defined(_WIN32)
+  EXPECT_EQ(built.error().code, bte::core::ErrorCode::notFound);
+  EXPECT_EQ(built.error().message,
+            "Snapshot source not found: " +
+                (fixture.source() / (symbol + ".csv")).string());
+#else
   EXPECT_EQ(built.error().code, bte::core::ErrorCode::schemaMismatch);
   EXPECT_EQ(built.error().message,
             "Unable to inspect snapshot source: " +
                 (fixture.source() / (symbol + ".csv")).string());
+#endif
 }
 
 TEST(ReleaseSnapshotTest,

@@ -5,6 +5,7 @@
 #include "Bte/Core/Cancellation.h"
 #include "Bte/Core/Time.h"
 #include "Bte/Data/ReleaseSnapshot.h"
+#include "Bte/Data/SegmentRetention.h"
 #include "Bte/Results/ResultStore.h"
 
 #include "ResultReplayRequestsTestHooks.h"
@@ -17,6 +18,7 @@
 #include <QCoreApplication>
 #include <QDate>
 #include <QEventLoop>
+#include <QTemporaryDir>
 #include <QTimer>
 
 #include <algorithm>
@@ -66,12 +68,8 @@ void executeSql(const std::filesystem::path &path, const std::string &sql) {
 class ResultReplayTest : public testing::Test {
 protected:
   void SetUp() override {
-    root_ =
-        std::filesystem::temp_directory_path() /
-        ("bte-result-replay-" +
-         std::string{
-             testing::UnitTest::GetInstance()->current_test_info()->name()});
-    std::filesystem::remove_all(root_);
+    ASSERT_TRUE(temporary_.isValid());
+    root_ = temporary_.path().toStdString();
     std::filesystem::create_directories(root_ / "Source");
     std::ofstream source{root_ / "Source" / "SYN.csv"};
     source << "symbol,ts,open,high,low,close,volume,schemaName\n"
@@ -134,7 +132,6 @@ protected:
     bte::bindings::testing::clearResultReplayRequestHooks();
     bte::bindings::testing::clearResultReplayTestHooks();
     bte::results::testing::clearFailure();
-    std::filesystem::remove_all(root_);
   }
 
   static bte::core::Timestamp timestamp(const std::string &text) {
@@ -208,12 +205,80 @@ protected:
     return writer.value()->finalizeAndPromote(status, summary, terminalReason);
   }
 
+  QTemporaryDir temporary_;
   std::filesystem::path root_;
   std::vector<std::string> segments_;
   std::string snapshotId_;
   std::string resultId_;
   bte::data::DataSelectionIdentity selection_;
 };
+
+TEST_F(ResultReplayTest,
+       purgingDisjointResultKeepsOtherResultAndSnapshotUsable) {
+  const auto data = root_ / "DisjointData";
+  const auto storePath = root_ / "DisjointStore";
+  const auto built = bte::data::buildReleaseSnapshot(
+      {.sourceDirectory = root_ / "Source",
+       .storeDirectory = data,
+       .symbols = {"SYN"},
+       .rowsPerSegment = 1,
+       .calendarHash = std::string(64, 'a'),
+       .splitManifestHash = std::string(64, 'b')});
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  const bte::bindings::PersistedBacktestStorage storage{
+      .resultStore = storePath,
+      .dataStore = data,
+      .snapshotId = built.value().snapshotId,
+      .strategyHash = std::string(64, 'c')};
+  const auto runDay = [&](const QDate date) {
+    return bte::bindings::runPersistedBacktestConfiguration(
+        {.symbol = "SYN",
+         .schema = "ohlcv-1h",
+         .startDate = date,
+         .endDate = date,
+         .initialCapital = 2'000,
+         .quantityShares = 1,
+         .selectableStrategy = {}},
+        storage);
+  };
+  const auto first = runDay(QDate{2024, 1, 1});
+  const auto second = runDay(QDate{2024, 1, 2});
+  ASSERT_TRUE(first.ok()) << first.error().message;
+  ASSERT_TRUE(second.ok()) << second.error().message;
+  auto store = bte::results::ResultStore::open(storePath, data);
+  ASSERT_TRUE(store.ok());
+  ASSERT_TRUE(store.value()->publishDraft(first.value().resultId).ok());
+  ASSERT_TRUE(store.value()->publishDraft(second.value().resultId).ok());
+  const auto before =
+      store.value()->openResultWithData(second.value().resultId);
+  ASSERT_TRUE(before.ok()) << before.error().message;
+  auto retention = bte::data::SegmentRetentionStore::open(data);
+  ASSERT_TRUE(retention.ok());
+  ASSERT_TRUE(
+      retention.value()->release("snapshot-" + built.value().snapshotId).ok());
+  ASSERT_TRUE(store.value()->moveToTrash(first.value().resultId).ok());
+  ASSERT_TRUE(store.value()->purge(first.value().resultId).ok());
+  const auto after = store.value()->openResultWithData(second.value().resultId);
+  ASSERT_TRUE(after.ok()) << after.error().message;
+  EXPECT_EQ(after.value().result.canonicalResultHash,
+            before.value().result.canonicalResultHash);
+  EXPECT_EQ(after.value().result.records, before.value().result.records);
+  EXPECT_EQ(after.value().selection.bars, before.value().selection.bars);
+  EXPECT_TRUE(
+      bte::data::ReleaseSnapshotReader::open(data, built.value().snapshotId)
+          .ok());
+  ASSERT_TRUE(
+      bte::data::removeReleaseSnapshot(data, built.value().snapshotId).ok());
+  const auto historical =
+      store.value()->openResultWithData(second.value().resultId);
+  ASSERT_TRUE(historical.ok()) << historical.error().message;
+  const auto daily = bte::bindings::ResultReplay::open(
+      storePath, data, second.value().resultId,
+      bte::bindings::ResultReplayTimeframe::dailyUtc);
+  ASSERT_TRUE(daily.ok()) << daily.error().message;
+  ASSERT_NE(daily.value()->current(), nullptr);
+  EXPECT_TRUE(daily.value()->current()->partialUtcDay);
+}
 
 TEST_F(ResultReplayTest,
        hourlyOpenImmediatelyPresentsFirstFrameAndIndexedStepsStaySynchronized) {

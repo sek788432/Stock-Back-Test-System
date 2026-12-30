@@ -28,7 +28,8 @@ specification, and changes to it require a separate maintainer review.
 
 [`ResultPersistenceSafetyDesign.md`](ResultPersistenceSafetyDesign.md) records
 the implemented transaction, writer-ownership, recovery, and compatibility
-contracts for durable Backtest Results.
+contracts for durable Backtest Results, plus the accepted Simulated Trading
+schema-4 extension in §10.
 
 ## Accepted foundations
 

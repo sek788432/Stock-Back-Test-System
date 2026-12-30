@@ -3,9 +3,11 @@
 #include "Bte/Core/Bar.h"
 #include "Bte/Core/Cancellation.h"
 #include "Bte/Core/Digest.h"
+#include "Bte/Core/Path.h"
 #include "Bte/Core/Result.h"
 #include "Bte/Core/Time.h"
 
+#include "CsvBarStreamTestHooks.h"
 #include "SourceCsvManifest.h"
 
 #include <algorithm>
@@ -276,10 +278,10 @@ readLooseCsvTimeframe(const std::filesystem::path &path) {
     std::error_code fileError;
     if (std::filesystem::is_regular_file(path, fileError)) {
       return core::makeError(core::ErrorCode::schemaMismatch,
-                             "CSV file is empty: " + path.string());
+                             "CSV file is empty: " + core::pathUtf8(path));
     }
     return core::makeError(core::ErrorCode::notFound,
-                           "CSV file not found: " + path.string());
+                           "CSV file not found: " + core::pathUtf8(path));
   }
   auto columns = resolveColumns(splitCsvLine(line));
   if (!columns.ok()) {
@@ -300,9 +302,11 @@ readLooseCsvTimeframe(const std::filesystem::path &path) {
       break;
     }
   }
+  testing::applyCsvFailure(input, testing::CsvFailurePoint::looseRead);
   if (input.bad()) {
     return core::makeError(core::ErrorCode::schemaMismatch,
-                           "Unable to read CSV source: " + path.string());
+                           "Unable to read CSV source: " +
+                               core::pathUtf8(path));
   }
   return timeframe;
 }
@@ -310,7 +314,7 @@ readLooseCsvTimeframe(const std::filesystem::path &path) {
 [[nodiscard]] core::Result<CsvSourceInfo>
 inspectCsvSource(const std::filesystem::path &path, const std::string &symbol,
                  const detail::SourceManifest &manifest) {
-  const auto declaration = manifest.files.find(path.filename().string());
+  const auto declaration = manifest.files.find(core::pathUtf8(path.filename()));
   if (manifest.present && declaration == manifest.files.end()) {
     return core::makeError(core::ErrorCode::notFound,
                            "CSV source is not declared for symbol '" + symbol +
@@ -380,13 +384,14 @@ appendSymbolCatalog(std::istream &input,
     } else if (filesystemError) {
       return core::makeError(core::ErrorCode::schemaMismatch,
                              "Unable to inspect CSV source: " +
-                                 source.value().string());
+                                 core::pathUtf8(source.value()));
     }
   }
+  testing::applyCsvFailure(input, testing::CsvFailurePoint::symbolRead);
   if (input.bad()) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Unable to read symbol catalog: " +
-                               symbolsPath.string());
+                               core::pathUtf8(symbolsPath));
   }
   return {};
 }
@@ -406,11 +411,11 @@ appendDirectoryCatalog(const std::filesystem::path &csvDirectory,
       }
       continue;
     }
-    const auto filename = entry->path().filename().string();
+    const auto filename = core::pathUtf8(entry->path().filename());
     if (!filename.ends_with(".csv")) {
       continue;
     }
-    const auto symbol = entry->path().stem().string();
+    const auto symbol = core::pathUtf8(entry->path().stem());
     const auto appended =
         appendSourceCatalogEntry(symbol, entry->path(), manifest, sources);
     if (!appended.ok()) {
@@ -459,18 +464,20 @@ CsvBarStream::open(const StreamRequest &request,
   }
 
   std::ifstream input{source.value().path, std::ios::binary};
+  testing::applyCsvFailure(input, testing::CsvFailurePoint::open);
   if (!input) {
     return core::makeError(core::ErrorCode::notFound,
                            "CSV file not found: " +
-                               source.value().path.string());
+                               core::pathUtf8(source.value().path));
   }
 
   core::Sha256Accumulator sourceHash;
   std::string line;
+  testing::applyCsvFailure(input, testing::CsvFailurePoint::empty);
   if (!std::getline(input, line)) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "CSV file is empty: " +
-                               source.value().path.string());
+                               core::pathUtf8(source.value().path));
   }
   hashLine(sourceHash, line, !input.eof());
 
@@ -502,17 +509,18 @@ CsvBarStream::open(const StreamRequest &request,
     }
   }
 
+  testing::applyCsvFailure(input, testing::CsvFailurePoint::read);
   if (input.bad()) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Unable to read CSV file: " +
-                               source.value().path.string());
+                               core::pathUtf8(source.value().path));
   }
   if (source.value().manifestBound &&
       source.value().sha256 != sourceHash.finalize()) {
     return core::makeError(
         core::ErrorCode::dataSnapshotUnavailable,
         "CSV source SHA-256 does not match source manifest: " +
-            source.value().path.filename().string());
+            core::pathUtf8(source.value().path.filename()));
   }
 
   std::ranges::sort(bars, {}, &core::Bar::ts);
@@ -570,7 +578,7 @@ CsvBarStream::availableSources(const std::filesystem::path &csvDirectory) {
   } else if (manifest.value().present) {
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Source symbol catalog is missing: " +
-                               symbolsPath.string());
+                               core::pathUtf8(symbolsPath));
   } else {
     catalogResult =
         appendDirectoryCatalog(csvDirectory, manifest.value(), sources);

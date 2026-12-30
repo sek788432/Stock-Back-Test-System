@@ -7,6 +7,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 
+@unittest.skipUnless(os.name == "posix", "Unix developer shell entry points and executable permissions")
 class ProjectScriptsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
@@ -88,6 +90,104 @@ class ProjectScriptsTest(unittest.TestCase):
             return []
         return self.command_log.read_text(encoding="utf-8").splitlines()
 
+    def initialize_git_range_fixture(self) -> tuple[Path, dict[str, str]]:
+        repository = self.root / "Git Range Repository"
+        repository.mkdir()
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "GIT_AUTHOR_NAME": "Coverage Range Test",
+                "GIT_AUTHOR_EMAIL": "coverage-range@example.invalid",
+                "GIT_COMMITTER_NAME": "Coverage Range Test",
+                "GIT_COMMITTER_EMAIL": "coverage-range@example.invalid",
+            }
+        )
+        subprocess.run(
+            ["git", "init", "--quiet", "--initial-branch=main"],
+            cwd=repository,
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "Coverage Range Test"],
+            cwd=repository,
+            env=environment,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.email", "coverage-range@example.invalid"],
+            cwd=repository,
+            env=environment,
+            check=True,
+        )
+        source = repository / "Src/sample.cpp"
+        source.parent.mkdir()
+        source.write_text("int value = 0;\n", encoding="utf-8")
+        self.commit_git_fixture(repository, environment)
+        return repository, environment
+
+    def commit_git_fixture(
+        self,
+        repository: Path,
+        environment: dict[str, str],
+        message: str = "coverage fixture",
+    ) -> str:
+        subprocess.run(
+            ["git", "add", "Src/sample.cpp"],
+            cwd=repository,
+            env=environment,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "commit", "--quiet", "-m", message],
+            cwd=repository,
+            env=environment,
+            check=True,
+        )
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repository,
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def run_branch_coverage_gate(
+        self,
+        repository: Path,
+        environment: dict[str, str],
+        base: str,
+        head: str,
+    ) -> subprocess.CompletedProcess[str]:
+        report = self.root / "coverage.json"
+        report.write_text(
+            '{"files":[{"file":"Src/sample.cpp","lines":[{"line_number":2,'
+            '"gcovr/decision":{"type":"conditional","count_true":0,'
+            '"count_false":0}}]}]}',
+            encoding="utf-8",
+        )
+        return subprocess.run(
+            [
+                sys.executable,
+                str(REPOSITORY_ROOT / "Tools/CheckDiffBranchCoverage.py"),
+                str(report),
+                "--base",
+                base,
+                "--head",
+                head,
+                "--fail-under",
+                "100",
+            ],
+            cwd=repository,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
     def test_launch_bundles_managed_python_runtime_on_apple_silicon(self) -> None:
         script = self.copy_script("Launch.sh")
         self.install_fake_command(
@@ -97,6 +197,14 @@ class ProjectScriptsTest(unittest.TestCase):
         )
         self.install_fake_command(
             "cmake", 'printf "cmake %s\n" "$*" >> "$BTE_SCRIPT_TEST_LOG"\n'
+        )
+        self.install_fake_command(
+            "open",
+            'printf "open" >> "$BTE_SCRIPT_TEST_LOG"\n'
+            'for argument in "$@"; do '
+            'printf " <%s>" "$argument" >> "$BTE_SCRIPT_TEST_LOG"; '
+            'done\n'
+            'printf "\\n" >> "$BTE_SCRIPT_TEST_LOG"\n',
         )
         self.install_fake_snapshot_builder()
         app = (
@@ -116,6 +224,20 @@ class ProjectScriptsTest(unittest.TestCase):
             f"-DBTE_PYTHON_RUNTIME_ARTIFACTS_DIR={self.root / 'Output/PythonRuntimeArtifacts'}",
             configure_command,
         )
+        app_bundle = self.root / "Output/qt-dev/Src/App/stockBacktester.app"
+        app_digest = hashlib.sha256(app.read_bytes()).hexdigest()
+        launch_command = self.logged_commands()[-1]
+        self.assertIn("<-n> <-W>", launch_command)
+        self.assertIn(
+            f"<BTE_DATA_STORE={self.root / 'Output/DevData'}>", launch_command
+        )
+        self.assertIn(f"<BTE_DATA_SNAPSHOT_ID={'a' * 64}>", launch_command)
+        self.assertIn(f"<BTE_LAUNCH_CHECKOUT={self.root}>", launch_command)
+        self.assertIn("<BTE_LAUNCH_BRANCH=unavailable>", launch_command)
+        self.assertIn("<BTE_LAUNCH_COMMIT=unavailable>", launch_command)
+        self.assertIn("<BTE_LAUNCH_DIRTY=unknown>", launch_command)
+        self.assertIn(f"<BTE_LAUNCH_APP_SHA256={app_digest}>", launch_command)
+        self.assertIn(f"<{app_bundle}>", launch_command)
 
     def test_launch_configures_builds_and_starts_qt_app_from_any_directory(self) -> None:
         script = self.copy_script("Launch.sh")
@@ -150,7 +272,7 @@ class ProjectScriptsTest(unittest.TestCase):
                 f"{self.root / 'Output/DevData'} "
                 f"{'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'} "
                 f"{'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'} "
-                "AAPL MSFT NVDA",
+                "AAPL AMD AMZN AVGO COST GOOG GOOGL INTC JPM MA META MSFT NFLX NVDA TSLA UNH V WMT XOM",
                 f"app {self.root} data={self.root / 'Output/DevData'} "
                 f"snapshot={'a' * 64}",
             ],
@@ -430,9 +552,10 @@ fi
         self.assertEqual(
             self.logged_commands(),
             [
-                "cmake --preset qt-dev -DBTE_BUILD_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON",
-                "cmake --build --preset qt-dev --parallel",
-                "ctest --preset qt-dev --no-tests=error",
+                f"cmake --preset qt-dev -B {self.root / 'Output/qt-test'} -DBTE_BUILD_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "
+                "-DBTE_BUNDLE_MANAGED_PYTHON_RUNTIME=OFF",
+                f"cmake --build {self.root / 'Output/qt-test'} --parallel",
+                f"ctest --test-dir {self.root / 'Output/qt-test'} --output-on-failure --no-tests=error",
             ],
         )
 
@@ -446,7 +569,7 @@ fi
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.logged_commands()[-1],
-            "ctest --preset qt-dev --no-tests=error --verbose",
+            f"ctest --test-dir {self.root / 'Output/qt-test'} --output-on-failure --no-tests=error --verbose",
         )
 
     def install_quality_commands(self) -> None:
@@ -544,7 +667,9 @@ fi
             "git",
             """
 printf "git %s\\n" "$*" >> "$BTE_SCRIPT_TEST_LOG"
-if [[ "$1" == "rev-parse" && "$*" == *"base-sha"* ]]; then
+if [[ "$1" == "merge-base" ]]; then
+  echo merge-base-sha
+elif [[ "$1" == "rev-parse" && "$*" == *"base-sha"* ]]; then
   echo base-sha
 elif [[ "$1" == "rev-parse" ]]; then
   echo head-sha
@@ -595,11 +720,11 @@ fi
             commands,
         )
         self.assertIn(
-            "diff-cover Output/CoverageReport/coverage.xml --compare-branch=base-sha --fail-under=98",
+            "diff-cover Output/CoverageReport/coverage.xml --compare-branch=merge-base-sha --fail-under=98",
             commands,
         )
         self.assertIn(
-            "python3 Tools/CheckDiffBranchCoverage.py Output/CoverageReport/coverage.json --base base-sha --head head-sha --fail-under 90",
+            "python3 Tools/CheckDiffBranchCoverage.py Output/CoverageReport/coverage.json --base merge-base-sha --head head-sha --fail-under 90",
             commands,
         )
         self.assertFalse(any(command.startswith("scan-build ") for command in commands))
@@ -1079,7 +1204,9 @@ fi
         self.install_fake_command(
             "git",
             """
-if [[ "$1" == "rev-parse" && "$*" == *"origin/main"* ]]; then
+if [[ "$1" == "merge-base" ]]; then
+  echo merge-base-sha
+elif [[ "$1" == "rev-parse" && "$*" == *"origin/main"* ]]; then
   echo base-sha
 elif [[ "$1" == "rev-parse" ]]; then
   echo head-sha
@@ -1142,7 +1269,9 @@ printf "python3.12 %s\\n" "$*" >> "$BTE_SCRIPT_TEST_LOG"
         self.install_fake_command(
             "git",
             """
-if [[ "$1" == "rev-parse" && "$*" == *"origin/main"* ]]; then
+if [[ "$1" == "merge-base" ]]; then
+  echo merge-base-sha
+elif [[ "$1" == "rev-parse" && "$*" == *"origin/main"* ]]; then
   echo base-sha
 elif [[ "$1" == "rev-parse" ]]; then
   echo head-sha
@@ -1240,6 +1369,145 @@ exit 29
                     "python3 Tools/CheckDiffBranchCoverage.py coverage.json --base base-sha --head head-sha --fail-under 90",
                     self.logged_commands(),
                 )
+
+    def test_changed_branch_gate_uses_merge_base_for_ancestor_history(self) -> None:
+        repository, environment = self.initialize_git_range_fixture()
+        base = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repository,
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        (repository / "Src/sample.cpp").write_text(
+            "int value = 0;\nif (value != 0) {}\n", encoding="utf-8"
+        )
+        head = self.commit_git_fixture(repository, environment)
+
+        result = self.run_branch_coverage_gate(repository, environment, base, head)
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Changed-branch coverage: 0.0% (0/2)", result.stdout)
+
+    def test_changed_branch_gate_uses_merge_base_for_diverged_history(self) -> None:
+        repository, environment = self.initialize_git_range_fixture()
+        common = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repository,
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        subprocess.run(
+            ["git", "switch", "--quiet", "-c", "submitted"],
+            cwd=repository,
+            env=environment,
+            check=True,
+        )
+        (repository / "Src/sample.cpp").write_text(
+            "int value = 0;\nif (value != 0) {}\n", encoding="utf-8"
+        )
+        head = self.commit_git_fixture(repository, environment)
+        subprocess.run(
+            ["git", "switch", "--quiet", "main"],
+            cwd=repository,
+            env=environment,
+            check=True,
+        )
+        (repository / "Src/sample.cpp").write_text(
+            "int value = 0;\nint base_only = 1;\n", encoding="utf-8"
+        )
+        base = self.commit_git_fixture(repository, environment, "base independent commit")
+        merge_base = subprocess.run(
+            ["git", "merge-base", base, head],
+            cwd=repository,
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        self.assertEqual(merge_base, common)
+
+        result = self.run_branch_coverage_gate(repository, environment, base, head)
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Changed-branch coverage: 0.0% (0/2)", result.stdout)
+
+    def test_changed_branch_gate_covers_same_tree_independent_commit(self) -> None:
+        repository, environment = self.initialize_git_range_fixture()
+        common = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repository,
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        subprocess.run(
+            ["git", "switch", "--quiet", "-c", "submitted"],
+            cwd=repository,
+            env=environment,
+            check=True,
+        )
+        (repository / "Src/sample.cpp").write_text(
+            "int value = 0;\nif (value != 0) {}\n", encoding="utf-8"
+        )
+        head = self.commit_git_fixture(
+            repository, environment, "submitted independent commit"
+        )
+        subprocess.run(
+            ["git", "switch", "--quiet", "main"],
+            cwd=repository,
+            env=environment,
+            check=True,
+        )
+        (repository / "Src/sample.cpp").write_text(
+            "int value = 0;\nif (value != 0) {}\n", encoding="utf-8"
+        )
+        base = self.commit_git_fixture(
+            repository, environment, "base independent commit"
+        )
+        same_tree = subprocess.run(
+            ["git", "diff", "--quiet", base, head, "--", "Src"],
+            cwd=repository,
+            env=environment,
+            check=False,
+        )
+        self.assertEqual(same_tree.returncode, 0)
+        two_tip_diff = subprocess.run(
+            ["git", "diff", "--unified=0", base, head, "--", "Src"],
+            cwd=repository,
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(two_tip_diff.stdout, "")
+        merge_base = subprocess.run(
+            ["git", "merge-base", base, head],
+            cwd=repository,
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        review_diff = subprocess.run(
+            ["git", "diff", "--unified=0", merge_base, head, "--", "Src"],
+            cwd=repository,
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertIn("+++ b/Src/sample.cpp", review_diff)
+        self.assertIn("@@ -1,0 +2 @@", review_diff)
+
+        result = self.run_branch_coverage_gate(repository, environment, base, head)
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Changed-branch coverage: 0.0% (0/2)", result.stdout)
 
 
 if __name__ == "__main__":

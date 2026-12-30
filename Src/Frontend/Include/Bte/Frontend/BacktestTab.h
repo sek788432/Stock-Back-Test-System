@@ -51,8 +51,11 @@ public:
   createApplicationConfigured(QWidget *parent = nullptr);
   void setPythonStrategyDraft(QString sourceUtf8,
                               QString canonicalParametersJson);
+  void runPythonStrategy(QString sourceUtf8, QString canonicalParametersJson);
+  void cancelPythonRun();
   void setVerificationRunner(VerificationRunner runner);
   void setConsentProvider(ConsentProvider provider);
+  void setExecutionSlot(std::shared_ptr<class ExecutionSlot> slot);
   ~BacktestTab() override;
   BacktestTab(const BacktestTab &) = delete;
   BacktestTab &operator=(const BacktestTab &) = delete;
@@ -60,6 +63,8 @@ public:
   BacktestTab &operator=(BacktestTab &&) = delete;
 
 signals:
+  void pythonRunUpdated(const QString &status, bool active,
+                        const QString &diagnostics);
   void openResultInReplay(const QString &resultId);
   void verificationProgressUpdated(QString statusText);
 

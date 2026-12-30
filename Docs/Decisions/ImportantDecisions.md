@@ -85,7 +85,9 @@ an engine redesign.
 ## Engine and release-data authority
 
 **Current decision.** The project-owned C++ engine alone owns chronology,
-orders, fills, portfolio accounting, margin, metrics, and durable results.
+orders, fills, portfolio accounting, margin, metrics, and durable results for
+Backtest and discretionary Simulated Trading. Simulated Trading is a paced execution
+mode of that engine, not a second implementation in Frontend or Replay.
 Selectable Conditions compile to a typed C++ plan; Python Script Strategies run
 as trusted local code in an isolated worker and submit commands to the same
 engine when the pinned managed runtime is available. Release execution reads an
@@ -246,6 +248,89 @@ data.
 **Owning specification.** [`Architecture.md`](../Specs/Architecture.md),
 [`DataLayer.md`](../Specs/DataLayer.md), and
 [`EngineReplayPnL.md`](../Specs/EngineReplayPnL.md).
+
+## Simulated Trading execution and result identity
+
+**Current decision.** Historical Simulated Trading advances the same C++ Engine
+execution and fixed-point accounting used by Backtest. It records its own
+ordered user actions, versioned orders, protective-order groups, fills,
+portfolio checkpoints, terminal reason, and immutable source references in a
+new major `.bteresult` schema. Released schema 2 and schema 3 records, readers,
+and canonical hashes remain unchanged. The chart is a masked projection of the
+committed execution prefix. Blind-mode reveal consent and presentation
+preferences are outside canonical identity. A single app-wide execution slot
+serializes Simulated Trading and Backtest.
+
+**Why.** Simulated orders and amendments need durable identities, activation
+positions, replace/cancel links, and account checkpoints that existing result
+schemas do not encode. Recording only screenshots or UI state would not
+reproduce or audit fills. Reusing Engine keeps market chronology, protection
+priority, fixed-point accounting, and fees consistent. Masking the UI lets
+practice sessions avoid revealing absolute dates while canonical records keep
+the real source timestamps.
+
+**Important rejected alternatives.** Executing fills in Frontend or a second
+simulation engine was rejected because it would duplicate order chronology and
+accounting. Reinterpreting schemas 2 or 3 was rejected because their canonical
+hash framing is frozen. Exposing blind sessions through an ordinary timestamp
+rendering path was rejected because catalog or replay navigation could reveal
+the answer without user consent.
+
+**Consequences.** Schema 4's exact fields, framing, validation, recovery, and
+compatibility contract is defined in the Result Persistence Safety Design §10.
+Existing readers must continue accepting schemas 2 and 3 under their original
+validators. End-to-end tests must cover committed-prefix recovery, cross-speed
+determinism, and every presentation path that can reveal blind timestamps.
+Public release remains subject to the existing immutable-data rights and
+split-manifest gates.
+
+**Owning specification.** [`Architecture.md`](../Specs/Architecture.md),
+[`FrontendQt.md`](../Specs/FrontendQt.md),
+[`BacktestReplayProduct.md`](../Specs/BacktestReplayProduct.md),
+[`EngineReplayPnL.md`](../Specs/EngineReplayPnL.md), and
+[`ResultPersistenceSafetyDesign.md`](../Specs/ResultPersistenceSafetyDesign.md).
+
+## Published snapshot retention
+
+**Current decision.** Every published Release Snapshot retains all of its
+segments independently of Result references until that snapshot is explicitly
+removed. Historical Result reads validate the persisted spans rather than
+requiring unrelated segments to remain available.
+
+**Why.** A snapshot selected for a new Backtest must not become unusable when
+an unrelated Result is purged, while existing Results retain their exact data.
+
+**Important rejected alternatives.** Retaining only Result-pinned segments
+breaks future use of a published snapshot. Retaining only one active snapshot
+would require a durable active-snapshot switch and could invalidate other
+published snapshots without an explicit removal.
+
+**Consequences.** Published snapshots consume storage until explicitly
+removed. Snapshot publication and Result retention must coordinate so that
+segment reclamation cannot race publication; legacy published snapshots need
+the same protection.
+
+**Owning specification.** [`DataLayer.md`](../Specs/DataLayer.md).
+
+## Extract generation publication
+
+**Current decision.** A request with any zero-row symbol publishes nothing
+and exits unsuccessfully. Successful extraction publishes a complete staged
+directory and its manifest as one generation.
+
+**Why.** A partial refresh or an empty alias must not invalidate the prior
+release input or silently remove a symbol.
+
+**Important rejected alternatives.** Publishing nonempty symbols while
+deleting zero-row outputs would change the data generation despite a failing
+exit status. Replacing CSV files one by one permits a crash to leave their
+manifest inconsistent.
+
+**Consequences.** Replacing an existing generation requires an atomic
+directory exchange on the host filesystem; hosts without that capability must
+fail without changing the current generation.
+
+**Owning specification.** [`DataLayer.md`](../Specs/DataLayer.md).
 
 ## Agent authority and repository layout
 
@@ -415,15 +500,35 @@ readable after an explicit copy migration.
 **Current decision.** Every submitted revision must pass the full-tree project
 standards audit, all registered tests, complete-project clang-tidy/cppcheck/
 IWYU/scan-build analysis, separate ASan/UBSan/LSan and TSan jobs, and 98 percent
-changed-line plus 90 percent changed-branch coverage. `RunQuality.sh` is the
-matching local entry point. The CI coverage job uses its Clang source-based
-profile and report pipeline on the supported macOS arm64 target, with verified
-locked managed Python runtime artifacts so successful Python Strategy paths
-are measured. Changed-line and branch thresholds remain the same as the local
-quality workflow. External actions use immutable commit SHAs,
-checkout credentials are not persisted, and coverage dependencies use an exact
-hash-locked closure. Generated reports stay untracked and CI publishes
-per-commit evidence.
+changed-line plus 90 percent changed-branch coverage. On macOS, the merge gate
+also repeats `ManagedWorkerProcessTest.reportsSpawnSetupFailuresAndReleasesEveryDescriptor`
+three times after the full CTest suite to catch intermittent process setup
+failures. The application test matrix uses explicit Ubuntu 22.04 and 24.04
+x64, macOS 15 arm64, Windows Server 2025 x64 and Windows 11 ARM64 hosted
+runners. The Windows 11 runner executes x64 binaries under emulation.
+Every platform must build with warnings as errors and pass registered tests.
+The Ubuntu, macOS and Windows Server platforms each export the same verified
+synthetic Selectable Conditions Result and retained Data Segments. Each
+replay-only consumer must reopen every producer artifact and validate the
+frozen canonical hash and replay assertions.
+Failure, cancellation, skipped required jobs, and missing or invalid exchanged
+artifacts cannot satisfy the aggregate. For issue #90, the approved development
+acceptance combines Windows 11 ARM64 x64 emulation and native Windows Server
+x64 testing. Native Windows 11 x64 desktop verification remains a release
+acceptance requirement. `RunQuality.sh` is the matching local entry point. The CI coverage job
+uses its Clang source-based profile and report pipeline on the supported macOS
+arm64 target, with verified locked managed Python runtime artifacts so
+successful Python Strategy paths are measured. Changed-line and branch
+thresholds remain the same as the local quality workflow. Both changed-code
+gates use the resolved merge base of the requested base and submitted head,
+then compare that merge-base tree with the head tree (`base...head`). The
+workflow passes the resolved commit to both diff-cover and the changed-branch
+checker. The aggregate check is named `Merge gate (all required checks)` for
+pull requests and `Post-merge verification` for pushes, so post-merge results
+remain visible without being mistaken for a pre-merge decision. External
+actions use immutable commit SHAs, checkout credentials are not persisted, and
+coverage dependencies use an exact hash-locked closure. Generated reports stay
+untracked and CI publishes per-commit evidence.
 
 The line-hit merge removes a gcovr noncode record only when a readable source
 and LLVM DA records for that file establish that the line is not compiler-mapped,
@@ -434,6 +539,9 @@ all records to avoid ambiguous multiline lexical context. Physical source line
 numbers use newline splitting. Missing evidence, macro definitions, executable
 lines, compiler-mapped zero-hit lines, and excluded records are preserved. The
 98/90 percent thresholds and all branch/decision data remain unchanged.
+LLVM-mapped executable lines missing from gcovr are added with their actual
+compiler hit counts, including zero hits; an omitted source record must not
+remove changed executable code from the coverage denominator.
 
 **Why.** A diff-only standards check can hide existing violations, while
 changed-unit analysis cannot prove the submitted toolchain still accepts the
@@ -441,6 +549,11 @@ whole project. Diff coverage measures the behavior introduced by a change
 without redistributing historic test debt. Independent analyzers, sanitizers,
 and line-oriented rules catch different defect classes; no one layer can claim
 semantic completeness.
+
+The merge-base range keeps line and branch denominators aligned on ancestor,
+diverged, and same-tree histories. A two-tip tree comparison was rejected
+because independently created commits can produce identical trees while the
+submitted head still contains changed lines relative to their shared ancestor.
 
 gcovr can introduce uncovered pseudo-lines while converting LLVM source-based
 profiles, including comments and conditional directives that LLVM does not map
@@ -458,6 +571,13 @@ can be stale and create merge noise. Treating regular expressions as proof of
 design, performance, or ownership was rejected because those judgments require
 AST/runtime evidence and review.
 
+A compile-only Windows job and comparing physical SQLite file hashes were
+rejected because they cannot demonstrate the persisted functional contract or
+replay compatibility. Windows Server alone omits the Windows 11 desktop OS.
+Windows 11 ARM64 emulation exercises x64 application binaries on the desktop
+OS, while native Server x64 testing covers the processor architecture.
+Neither establishes native Windows 11 x64 release acceptance.
+
 Blanket removal of zero-hit or compiler-unmapped records was rejected because
 it could hide executable code or decision evidence. Inferring multiline C++
 lexical context from a line prefix was rejected because raw strings, block
@@ -471,6 +591,33 @@ with the application. Gate changes require an approved update to this entry,
 the owning specification, focused tests, and review.
 
 **Owning specification.** [`CiDevFlow.md`](../Specs/CiDevFlow.md).
+
+## Strategy draft cross-instance conflicts
+
+**Current decision.** Strategy draft saves compare the current file with the
+version loaded or last saved by that window while holding a cross-process
+write lock. If another instance has changed the file, the stale window refuses
+to overwrite it and retains its in-memory edits. Unchanged saves do not rotate
+the previous valid generation.
+
+**Why.** A draft is the user's only recoverable local Strategy work. A stale
+window must not silently erase a newer draft or replace its distinct recovery
+copy.
+
+**Important rejected alternatives.** Last-writer-wins was rejected because a
+save from an inactive window can destroy newer work. An automatic merge was
+rejected because source and parameter edits have no reliable conflict-free
+merge semantics. A save-time overwrite prompt was rejected because autosave
+cannot safely wait for a modal choice and should preserve the current window's
+edits without silently changing disk state.
+
+**Consequences.** After a detected conflict, the visible file remains the
+newer disk draft and the stale window keeps its edits for copying or later
+reconciliation. The user must reopen the current draft before saving a new
+generation. The previous valid generation changes only after a conflict-free
+save.
+
+**Owning specification.** [`StrategyAuthoring.md`](../Specs/StrategyAuthoring.md).
 
 ## Canonical documentation boundaries
 

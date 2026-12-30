@@ -25,6 +25,7 @@
 #include <cmath>
 #include <compare> // IWYU pragma: keep
 #include <cstdint>
+#include <exception>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -217,6 +218,7 @@ BacktestSnapshot toSnapshot(const engine::BacktestResult &result) {
 
 struct PreparedPythonBacktest final {
   std::vector<core::Bar> bars;
+  std::vector<data::SnapshotBar> authoritativeBars;
   results::RunDescriptor descriptor;
   bindings::PythonStrategyConfiguration strategy;
   nlohmann::json parameters;
@@ -231,10 +233,10 @@ struct PreparedPythonBacktest final {
 std::filesystem::path applicationResourcesRoot() {
   const auto overrideRoot = qEnvironmentVariable("BTE_PYTHON_RESOURCES_ROOT");
   if (!overrideRoot.isEmpty()) {
-    return std::filesystem::path{overrideRoot.toStdString()};
+    return std::filesystem::path{overrideRoot.toStdU16String()};
   }
   auto applicationPath = std::filesystem::path{
-      QCoreApplication::applicationDirPath().toStdString()};
+      QCoreApplication::applicationDirPath().toStdU16String()};
   if (applicationPath.filename() == "MacOS" &&
       applicationPath.parent_path().filename() == "Contents") {
     return applicationPath.parent_path() / "Resources";
@@ -246,7 +248,7 @@ std::filesystem::path
 applicationWorkerBootstrapPath(const std::filesystem::path &resourcesRoot) {
   const auto overridePath = qEnvironmentVariable("BTE_PYTHON_WORKER_BOOTSTRAP");
   if (!overridePath.isEmpty()) {
-    return std::filesystem::path{overridePath.toStdString()};
+    return std::filesystem::path{overridePath.toStdU16String()};
   }
   auto packaged = resourcesRoot / "Python" / "worker_bootstrap.py";
   if (std::filesystem::is_regular_file(packaged)) {
@@ -399,6 +401,7 @@ results::RunDescriptor makePythonRunDescriptor(
               .runtime = resultRuntimeProvenance(runtime),
               .provenanceAvailability = recordedProvenance,
           },
+      .trading = std::nullopt,
   };
 }
 
@@ -466,6 +469,7 @@ preparePythonBacktest(const BacktestConfiguration &configuration,
       parameters.value().at("quantity").get<std::int64_t>();
   return PreparedPythonBacktest{
       .bars = std::move(bars),
+      .authoritativeBars = std::move(selection.bars),
       .descriptor = std::move(descriptor),
       .strategy = *configuration.pythonStrategy,
       .parameters = std::move(parameters).value(),
@@ -600,7 +604,8 @@ core::Result<engine::RecordedBacktestOutcome> executePythonAttempt(
        .selectableStrategy = std::nullopt,
        .previousDataDayClose = std::nullopt,
        .previousDataDays = {},
-       .requiredFinalMarkTimestamp = std::nullopt},
+       .requiredFinalMarkTimestamp = std::nullopt,
+       .authoritativeBars = prepared.authoritativeBars},
       std::move(strategy).value(), *store.value(), prepared.descriptor,
       cancellation, onResultCreated);
 }
@@ -755,6 +760,7 @@ recordPersistedBacktest(const BacktestConfiguration &configuration,
           strategy::canonicalStrategyHash(configuration.selectableStrategy),
       .dataSelection = data.selection.identity,
       .provenance = {},
+      .trading = std::nullopt,
   };
   auto recorded = engine::runBacktestAndRecord(
       {.bars = std::move(data.bars),
@@ -764,7 +770,8 @@ recordPersistedBacktest(const BacktestConfiguration &configuration,
        .quantityShares = configuration.quantityShares,
        .selectableStrategy = configuration.selectableStrategy,
        .previousDataDayClose = data.previousDataDayClose,
-       .previousDataDays = std::move(data.previousDataDays)},
+       .previousDataDays = std::move(data.previousDataDays),
+       .authoritativeBars = std::move(data.selection.bars)},
       *store.value(), descriptor, cancellation);
   if (!recorded.ok()) {
     return recorded.error();
@@ -846,6 +853,32 @@ runPersistedSelectableConfiguration(
 
 } // namespace
 
+core::Result<BacktestDataSnapshotSummary>
+loadBacktestDataSnapshotSummary(const std::filesystem::path &dataStore,
+                                const std::string &snapshotId,
+                                const core::CancellationToken &cancellation) {
+  try {
+    auto reader =
+        data::ReleaseSnapshotReader::open(dataStore, snapshotId, cancellation);
+    if (!reader.ok()) {
+      return reader.error();
+    }
+    const auto summary = reader.value()->summary();
+    return BacktestDataSnapshotSummary{
+        .snapshotId = summary.snapshotId,
+        .symbols = summary.symbols,
+        .barCount = summary.barCount,
+    };
+  } catch (const std::exception &error) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           std::string{"Unable to verify data snapshot: "} +
+                               error.what());
+  } catch (...) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Unable to verify data snapshot");
+  }
+}
+
 #if defined(BTE_ENABLE_TEST_HOOKS)
 namespace testing {
 
@@ -912,6 +945,7 @@ runBacktestSession(
       .selectableStrategy = std::move(selectableStrategy),
       .previousDataDayClose = std::nullopt,
       .previousDataDays = {},
+      .authoritativeBars = {},
   };
   auto engineResult = engine::runBacktest(request, cancellation);
   if (!engineResult.ok()) {

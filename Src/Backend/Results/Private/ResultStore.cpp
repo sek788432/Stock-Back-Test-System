@@ -1,4 +1,5 @@
 #include "Bte/Results/ResultStore.h"
+#include "Bte/Core/Path.h"
 
 #include "Bte/Core/CanonicalJson.h"
 #include "Bte/Core/Digest.h"
@@ -7,8 +8,10 @@
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Data/SegmentRetention.h"
 
+#include "ResultCatalogSummaryIndex.h"
 #include "ResultProvenanceCodec.h"
 #include "ResultStoreTestHooks.h"
+#include "TradingResultCodec.h"
 
 #include <sqlite3.h>
 
@@ -16,17 +19,19 @@
 #include <array>
 #if defined(BTE_ENABLE_TEST_HOOKS)
 #include <atomic>
-#include <mutex>
 #endif
+#include <charconv>
 #include <chrono>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional> // IWYU pragma: keep
 #include <initializer_list>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <nlohmann/detail/input/json_sax.hpp>      // IWYU pragma: keep
 #include <nlohmann/detail/iterators/iter_impl.hpp> // IWYU pragma: keep
 #include <nlohmann/detail/json_ref.hpp>
@@ -36,9 +41,12 @@
 #include <random>
 #include <ranges> // IWYU pragma: keep
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -50,6 +58,7 @@ using core::serializeCanonicalJson;
 
 constexpr std::int64_t schemaTwoVersion = 2;
 constexpr std::int64_t schemaThreeVersion = 3;
+constexpr std::int64_t schemaFourVersion = 4;
 constexpr std::int64_t schemaVersion = schemaTwoVersion;
 constexpr std::string_view numericPolicy = "fixed-point-v1";
 constexpr std::string_view aggregationPolicy = "utcCalendarDayV1";
@@ -57,12 +66,47 @@ constexpr std::string_view aggregationPolicy = "utcCalendarDayV1";
 enum class DataValidationPolicy : std::uint8_t { deferToCaller, validateExact };
 enum class ResultStatusPolicy : std::uint8_t { terminalOnly, allowRunning };
 
+struct DataSelectionIdentityHash final {
+  [[nodiscard]] std::size_t
+  operator()(const data::DataSelectionIdentity &identity) const noexcept {
+    std::size_t seed = 0;
+    const auto mix = [&seed]<typename Value>(const Value &value) {
+      seed ^=
+          std::hash<Value>{}(value) + 0x9e3779b9U + (seed << 6U) + (seed >> 2U);
+    };
+    mix(identity.snapshotId);
+    mix(identity.calendarHash);
+    mix(identity.splitManifestHash);
+    mix(identity.timeframe);
+    mix(identity.profile);
+    for (const auto &span : identity.spans) {
+      mix(span.segmentOrdinal);
+      mix(span.symbol);
+      mix(span.segmentId);
+      mix(span.segmentHash);
+      mix(span.firstRow);
+      mix(span.rowCount);
+      mix(core::time::toUnixMillis(span.firstTimestamp));
+      mix(core::time::toUnixMillis(span.lastTimestamp));
+    }
+    return seed;
+  }
+};
+
+struct DataSelectionValidationCache final {
+  std::unordered_set<data::DataSelectionIdentity, DataSelectionIdentityHash>
+      validatedSelections;
+};
+
 [[nodiscard]] ResultCapabilities
 capabilitiesFor(const RunDescriptor &descriptor) {
   auto capabilities = ResultCapabilities{};
   if (descriptor.schemaVersion == schemaThreeVersion &&
       descriptor.provenance.strategyMode == StrategyMode::python) {
     capabilities.strategyLogs = true;
+  }
+  if (descriptor.schemaVersion == schemaFourVersion) {
+    capabilities.trades = true;
   }
   return capabilities;
 }
@@ -81,6 +125,146 @@ std::atomic<std::uint32_t> &configuredFailureSkips() {
 std::atomic<core::CancellationSource *> &
 openResultWithDataCancellationSource() {
   static std::atomic<core::CancellationSource *> value{nullptr};
+  return value;
+}
+
+std::atomic<std::uint64_t> &catalogFullValidationCount() {
+  static std::atomic<std::uint64_t> value{0};
+  return value;
+}
+
+std::mutex &catalogMigrationBeforeBeginHookMutex() {
+  static std::mutex value;
+  return value;
+}
+
+std::function<void()> &catalogMigrationBeforeBeginHook() {
+  static std::function<void()> value;
+  return value;
+}
+
+void observeCatalogMigrationBeforeBegin() {
+  auto hook = std::function<void()>{};
+  {
+    const std::scoped_lock lock{catalogMigrationBeforeBeginHookMutex()};
+    hook = catalogMigrationBeforeBeginHook();
+  }
+  if (hook) {
+    hook();
+  }
+}
+
+std::mutex &catalogInitializationLockAttemptHookMutex() {
+  static std::mutex value;
+  return value;
+}
+
+std::function<void()> &catalogInitializationLockAttemptHook() {
+  static std::function<void()> value;
+  return value;
+}
+
+void observeCatalogInitializationLockAttempt() {
+  auto hook = std::function<void()>{};
+  {
+    const std::scoped_lock lock{catalogInitializationLockAttemptHookMutex()};
+    hook = catalogInitializationLockAttemptHook();
+  }
+  if (hook) {
+    hook();
+  }
+}
+
+std::mutex &catalogInitializationHookMutex() {
+  static std::mutex value;
+  return value;
+}
+
+std::function<void()> &catalogInitializationHook() {
+  static std::function<void()> value;
+  return value;
+}
+
+void observeCatalogInitialization() {
+  auto hook = std::function<void()>{};
+  {
+    const std::scoped_lock lock{catalogInitializationHookMutex()};
+    hook = catalogInitializationHook();
+  }
+  if (hook) {
+    hook();
+  }
+}
+
+std::mutex &catalogInitializationFinishedHookMutex() {
+  static std::mutex value;
+  return value;
+}
+
+std::function<void()> &catalogInitializationFinishedHook() {
+  static std::function<void()> value;
+  return value;
+}
+
+void observeCatalogInitializationFinished() {
+  auto hook = std::function<void()>{};
+  {
+    const std::scoped_lock lock{catalogInitializationFinishedHookMutex()};
+    hook = catalogInitializationFinishedHook();
+  }
+  if (hook) {
+    hook();
+  }
+}
+
+std::mutex &catalogMigrationCheckHookMutex() {
+  static std::mutex value;
+  return value;
+}
+
+std::function<void()> &catalogMigrationCheckHook() {
+  static std::function<void()> value;
+  return value;
+}
+
+void observeCatalogMigrationCheck() {
+  auto hook = std::function<void()>{};
+  {
+    const std::scoped_lock lock{catalogMigrationCheckHookMutex()};
+    hook = catalogMigrationCheckHook();
+  }
+  if (hook) {
+    hook();
+  }
+}
+
+std::atomic<std::uint64_t> &catalogSummaryIndexHitCount() {
+  static std::atomic<std::uint64_t> value{0};
+  return value;
+}
+
+std::atomic<std::uint64_t> &catalogArtifactHashMicroseconds() {
+  static std::atomic<std::uint64_t> value{0};
+  return value;
+}
+
+std::atomic<std::uint64_t> &catalogSelectionCheckMicroseconds() {
+  static std::atomic<std::uint64_t> value{0};
+  return value;
+}
+
+std::atomic<std::uint64_t> &recordStatementPrepareNanoseconds() {
+  static std::atomic<std::uint64_t> value{0};
+  return value;
+}
+
+std::atomic<std::uint64_t> &recordBatchWriteNanoseconds() {
+  static std::atomic<std::uint64_t> value{0};
+  return value;
+}
+
+std::atomic<std::uint64_t> &recordDurableCommitNanoseconds() {
+  static std::atomic<std::uint64_t> value{0};
   return value;
 }
 
@@ -202,8 +386,8 @@ public:
                              "SQLite 3.53.4 is required");
     }
     // GCOVR_EXCL_STOP
-    if (sqlite3_open_v2(path.string().c_str(), &handle_, flags, nullptr) !=
-        SQLITE_OK) {
+    if (sqlite3_open_v2(core::pathUtf8(path).c_str(), &handle_, flags,
+                        nullptr) != SQLITE_OK) {
       return error("Unable to open Result database");
     }
     sqlite3_busy_timeout(handle_, 5'000);
@@ -285,10 +469,19 @@ public:
     if (consumeFailure(testing::FailurePoint::statementPreparation)) {
       return injectedFailure("statement preparation");
     }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    const auto started = std::chrono::steady_clock::now();
+#endif
     if (sqlite3_prepare_v2(database.handle(), std::string{sql}.c_str(), -1,
                            &handle_, nullptr) != SQLITE_OK) {
       return database.error("Unable to prepare Result statement");
     }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    recordStatementPrepareNanoseconds().fetch_add(static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - started)
+            .count()));
+#endif
     return {};
   }
 
@@ -330,6 +523,14 @@ public:
     if (consumeFailure(testing::FailurePoint::statementExecution) ||
         sqlite3_step(handle_) != SQLITE_DONE) {
       return database_->error("Unable to execute Result statement");
+    }
+    return {};
+  }
+
+  [[nodiscard]] core::Result<void> resetAndClear() {
+    if (sqlite3_reset(handle_) != SQLITE_OK ||
+        sqlite3_clear_bindings(handle_) != SQLITE_OK) {
+      return database_->error("Unable to reset Result statement");
     }
     return {};
   }
@@ -911,9 +1112,25 @@ validateSchemaThreeProvenance(const RunDescriptor &descriptor) {
   return validateSchemaThreeStrategyProvenance(provenance);
 }
 
+constexpr RunStatus tradingTerminalStatus(TradingTerminalReason reason) {
+  switch (reason) {
+  case TradingTerminalReason::userEnded:
+  case TradingTerminalReason::dataExhausted:
+    return RunStatus::completed;
+  case TradingTerminalReason::interrupted:
+    return RunStatus::interrupted;
+  case TradingTerminalReason::canceled:
+    return RunStatus::canceled;
+  case TradingTerminalReason::failed:
+    return RunStatus::failed;
+  }
+  return RunStatus::failed;
+}
+
 core::Result<void> validateDescriptor(const RunDescriptor &descriptor) {
   const auto supportedSchema = descriptor.schemaVersion == schemaTwoVersion ||
-                               descriptor.schemaVersion == schemaThreeVersion;
+                               descriptor.schemaVersion == schemaThreeVersion ||
+                               descriptor.schemaVersion == schemaFourVersion;
   if (descriptor.universe.empty() ||
       descriptor.range.start >= descriptor.range.end ||
       descriptor.initialCapitalMicrodollars <= 0 ||
@@ -924,6 +1141,27 @@ core::Result<void> validateDescriptor(const RunDescriptor &descriptor) {
       descriptor.dataSelection.spans.empty()) {
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Run descriptor is invalid");
+  }
+  const auto &sessionMetadata = descriptor.trading;
+  if ((descriptor.schemaVersion == schemaFourVersion) !=
+      sessionMetadata.has_value()) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Simulated Trading Result descriptor is invalid");
+  }
+  if (sessionMetadata.has_value()) {
+    if (descriptor.strategyId != "manual-trading" ||
+        sessionMetadata->initialCapitalMicrodollars !=
+            descriptor.initialCapitalMicrodollars ||
+        sessionMetadata->resolvedStartTimestamp < descriptor.range.start ||
+        sessionMetadata->resolvedStartTimestamp >= descriptor.range.end) {
+      return core::makeError(core::ErrorCode::invalidArgument,
+                             "Simulated Trading Result descriptor is invalid");
+    }
+    const auto serialized =
+        detail::serializeTradingDescriptor(descriptor.trading.value());
+    if (!serialized.ok()) {
+      return serialized.error();
+    }
   }
   auto universe = descriptor.universe;
   std::ranges::sort(universe);
@@ -952,11 +1190,22 @@ core::Result<void> validateDescriptor(const RunDescriptor &descriptor) {
 core::Result<void>
 validateDataSelection(const std::filesystem::path &dataRoot,
                       const data::DataSelectionIdentity &identity,
-                      const core::CancellationToken &cancellation = {}) {
+                      const core::CancellationToken &cancellation = {},
+                      DataSelectionValidationCache *cache = nullptr) {
+  if (cancellation.isCancellationRequested()) {
+    return core::makeError(core::ErrorCode::cancelled,
+                           "Data Selection validation was cancelled");
+  }
+  if (cache != nullptr && cache->validatedSelections.contains(identity)) {
+    return {};
+  }
   auto reader =
       data::ReleaseSnapshotReader::openExact(dataRoot, identity, cancellation);
   if (!reader.ok()) {
     return reader.error();
+  }
+  if (cache != nullptr) {
+    cache->validatedSelections.insert(identity);
   }
   return {};
 }
@@ -984,6 +1233,168 @@ std::vector<std::string> splitUniverse(const std::string_view joined) {
     start = end + 1;
   }
   return universe;
+}
+
+nlohmann::json
+dataSelectionIndexJson(const data::DataSelectionIdentity &identity) {
+  nlohmann::json spans = nlohmann::json::array();
+  for (const auto &span : identity.spans) {
+    spans.push_back(
+        {{"firstRow", std::to_string(span.firstRow)},
+         {"firstTimestampUnixMillis",
+          std::to_string(core::time::toUnixMillis(span.firstTimestamp))},
+         {"lastTimestampUnixMillis",
+          std::to_string(core::time::toUnixMillis(span.lastTimestamp))},
+         {"manifestOrdinal", std::to_string(span.segmentOrdinal)},
+         {"rowCount", std::to_string(span.rowCount)},
+         {"segmentHash", span.segmentHash},
+         {"segmentId", span.segmentId},
+         {"symbol", span.symbol}});
+  }
+  return {{"aggregationProfile", identity.profile},
+          {"calendarHash", identity.calendarHash},
+          {"snapshotId", identity.snapshotId},
+          {"sourceTimeframe", identity.timeframe},
+          {"splitManifestHash", identity.splitManifestHash},
+          {"spans", std::move(spans)}};
+}
+
+std::optional<std::size_t> parseIndexSize(const nlohmann::json &value) {
+  if (!value.is_string()) {
+    return std::nullopt;
+  }
+  std::size_t parsed = 0;
+  const auto text = value.get<std::string>();
+  if (text.empty()) {
+    return std::nullopt;
+  }
+  const auto conversion =
+      std::from_chars(text.data(), text.data() + text.size(), parsed);
+  if (conversion.ec != std::errc{} ||
+      conversion.ptr != text.data() + text.size()) {
+    return std::nullopt;
+  }
+  return parsed;
+}
+
+std::optional<std::int64_t> parseIndexInteger(const nlohmann::json &value) {
+  if (!value.is_string()) {
+    return std::nullopt;
+  }
+  std::int64_t parsed = 0;
+  const auto text = value.get<std::string>();
+  if (text.empty()) {
+    return std::nullopt;
+  }
+  const auto conversion =
+      std::from_chars(text.data(), text.data() + text.size(), parsed);
+  if (conversion.ec != std::errc{} ||
+      conversion.ptr != text.data() + text.size()) {
+    return std::nullopt;
+  }
+  return parsed;
+}
+
+core::Result<data::DataSelectionIdentity>
+parseDataSelectionIndexJson(const std::string_view serialized) {
+  auto parsed = parseCanonicalJson(serialized);
+  if (!parsed.ok() || !parsed.value().is_object() ||
+      parsed.value().size() != 6 ||
+      !parsed.value().contains("aggregationProfile") ||
+      !parsed.value()["aggregationProfile"].is_string() ||
+      !parsed.value().contains("calendarHash") ||
+      !parsed.value()["calendarHash"].is_string() ||
+      !parsed.value().contains("snapshotId") ||
+      !parsed.value()["snapshotId"].is_string() ||
+      !parsed.value().contains("sourceTimeframe") ||
+      !parsed.value()["sourceTimeframe"].is_string() ||
+      !parsed.value().contains("splitManifestHash") ||
+      !parsed.value()["splitManifestHash"].is_string() ||
+      !parsed.value().contains("spans") ||
+      !parsed.value()["spans"].is_array()) {
+    return core::makeError(core::ErrorCode::schemaMismatch,
+                           "Result summary index selection is invalid");
+  }
+  const auto &json = parsed.value();
+  data::DataSelectionIdentity identity{
+      .snapshotId = json["snapshotId"].get<std::string>(),
+      .calendarHash = json["calendarHash"].get<std::string>(),
+      .splitManifestHash = json["splitManifestHash"].get<std::string>(),
+      .timeframe = json["sourceTimeframe"].get<std::string>(),
+      .profile = json["aggregationProfile"].get<std::string>(),
+      .spans = {},
+  };
+  for (const auto &span : json["spans"]) {
+    if (!span.is_object() || span.size() != 8 || !span.contains("firstRow") ||
+        !span.contains("firstTimestampUnixMillis") ||
+        !span.contains("lastTimestampUnixMillis") ||
+        !span.contains("manifestOrdinal") || !span.contains("rowCount") ||
+        !span.contains("segmentHash") || !span["segmentHash"].is_string() ||
+        !span.contains("segmentId") || !span["segmentId"].is_string() ||
+        !span.contains("symbol") || !span["symbol"].is_string()) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Result summary index span is invalid");
+    }
+    const auto firstRow = parseIndexSize(span["firstRow"]);
+    const auto firstTimestamp =
+        parseIndexInteger(span["firstTimestampUnixMillis"]);
+    const auto lastTimestamp =
+        parseIndexInteger(span["lastTimestampUnixMillis"]);
+    const auto ordinal = parseIndexSize(span["manifestOrdinal"]);
+    const auto rowCount = parseIndexSize(span["rowCount"]);
+    if (!firstRow || !firstTimestamp || !lastTimestamp || !ordinal ||
+        !rowCount) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Result summary index span values are invalid");
+    }
+    identity.spans.push_back({
+        .segmentOrdinal = *ordinal,
+        .symbol = span["symbol"].get<std::string>(),
+        .segmentId = span["segmentId"].get<std::string>(),
+        .segmentHash = span["segmentHash"].get<std::string>(),
+        .firstRow = *firstRow,
+        .rowCount = *rowCount,
+        .firstTimestamp = core::time::fromUnixMillis(*firstTimestamp),
+        .lastTimestamp = core::time::fromUnixMillis(*lastTimestamp),
+    });
+  }
+  return identity;
+}
+
+core::Result<std::string>
+hashArtifactFile(const std::filesystem::path &path,
+                 const core::CancellationToken &cancellation) {
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  const auto started = std::chrono::steady_clock::now();
+#endif
+  std::ifstream input(path, std::ios::binary);
+  if (!input.is_open()) {
+    return storageError("Unable to read Result artifact for summary index");
+  }
+  core::Sha256Accumulator digest;
+  std::array<char, std::size_t{64} * 1024> buffer{};
+  while (input) {
+    if (cancellation.isCancellationRequested()) {
+      return core::makeError(core::ErrorCode::cancelled,
+                             "Result catalog load was cancelled");
+    }
+    input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    const auto count = input.gcount();
+    if (count > 0) {
+      digest.update(std::as_bytes(
+          std::span{buffer.data(), static_cast<std::size_t>(count)}));
+    }
+  }
+  if (input.bad()) {
+    return storageError("Unable to read Result artifact for summary index");
+  }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  catalogArtifactHashMicroseconds().fetch_add(static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - started)
+          .count()));
+#endif
+  return digest.finalize();
 }
 
 std::string textColumn(sqlite3_stmt *statement, const int column) {
@@ -1159,14 +1570,9 @@ nlohmann::json provenanceAvailabilityJson(const ResultProvenance &provenance) {
   return result;
 }
 
-core::Result<void> updateCanonicalJsonFrame(core::Sha256Accumulator &digest,
-                                            const char tag,
-                                            const nlohmann::json &value) {
-  const auto payload = serializeCanonicalJson(value);
-  if (!payload.ok()) {
-    return payload.error();
-  }
-  const auto length = static_cast<std::uint64_t>(payload.value().size());
+void updateCanonicalFrame(core::Sha256Accumulator &digest, const char tag,
+                          const std::string_view payload) {
+  const auto length = static_cast<std::uint64_t>(payload.size());
   std::array<std::byte, 9> frameHeader{};
   frameHeader.front() = static_cast<std::byte>(static_cast<unsigned char>(tag));
   auto payloadLength = length;
@@ -1176,8 +1582,17 @@ core::Result<void> updateCanonicalJsonFrame(core::Sha256Accumulator &digest,
     payloadLength >>= 8U;
   }
   digest.update(frameHeader);
-  digest.update(
-      std::as_bytes(std::span{payload.value().data(), payload.value().size()}));
+  digest.update(std::as_bytes(std::span{payload.data(), payload.size()}));
+}
+
+core::Result<void> updateCanonicalJsonFrame(core::Sha256Accumulator &digest,
+                                            const char tag,
+                                            const nlohmann::json &value) {
+  const auto payload = serializeCanonicalJson(value);
+  if (!payload.ok()) {
+    return payload.error();
+  }
+  updateCanonicalFrame(digest, tag, payload.value());
   return {};
 }
 
@@ -1397,12 +1812,112 @@ core::Result<std::string> canonicalHashSchemaThree(
   return digest.finalize();
 }
 
+core::Result<std::string> canonicalHashSchemaFour(
+    const RunDescriptor &descriptor, const std::vector<TradingRecord> &records,
+    const RunStatus status, const std::string_view terminalReason,
+    const FinalSummary &summary) {
+  if (!descriptor.trading.has_value()) {
+    return core::makeError(core::ErrorCode::schemaMismatch,
+                           "Simulated Trading Result descriptor is missing");
+  }
+  core::Sha256Accumulator digest;
+  constexpr std::string_view domain = "BTE-MANUAL-TRADING-RESULT";
+  digest.update(std::as_bytes(std::span{domain.data(), domain.size()}));
+  constexpr std::array<std::byte, 1> separator{std::byte{0}};
+  digest.update(separator);
+  const auto &sessionMetadata = descriptor.trading.value();
+  nlohmann::json spans = nlohmann::json::array();
+  for (const auto &span : descriptor.dataSelection.spans) {
+    spans.push_back(
+        {{"firstRow", std::to_string(span.firstRow)},
+         {"firstTimestampUnixMillis",
+          std::to_string(core::time::toUnixMillis(span.firstTimestamp))},
+         {"lastTimestampUnixMillis",
+          std::to_string(core::time::toUnixMillis(span.lastTimestamp))},
+         {"rowCount", std::to_string(span.rowCount)},
+         {"segmentHash", span.segmentHash},
+         {"segmentId", span.segmentId},
+         {"segmentOrdinal", span.segmentOrdinal},
+         {"symbol", span.symbol}});
+  }
+  const nlohmann::json header{
+      {"dataSelection",
+       {{"calendarHash", descriptor.dataSelection.calendarHash},
+        {"profile", descriptor.dataSelection.profile},
+        {"snapshotId", descriptor.dataSelection.snapshotId},
+        {"spans", std::move(spans)},
+        {"splitManifestHash", descriptor.dataSelection.splitManifestHash},
+        {"timeframe", descriptor.dataSelection.timeframe}}},
+      {"executionTimeframe", sessionMetadata.executionTimeframe},
+      {"initialCapitalMicrodollars",
+       std::to_string(sessionMetadata.initialCapitalMicrodollars)},
+      {"modeVersion", sessionMetadata.modeVersion},
+      {"numericPolicy", sessionMetadata.numericPolicy},
+      {"pricePolicy", sessionMetadata.pricePolicy},
+      {"rangeEndUnixMillis",
+       std::to_string(core::time::toUnixMillis(descriptor.range.end))},
+      {"rangeStartUnixMillis",
+       std::to_string(core::time::toUnixMillis(descriptor.range.start))},
+      {"resolvedStartBarIndex", sessionMetadata.resolvedStartBarIndex},
+      {"resolvedStartTimestampUnixMillis",
+       std::to_string(
+           core::time::toUnixMillis(sessionMetadata.resolvedStartTimestamp))},
+      {"schemaVersion", schemaFourVersion},
+      {"startMode", sessionMetadata.startMode == TradingStartMode::selectedDate
+                        ? "selectedDate"
+                        : "randomDayBlind"},
+      {"universe", descriptor.universe}};
+  auto updated = updateCanonicalJsonFrame(digest, 'h', header);
+  if (!updated.ok()) {
+    return updated.error();
+  }
+  const auto serializedSession =
+      detail::serializeTradingDescriptor(sessionMetadata);
+  if (!serializedSession.ok()) {
+    return serializedSession.error();
+  }
+  updateCanonicalFrame(digest, 's', serializedSession.value());
+  for (std::size_t index = 0; index < records.size(); ++index) {
+    if (records[index].sequence != index ||
+        (index > 0U &&
+         records[index - 1U].timestamp > records[index].timestamp)) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Simulated Trading record order is invalid");
+    }
+    const auto serialized = detail::serializeTradingRecord(records[index]);
+    if (!serialized.ok()) {
+      return serialized.error();
+    }
+    updateCanonicalFrame(digest, 'm', serialized.value());
+  }
+  const nlohmann::json terminal{
+      {"diagnosticsComplete", summary.diagnosticsComplete},
+      {"finalEquityMicrodollars",
+       summary.finalEquityMicrodollars.has_value()
+           ? nlohmann::json(
+                 std::to_string(summary.finalEquityMicrodollars.value()))
+           : nlohmann::json(nullptr)},
+      {"pnlMicrodollars",
+       summary.pnlMicrodollars.has_value()
+           ? nlohmann::json(std::to_string(summary.pnlMicrodollars.value()))
+           : nlohmann::json(nullptr)},
+      {"status", runStatusName(status)},
+      {"terminalReason", terminalReason},
+  };
+  updated = updateCanonicalJsonFrame(digest, 't', terminal);
+  if (!updated.ok()) {
+    return updated.error();
+  }
+  return digest.finalize();
+}
+
 core::Result<std::string>
 canonicalHash(const RunDescriptor &descriptor,
               const std::vector<CanonicalRecord> &records,
               const RunStatus status, const std::string_view terminalReason,
               const FinalSummary &summary,
-              const std::span<const CanonicalRecord> terminalTail = {}) {
+              const std::span<const CanonicalRecord> terminalTail = {},
+              const std::vector<TradingRecord> &tradingRecords = {}) {
   if (descriptor.schemaVersion == schemaTwoVersion) {
     return canonicalHashSchemaTwo(descriptor, records, status, terminalReason,
                                   summary, terminalTail);
@@ -1410,6 +1925,14 @@ canonicalHash(const RunDescriptor &descriptor,
   if (descriptor.schemaVersion == schemaThreeVersion) {
     return canonicalHashSchemaThree(descriptor, records, status, terminalReason,
                                     summary, terminalTail);
+  }
+  if (descriptor.schemaVersion == schemaFourVersion) {
+    if (!records.empty() || !terminalTail.empty()) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Schema-4 Results cannot contain legacy records");
+    }
+    return canonicalHashSchemaFour(descriptor, tradingRecords, status,
+                                   terminalReason, summary);
   }
   return core::makeError(core::ErrorCode::schemaMismatch,
                          "Result schema version is unsupported");
@@ -1562,7 +2085,7 @@ private:
     const auto flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX |
                        (create ? SQLITE_OPEN_CREATE : 0);
     const auto status =
-        sqlite3_open_v2(path.string().c_str(), &raw, flags, nullptr);
+        sqlite3_open_v2(core::pathUtf8(path).c_str(), &raw, flags, nullptr);
     database_.reset(raw);
     if (status != SQLITE_OK) {
       return error("Unable to open Result lease");
@@ -1659,6 +2182,23 @@ core::Result<void> createResultTables(Database &database,
     if (!executed.ok()) {
       return executed.error();
     }
+  }
+  if (descriptor.schemaVersion == schemaFourVersion) {
+    for (const auto *const sql : {
+             "CREATE TABLE manual_session(canonical_json TEXT NOT NULL)",
+             "CREATE TABLE manual_records(sequence INTEGER PRIMARY KEY, "
+             "record_type TEXT NOT NULL, timestamp_ms INTEGER NOT NULL, "
+             "canonical_json TEXT NOT NULL)",
+             "CREATE TABLE manual_request_outcomes(request_id TEXT PRIMARY "
+             "KEY, payload_hash TEXT NOT NULL, first_sequence INTEGER NOT "
+             "NULL, last_sequence INTEGER NOT NULL)",
+         }) {
+      auto executed = database.execute(sql);
+      if (!executed.ok()) {
+        return executed.error();
+      }
+    }
+    return {};
   }
   if (descriptor.schemaVersion != schemaThreeVersion) {
     return {};
@@ -1841,6 +2381,22 @@ core::Result<void> createResultSchema(Database &database,
     if (!provenance.ok()) {
       return provenance.error();
     }
+  } else if (descriptor.trading.has_value()) {
+    auto serialized =
+        detail::serializeTradingDescriptor(descriptor.trading.value());
+    if (!serialized.ok()) {
+      return serialized.error();
+    }
+    Statement tradingSession;
+    const auto prepared = tradingSession.prepare(
+        database, "INSERT INTO manual_session VALUES(?1)");
+    if (!prepared.ok() || !tradingSession.text(1, serialized.value()).ok()) {
+      return database.error("Unable to bind Simulated Trading session");
+    }
+    auto inserted = tradingSession.done();
+    if (!inserted.ok()) {
+      return inserted.error();
+    }
   }
   return insertDataSpans(database, descriptor.dataSelection.spans);
 }
@@ -1853,7 +2409,8 @@ core::Result<OpenedResult> readResultFile(
     const DataValidationPolicy dataValidation,
     const ResultStatusPolicy resultStatus = ResultStatusPolicy::terminalOnly,
     const core::CancellationToken &cancellation = {},
-    const bool readOnly = false) {
+    const bool readOnly = false,
+    DataSelectionValidationCache *selectionCache = nullptr) {
   // clang-format on
   if (cancellation.isCancellationRequested()) {
     return core::makeError(core::ErrorCode::cancelled,
@@ -1890,7 +2447,8 @@ core::Result<OpenedResult> readResultFile(
   }
   const auto storedSchemaVersion = sqlite3_column_int64(meta.handle(), 0);
   if ((storedSchemaVersion != schemaTwoVersion &&
-       storedSchemaVersion != schemaThreeVersion) ||
+       storedSchemaVersion != schemaThreeVersion &&
+       storedSchemaVersion != schemaFourVersion) ||
       textColumn(meta.handle(), 5) != numericPolicy ||
       textColumn(meta.handle(), 6) != aggregationPolicy) {
     if (cancellation.isCancellationRequested()) {
@@ -2108,6 +2666,122 @@ core::Result<OpenedResult> readResultFile(
     return core::makeError(core::ErrorCode::cancelled,
                            "Result read was cancelled");
   }
+  if (storedSchemaVersion == schemaFourVersion) {
+    Statement tradingSession;
+    prepared = tradingSession.prepare(
+        *database.value(), "SELECT canonical_json FROM manual_session");
+    if (!prepared.ok() || tradingSession.step() != SQLITE_ROW) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Simulated Trading session descriptor is missing");
+    }
+    auto tradingDescriptor =
+        detail::parseTradingDescriptor(textColumn(tradingSession.handle(), 0));
+    if (!tradingDescriptor.ok() || tradingSession.step() != SQLITE_DONE) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Simulated Trading session descriptor is invalid");
+    }
+    result.trading = std::move(tradingDescriptor).value();
+    result.descriptor.trading = result.trading;
+    Statement tradingRecords;
+    prepared = tradingRecords.prepare(
+        *database.value(),
+        "SELECT sequence,record_type,timestamp_ms,canonical_json FROM "
+        "manual_records ORDER BY sequence");
+    if (!prepared.ok()) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Simulated Trading record schema is unavailable");
+    }
+    while (tradingRecords.step() == SQLITE_ROW) {
+      if (cancellation.isCancellationRequested()) {
+        return core::makeError(core::ErrorCode::cancelled,
+                               "Result read was cancelled");
+      }
+      const auto rawSequence = sqlite3_column_int64(tradingRecords.handle(), 0);
+      const auto sequence = static_cast<std::uint64_t>(rawSequence);
+      const auto timestamp = core::time::fromUnixMillis(
+          sqlite3_column_int64(tradingRecords.handle(), 2));
+      const auto canonicalJson = textColumn(tradingRecords.handle(), 3);
+      if (rawSequence < 0 || sequence != result.tradingRecords.size()) {
+        return core::makeError(core::ErrorCode::schemaMismatch,
+                               "Simulated Trading record sequence is invalid");
+      }
+      auto record =
+          detail::parseTradingRecord(sequence, timestamp, canonicalJson);
+      auto parsedRecord = parseCanonicalJson(canonicalJson);
+      if (!record.ok()) {
+        return core::makeError(core::ErrorCode::schemaMismatch,
+                               "Simulated Trading record " +
+                                   std::to_string(sequence) +
+                                   " is invalid: " + record.error().message);
+      }
+      if (!parsedRecord.ok() ||
+          textColumn(tradingRecords.handle(), 1) !=
+              parsedRecord.value().at("recordType").get<std::string>()) {
+        return core::makeError(
+            core::ErrorCode::schemaMismatch,
+            "Simulated Trading record type index is invalid");
+      }
+      result.tradingRecords.push_back(std::move(record).value());
+    }
+    if (result.tradingRecords.empty() ||
+        !std::holds_alternative<TradingPortfolioRecord>(
+            result.tradingRecords.front().payload)) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Simulated Trading initial checkpoint is missing");
+    }
+    const auto &initial =
+        std::get<TradingPortfolioRecord>(result.tradingRecords.front().payload);
+    if (result.tradingRecords.front().timestamp !=
+            result.trading->resolvedStartTimestamp ||
+        initial.sourceBarIndex != result.trading->resolvedStartBarIndex ||
+        initial.cashMicrodollars !=
+            result.descriptor.initialCapitalMicrodollars ||
+        initial.positionShares != 0 || initial.openBasisMicrodollars != 0 ||
+        initial.equityMicrodollars !=
+            result.descriptor.initialCapitalMicrodollars) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Simulated Trading initial checkpoint is invalid");
+    }
+    const auto terminal =
+        std::ranges::find_if(result.tradingRecords, [](const auto &record) {
+          return std::holds_alternative<TradingTerminalRecord>(record.payload);
+        });
+    if (result.status == RunStatus::running) {
+      if (terminal != result.tradingRecords.end() &&
+          (std::next(terminal) != result.tradingRecords.end() ||
+           terminal == result.tradingRecords.begin() ||
+           !std::holds_alternative<TradingPortfolioRecord>(
+               std::prev(terminal)->payload) ||
+           tradingTerminalStatus(
+               std::get<TradingTerminalRecord>(terminal->payload).reason) !=
+               RunStatus::completed ||
+           std::get<TradingTerminalRecord>(terminal->payload).finalBarIndex !=
+               std::get<TradingPortfolioRecord>(std::prev(terminal)->payload)
+                   .sourceBarIndex)) {
+        return core::makeError(
+            core::ErrorCode::schemaMismatch,
+            "Running Simulated Trading terminal tail is invalid");
+      }
+    } else {
+      if (terminal == result.tradingRecords.end() ||
+          std::next(terminal) != result.tradingRecords.end() ||
+          terminal == result.tradingRecords.begin() ||
+          !std::holds_alternative<TradingPortfolioRecord>(
+              std::prev(terminal)->payload)) {
+        return core::makeError(
+            core::ErrorCode::schemaMismatch,
+            "Final Simulated Trading session has no terminal checkpoint");
+      }
+      const auto terminalReason =
+          std::get<TradingTerminalRecord>(terminal->payload).reason;
+      const auto expectedStatus = tradingTerminalStatus(terminalReason);
+      if (result.status != expectedStatus) {
+        return core::makeError(
+            core::ErrorCode::schemaMismatch,
+            "Simulated Trading terminal status is inconsistent");
+      }
+    }
+  }
   auto validated = validateDescriptor(result.descriptor);
   if (!validated.ok()) {
     return core::makeError(core::ErrorCode::schemaMismatch,
@@ -2223,9 +2897,9 @@ core::Result<OpenedResult> readResultFile(
                            "Result read was cancelled");
   }
   if (result.status != RunStatus::running) {
-    const auto computedHash =
-        canonicalHash(result.descriptor, result.records, result.status,
-                      result.terminalReason, result.summary);
+    const auto computedHash = canonicalHash(
+        result.descriptor, result.records, result.status, result.terminalReason,
+        result.summary, {}, result.tradingRecords);
     if (!computedHash.ok() ||
         computedHash.value() != result.canonicalResultHash) {
       return core::makeError(core::ErrorCode::schemaMismatch,
@@ -2233,7 +2907,8 @@ core::Result<OpenedResult> readResultFile(
     }
   }
   if (dataValidation == DataValidationPolicy::validateExact) {
-    auto exact = validateDataSelection(dataRoot, identity, cancellation);
+    auto exact =
+        validateDataSelection(dataRoot, identity, cancellation, selectionCache);
     if (!exact.ok()) {
       return exact.error();
     }
@@ -2241,24 +2916,385 @@ core::Result<OpenedResult> readResultFile(
   return result;
 }
 
+core::Result<OpenedResult> readManagedResult(
+    const std::filesystem::path &path, const std::filesystem::path &dataRoot,
+    const std::string &resultId, const DataValidationPolicy dataValidation,
+    const core::CancellationToken &cancellation = {},
+    DataSelectionValidationCache *selectionCache = nullptr) {
+  auto result = readResultFile(path, dataRoot, dataValidation,
+                               ResultStatusPolicy::terminalOnly, cancellation,
+                               false, selectionCache);
+  if (result.ok() && result.value().resultId != resultId) {
+    return core::makeError(core::ErrorCode::schemaMismatch,
+                           "Result identity does not match its filename");
+  }
+  return result;
+}
+
+bool sqliteTextEquals(const unsigned char *const value, const int valueBytes,
+                      const std::string_view expected) {
+  if (value == nullptr || valueBytes < 0 ||
+      static_cast<std::size_t>(valueBytes) != expected.size()) {
+    return false;
+  }
+  return std::ranges::equal(
+      expected,
+      std::span<const unsigned char>{value,
+                                     static_cast<std::size_t>(valueBytes)},
+      [](const char expectedByte, const unsigned char valueByte) {
+        return static_cast<unsigned char>(expectedByte) == valueByte;
+      });
+}
+
+core::Result<bool> catalogHasColumn(Database &database,
+                                    const std::string_view columnName) {
+  Statement columns;
+  auto prepared =
+      columns.prepare(database, "PRAGMA table_info(validated_artifacts)");
+  if (!prepared.ok()) {
+    return prepared.error();
+  }
+  while (true) {
+    const auto step = columns.step();
+    if (step == SQLITE_DONE) {
+      return false;
+    }
+    if (step != SQLITE_ROW) {
+      return database.error("Unable to inspect Result catalog schema");
+    }
+    if (sqliteTextEquals(sqlite3_column_text(columns.handle(), 1),
+                         sqlite3_column_bytes(columns.handle(), 1),
+                         columnName)) {
+      return true;
+    }
+  }
+}
+
+struct CatalogInitializationLockRegistry final {
+  std::mutex mutex;
+  std::unordered_map<std::filesystem::path, std::shared_ptr<std::mutex>> locks;
+};
+
+CatalogInitializationLockRegistry &catalogInitializationLockRegistry() {
+  static CatalogInitializationLockRegistry registry;
+  return registry;
+}
+
+core::Result<std::shared_ptr<std::mutex>>
+catalogInitializationMutexFor(const std::filesystem::path &catalogPath) {
+  auto pathError = std::error_code{};
+  const auto canonicalPath =
+      std::filesystem::weakly_canonical(catalogPath, pathError);
+  if (pathError) {
+    return core::makeError(core::ErrorCode::permissionDenied,
+                           "Unable to resolve Result catalog path: " +
+                               pathError.message());
+  }
+
+  auto &registry = catalogInitializationLockRegistry();
+  const std::scoped_lock lock{registry.mutex};
+  std::erase_if(registry.locks, [](const auto &entry) {
+    return entry.second.use_count() == 1;
+  });
+  if (const auto mutex = registry.locks.find(canonicalPath);
+      mutex != registry.locks.end()) {
+    return mutex->second;
+  }
+  auto mutex = std::make_shared<std::mutex>();
+  registry.locks.emplace(canonicalPath, mutex);
+  return mutex;
+}
+
 core::Result<void> initializeCatalog(const std::filesystem::path &root) {
+  auto initializationMutex =
+      catalogInitializationMutexFor(root / "Catalog.sqlite3");
+  if (!initializationMutex.ok()) {
+    return initializationMutex.error();
+  }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  observeCatalogInitializationLockAttempt();
+#endif
+  const std::scoped_lock initializationLock{*initializationMutex.value()};
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  struct CatalogInitializationObserver final {
+    ~CatalogInitializationObserver() { observeCatalogInitializationFinished(); }
+  } initializationObserver;
+  observeCatalogInitialization();
+#endif
   auto database = openDatabase(root / "Catalog.sqlite3");
   if (!database.ok()) {
     return database.error();
   }
+  // SQLite's WAL shared-memory header is not safe during concurrent opens.
+  auto walMode = database.value()->execute("PRAGMA journal_mode=WAL");
+  if (!walMode.ok()) {
+    return walMode.error();
+  }
   for (const auto *const sql : {
-           "PRAGMA journal_mode=WAL",
            "PRAGMA synchronous=FULL",
            "CREATE TABLE IF NOT EXISTS results(result_id TEXT PRIMARY KEY, "
            "canonical_hash TEXT NOT NULL, status INTEGER NOT NULL, "
            "saved_utc_ms INTEGER NOT NULL)",
+           "CREATE TABLE IF NOT EXISTS validated_artifacts("
+           "result_id TEXT PRIMARY KEY,artifact_sha256 TEXT NOT NULL,"
+           "display_name TEXT NOT NULL,canonical_hash TEXT NOT NULL,"
+           "status INTEGER NOT NULL,saved_utc_ms INTEGER NOT NULL,"
+           "selection_json TEXT NOT NULL,selection_sha256 TEXT NOT NULL,"
+           "metadata_json TEXT NOT NULL DEFAULT '',"
+           "metadata_sha256 TEXT NOT NULL DEFAULT '',"
+           "entry_sha256 TEXT NOT NULL)",
        }) {
     auto executed = database.value()->execute(sql);
     if (!executed.ok()) {
       return executed.error();
     }
   }
-  return {};
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  observeCatalogMigrationBeforeBegin();
+#endif
+  auto migrationTransaction = database.value()->execute("BEGIN IMMEDIATE");
+  if (!migrationTransaction.ok()) {
+    return migrationTransaction.error();
+  }
+  for (const auto &[columnName, alterSql] :
+       {std::pair{"metadata_json", "ALTER TABLE validated_artifacts ADD "
+                                   "COLUMN metadata_json TEXT NOT NULL "
+                                   "DEFAULT ''"},
+        std::pair{"metadata_sha256", "ALTER TABLE validated_artifacts ADD "
+                                     "COLUMN metadata_sha256 TEXT NOT NULL "
+                                     "DEFAULT ''"}}) {
+    auto columnExists = catalogHasColumn(*database.value(), columnName);
+    if (!columnExists.ok()) {
+      return columnExists.error();
+    }
+    if (columnExists.value()) {
+      continue;
+    }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    observeCatalogMigrationCheck();
+#endif
+    auto altered = database.value()->execute(alterSql);
+    if (!altered.ok()) {
+      return altered.error();
+    }
+  }
+  return database.value()->execute("COMMIT");
+}
+
+struct IndexedResultSummary final {
+  ResultSummary summary;
+  data::DataSelectionIdentity dataSelection;
+};
+
+struct SummaryIndexDigestInput final {
+  std::string_view resultId;
+  std::string_view artifactHash;
+  std::string_view displayName;
+  std::string_view canonicalHash;
+  std::int64_t status{};
+  std::int64_t savedUtcMillis{};
+  std::string_view selectionHash;
+  std::string_view metadataHash;
+};
+
+std::string validatedSummaryIndexDigest(const SummaryIndexDigestInput &input) {
+  std::string bytes;
+  appendFrame(bytes, 'v', "2");
+  appendFrame(bytes, 'i', input.resultId);
+  appendFrame(bytes, 'a', input.artifactHash);
+  appendFrame(bytes, 'n', input.displayName);
+  appendFrame(bytes, 'h', input.canonicalHash);
+  appendInteger(bytes, 's', input.status);
+  appendInteger(bytes, 't', input.savedUtcMillis);
+  appendFrame(bytes, 'd', input.selectionHash);
+  appendFrame(bytes, 'm', input.metadataHash);
+  return core::sha256(bytes);
+}
+
+struct IndexedRunMetadata final {
+  std::string strategyId;
+  std::vector<std::string> universe;
+  std::string timeframe;
+  std::int64_t rangeStartUtcMillis = 0;
+  std::int64_t rangeEndUtcMillis = 0;
+};
+
+nlohmann::json runMetadataIndexJson(const ResultSummary &summary) {
+  return nlohmann::json{
+      {"rangeEndUtcMillis", std::to_string(summary.runRangeEndUtcMillis)},
+      {"rangeStartUtcMillis", std::to_string(summary.runRangeStartUtcMillis)},
+      {"strategyId", summary.strategyId},
+      {"timeframe", summary.timeframe},
+      {"universe", summary.universe},
+  };
+}
+
+std::optional<IndexedRunMetadata>
+parseRunMetadataIndexJson(const std::string_view serialized) {
+  auto parsed = parseCanonicalJson(serialized);
+  if (!parsed.ok() || !parsed.value().is_object() ||
+      parsed.value().size() != 5U) {
+    return std::nullopt;
+  }
+  const auto &metadata = parsed.value();
+  const auto strategy = metadata.find("strategyId");
+  const auto timeframe = metadata.find("timeframe");
+  const auto universe = metadata.find("universe");
+  const auto rangeStart = metadata.find("rangeStartUtcMillis");
+  const auto rangeEnd = metadata.find("rangeEndUtcMillis");
+  if (strategy == metadata.end() || !strategy->is_string() ||
+      strategy->get_ref<const std::string &>().empty() ||
+      timeframe == metadata.end() || !timeframe->is_string() ||
+      timeframe->get_ref<const std::string &>().empty() ||
+      universe == metadata.end() || !universe->is_array() ||
+      universe->empty() || rangeStart == metadata.end() ||
+      !rangeStart->is_string() || rangeEnd == metadata.end() ||
+      !rangeEnd->is_string()) {
+    return std::nullopt;
+  }
+
+  auto symbols = std::vector<std::string>{};
+  auto distinctSymbols = std::unordered_set<std::string>{};
+  symbols.reserve(universe->size());
+  for (const auto &symbol : *universe) {
+    if (!symbol.is_string() || symbol.get_ref<const std::string &>().empty() ||
+        !distinctSymbols.insert(symbol.get_ref<const std::string &>()).second) {
+      return std::nullopt;
+    }
+    symbols.push_back(symbol.get<std::string>());
+  }
+  const auto startMillis = parseIndexInteger(*rangeStart);
+  const auto endMillis = parseIndexInteger(*rangeEnd);
+  if (!startMillis || !endMillis || *startMillis >= *endMillis) {
+    return std::nullopt;
+  }
+  auto canonical = serializeCanonicalJson(parsed.value());
+  if (!canonical.ok() || canonical.value() != serialized) {
+    return std::nullopt;
+  }
+  return IndexedRunMetadata{
+      .strategyId = strategy->get<std::string>(),
+      .universe = std::move(symbols),
+      .timeframe = timeframe->get<std::string>(),
+      .rangeStartUtcMillis = *startMillis,
+      .rangeEndUtcMillis = *endMillis,
+  };
+}
+
+std::optional<IndexedResultSummary> findValidatedSummaryIndex(
+    const detail::ResultCatalogSummaryIndex::EntryMap &entries,
+    std::unordered_map<std::string, data::DataSelectionIdentity>
+        &selectionIdentityCache,
+    std::unordered_map<std::string, std::string> &selectionHashCache,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): separate identities
+    const std::string_view expectedResultId,
+    const std::string_view expectedArtifactHash) {
+  const auto found = entries.find(std::string{expectedResultId});
+  if (found == entries.end()) {
+    return std::nullopt;
+  }
+  const auto &entry = found->second;
+  const auto expectedEntryHash =
+      validatedSummaryIndexDigest({.resultId = expectedResultId,
+                                   .artifactHash = entry.artifactHash,
+                                   .displayName = entry.displayName,
+                                   .canonicalHash = entry.canonicalHash,
+                                   .status = entry.status,
+                                   .savedUtcMillis = entry.savedUtcMillis,
+                                   .selectionHash = entry.selectionHash,
+                                   .metadataHash = entry.metadataHash});
+  if (entry.artifactHash != expectedArtifactHash ||
+      !validHash(entry.artifactHash) || !validHash(entry.canonicalHash) ||
+      entry.status < 0 ||
+      entry.status > static_cast<std::int64_t>(RunStatus::incomplete) ||
+      entry.status == static_cast<std::int64_t>(RunStatus::running) ||
+      (!entry.displayName.empty() && !validDisplayName(entry.displayName)) ||
+      !validHash(entry.selectionHash) || !validHash(entry.metadataHash) ||
+      core::sha256(entry.metadataJson) != entry.metadataHash ||
+      entry.entryHash != expectedEntryHash) {
+    return std::nullopt;
+  }
+  auto metadata = parseRunMetadataIndexJson(entry.metadataJson);
+  if (!metadata.has_value()) {
+    return std::nullopt;
+  }
+  auto selectionHash = selectionHashCache.find(entry.selectionJson);
+  if (selectionHash == selectionHashCache.end()) {
+    selectionHash =
+        selectionHashCache
+            .emplace(entry.selectionJson, core::sha256(entry.selectionJson))
+            .first;
+  }
+  if (selectionHash->second != entry.selectionHash) {
+    return std::nullopt;
+  }
+  auto identity = selectionIdentityCache.find(entry.selectionJson);
+  if (identity == selectionIdentityCache.end()) {
+    auto parsed = parseDataSelectionIndexJson(entry.selectionJson);
+    if (!parsed.ok()) {
+      return std::nullopt;
+    }
+    identity = selectionIdentityCache
+                   .emplace(entry.selectionJson, std::move(parsed).value())
+                   .first;
+  }
+  return IndexedResultSummary{
+      .summary = {.resultId = std::string{expectedResultId},
+                  .displayName = entry.displayName,
+                  .canonicalResultHash = entry.canonicalHash,
+                  .status = static_cast<RunStatus>(entry.status),
+                  .savedUtcMillis = entry.savedUtcMillis,
+                  .available = true,
+                  .unavailableReason = {},
+                  .strategyId = std::move(metadata->strategyId),
+                  .universe = std::move(metadata->universe),
+                  .timeframe = std::move(metadata->timeframe),
+                  .runRangeStartUtcMillis = metadata->rangeStartUtcMillis,
+                  .runRangeEndUtcMillis = metadata->rangeEndUtcMillis},
+      .dataSelection = identity->second,
+  };
+}
+
+core::Result<void>
+storeValidatedSummaryIndex(detail::ResultCatalogSummaryIndex &index,
+                           const ResultSummary &summary,
+                           const data::DataSelectionIdentity &identity,
+                           const std::string_view artifactHash) {
+  const auto serializedSelection =
+      serializeCanonicalJson(dataSelectionIndexJson(identity));
+  if (!serializedSelection.ok()) {
+    return serializedSelection.error();
+  }
+  const auto statusValue = static_cast<std::int64_t>(summary.status);
+  const auto selectionHash = core::sha256(serializedSelection.value());
+  auto serializedMetadata =
+      serializeCanonicalJson(runMetadataIndexJson(summary));
+  if (!serializedMetadata.ok()) {
+    return serializedMetadata.error();
+  }
+  const auto metadataHash = core::sha256(serializedMetadata.value());
+  const auto entryHash =
+      validatedSummaryIndexDigest({.resultId = summary.resultId,
+                                   .artifactHash = artifactHash,
+                                   .displayName = summary.displayName,
+                                   .canonicalHash = summary.canonicalResultHash,
+                                   .status = statusValue,
+                                   .savedUtcMillis = summary.savedUtcMillis,
+                                   .selectionHash = selectionHash,
+                                   .metadataHash = metadataHash});
+  return index.replaceEntry(summary.resultId,
+                            detail::CatalogSummaryIndexEntry{
+                                .artifactHash = std::string{artifactHash},
+                                .displayName = summary.displayName,
+                                .canonicalHash = summary.canonicalResultHash,
+                                .status = statusValue,
+                                .savedUtcMillis = summary.savedUtcMillis,
+                                .selectionJson = serializedSelection.value(),
+                                .selectionHash = selectionHash,
+                                .metadataJson = serializedMetadata.value(),
+                                .metadataHash = metadataHash,
+                                .entryHash = entryHash,
+                            });
 }
 
 core::Result<void> upsertCatalog(const std::filesystem::path &root,
@@ -2285,13 +3321,25 @@ core::Result<void> deleteCatalog(const std::filesystem::path &root,
   if (!database.ok()) {
     return database.error();
   }
-  Statement statement;
-  auto prepared = statement.prepare(*database.value(),
-                                    "DELETE FROM results WHERE result_id=?1");
-  if (!prepared.ok() || !statement.text(1, resultId).ok()) {
-    return database.value()->error("Unable to bind catalog deletion");
+  auto transaction = database.value()->execute("BEGIN IMMEDIATE");
+  if (!transaction.ok()) {
+    return transaction.error();
   }
-  return statement.done();
+  for (const auto *const sql : {
+           "DELETE FROM validated_artifacts WHERE result_id=?1",
+           "DELETE FROM results WHERE result_id=?1",
+       }) {
+    Statement statement;
+    auto prepared = statement.prepare(*database.value(), sql);
+    if (!prepared.ok() || !statement.text(1, resultId).ok()) {
+      return database.value()->error("Unable to bind catalog deletion");
+    }
+    auto deleted = statement.done();
+    if (!deleted.ok()) {
+      return deleted.error();
+    }
+  }
+  return database.value()->execute("COMMIT");
 }
 
 struct ResultStoreLocations final {
@@ -2338,8 +3386,8 @@ core::Result<void>
 validateCommittedPrefix(const OpenedResult &staged,
                         const std::filesystem::path &dataStore,
                         const core::CancellationToken &cancellation) {
-  auto reader = data::ReleaseSnapshotReader::open(
-      dataStore, staged.descriptor.dataSelection.snapshotId, cancellation);
+  auto reader = data::ReleaseSnapshotReader::openExact(
+      dataStore, staged.descriptor.dataSelection, cancellation);
   if (!reader.ok()) {
     return reader.error();
   }
@@ -2373,13 +3421,80 @@ validateCommittedPrefix(const OpenedResult &staged,
   return {};
 }
 
+core::Result<void>
+appendTradingRecoveryTail(std::vector<TradingRecord> &records) {
+  const auto checkpoint =
+      std::find_if(records.rbegin(), records.rend(), [](const auto &record) {
+        return std::holds_alternative<TradingPortfolioRecord>(record.payload);
+      });
+  if (checkpoint == records.rend()) {
+    return core::makeError(
+        core::ErrorCode::schemaMismatch,
+        "Running Simulated Trading session has no safe recovery checkpoint");
+  }
+  const auto portfolio = std::get<TradingPortfolioRecord>(checkpoint->payload);
+  const auto timestamp = records.back().timestamp;
+  if (checkpoint != records.rbegin()) {
+    // Keep accepted actions pending and attach the terminal to the last
+    // committed portfolio state.
+    records.push_back({.sequence = records.size(),
+                       .timestamp = timestamp,
+                       .payload = portfolio});
+  }
+  records.push_back({.sequence = records.size(),
+                     .timestamp = timestamp,
+                     .payload = TradingTerminalRecord{
+                         .reason = TradingTerminalReason::interrupted,
+                         .finalBarIndex = portfolio.sourceBarIndex}});
+  return {};
+}
+
+core::Result<void> insertTradingRecord(Database &database,
+                                       const TradingRecord &record) {
+  const auto serialized = detail::serializeTradingRecord(record);
+  if (!serialized.ok()) {
+    return serialized.error();
+  }
+  const auto parsed = parseCanonicalJson(serialized.value());
+  if (!parsed.ok()) {
+    return parsed.error();
+  }
+  Statement statement;
+  const auto prepared = statement.prepare(
+      database, "INSERT INTO manual_records VALUES(?1,?2,?3,?4)");
+  if (!prepared.ok() ||
+      !statement.integer(1, static_cast<std::int64_t>(record.sequence)).ok() ||
+      !statement.text(2, parsed.value().at("recordType").get<std::string>())
+           .ok() ||
+      !statement.integer(3, core::time::toUnixMillis(record.timestamp)).ok() ||
+      !statement.text(4, serialized.value()).ok()) {
+    return database.error("Unable to bind Simulated Trading record");
+  }
+  return statement.done();
+}
+
 core::Result<void> interruptArtifact(const std::filesystem::path &path,
                                      const OpenedResult &staged) {
   constexpr auto reason = "Run interrupted before terminal finalization";
   FinalSummary summary;
-  summary.diagnosticsComplete = false;
-  const auto hash = canonicalHash(staged.descriptor, staged.records,
-                                  RunStatus::interrupted, reason, summary);
+  summary.diagnosticsComplete = staged.schemaVersion != schemaThreeVersion;
+  auto tradingRecords = staged.tradingRecords;
+  const bool replaceTerminal =
+      !tradingRecords.empty() && std::holds_alternative<TradingTerminalRecord>(
+                                     tradingRecords.back().payload);
+  if (replaceTerminal) {
+    tradingRecords.pop_back();
+  }
+  const auto persistedPrefixSize = tradingRecords.size();
+  if (staged.schemaVersion == schemaFourVersion) {
+    const auto tail = appendTradingRecoveryTail(tradingRecords);
+    if (!tail.ok()) {
+      return tail.error();
+    }
+  }
+  const auto hash =
+      canonicalHash(staged.descriptor, staged.records, RunStatus::interrupted,
+                    reason, summary, {}, tradingRecords);
   if (!hash.ok()) {
     return hash.error();
   }
@@ -2395,6 +3510,24 @@ core::Result<void> interruptArtifact(const std::filesystem::path &path,
       database.value()->execute("INSERT INTO summary VALUES(NULL,NULL)");
   if (!inserted.ok()) {
     return inserted.error();
+  }
+  if (replaceTerminal) {
+    const auto removed = database.value()->execute(
+        "DELETE FROM manual_request_outcomes WHERE last_sequence >= "
+        "(SELECT MAX(sequence) FROM manual_records);"
+        "DELETE FROM manual_records WHERE sequence = "
+        "(SELECT MAX(sequence) FROM manual_records)");
+    if (!removed.ok()) {
+      return removed.error();
+    }
+  }
+  for (const auto &record :
+       std::span(tradingRecords).subspan(persistedPrefixSize)) {
+    inserted = insertTradingRecord(*database.value(), record);
+    if (!inserted.ok()) {
+      (void)database.value()->execute("ROLLBACK");
+      return inserted.error();
+    }
   }
   if (staged.schemaVersion == schemaThreeVersion) {
     Statement terminalState;
@@ -2757,12 +3890,23 @@ void clearFailure() {
   configuredFailurePoint().store(FailurePoint::none);
   configuredFailureSkips().store(0);
   openResultWithDataCancellationSource().store(nullptr);
+  catalogFullValidationCount().store(0);
+  catalogSummaryIndexHitCount().store(0);
+  catalogArtifactHashMicroseconds().store(0);
+  catalogSelectionCheckMicroseconds().store(0);
+  recordStatementPrepareNanoseconds().store(0);
+  recordBatchWriteNanoseconds().store(0);
+  recordDurableCommitNanoseconds().store(0);
   const std::scoped_lock lock{forcedResultIdMutex()};
   forcedResultId().reset();
 }
 
 bool failurePending() noexcept {
   return configuredFailurePoint().load() != FailurePoint::none;
+}
+
+bool consumeCatalogIndexFailure(const FailurePoint point) noexcept {
+  return consumeFailure(point);
 }
 
 void forceNextResultId(std::string resultId) {
@@ -2773,6 +3917,77 @@ void forceNextResultId(std::string resultId) {
 void cancelNextOpenResultWithDataAfterReaderOpen(
     core::CancellationSource *source) noexcept {
   openResultWithDataCancellationSource().store(source);
+}
+
+void setCatalogMigrationBeforeBeginHook(std::function<void()> hook) {
+  const std::scoped_lock lock{catalogMigrationBeforeBeginHookMutex()};
+  catalogMigrationBeforeBeginHook() = std::move(hook);
+}
+
+void setCatalogInitializationLockAttemptHook(std::function<void()> hook) {
+  const std::scoped_lock lock{catalogInitializationLockAttemptHookMutex()};
+  catalogInitializationLockAttemptHook() = std::move(hook);
+}
+
+void setCatalogInitializationHook(std::function<void()> hook) {
+  const std::scoped_lock lock{catalogInitializationHookMutex()};
+  catalogInitializationHook() = std::move(hook);
+}
+
+void setCatalogInitializationFinishedHook(std::function<void()> hook) {
+  const std::scoped_lock lock{catalogInitializationFinishedHookMutex()};
+  catalogInitializationFinishedHook() = std::move(hook);
+}
+
+void setCatalogMigrationCheckHook(std::function<void()> hook) {
+  const std::scoped_lock lock{catalogMigrationCheckHookMutex()};
+  catalogMigrationCheckHook() = std::move(hook);
+}
+
+void resetCatalogSummaryIndexCounts() noexcept {
+  catalogFullValidationCount().store(0);
+  catalogSummaryIndexHitCount().store(0);
+  catalogArtifactHashMicroseconds().store(0);
+  catalogSelectionCheckMicroseconds().store(0);
+}
+
+void resetCatalogSummaryIndexTimings() noexcept {
+  catalogArtifactHashMicroseconds().store(0);
+  catalogSelectionCheckMicroseconds().store(0);
+}
+
+void resetRecordAppendTimings() noexcept {
+  recordStatementPrepareNanoseconds().store(0);
+  recordBatchWriteNanoseconds().store(0);
+  recordDurableCommitNanoseconds().store(0);
+}
+
+std::uint64_t catalogFullValidationCountForTesting() noexcept {
+  return catalogFullValidationCount().load();
+}
+
+std::uint64_t catalogSummaryIndexHitCountForTesting() noexcept {
+  return catalogSummaryIndexHitCount().load();
+}
+
+std::uint64_t catalogArtifactHashMicrosecondsForTesting() noexcept {
+  return catalogArtifactHashMicroseconds().load();
+}
+
+std::uint64_t catalogSelectionCheckMicrosecondsForTesting() noexcept {
+  return catalogSelectionCheckMicroseconds().load();
+}
+
+std::uint64_t recordStatementPrepareNanosecondsForTesting() noexcept {
+  return recordStatementPrepareNanoseconds().load();
+}
+
+std::uint64_t recordBatchWriteNanosecondsForTesting() noexcept {
+  return recordBatchWriteNanoseconds().load();
+}
+
+std::uint64_t recordDurableCommitNanosecondsForTesting() noexcept {
+  return recordDurableCommitNanoseconds().load();
 }
 
 } // namespace testing
@@ -2808,13 +4023,18 @@ validateRecordBatch(const RunDescriptor &descriptor,
 core::Result<void>
 insertRecordBatch(Database &database,
                   const std::span<const CanonicalRecord> records) {
+  Statement statement;
+  auto prepared = statement.prepare(
+      database, "INSERT INTO canonical_records VALUES("
+                "?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
+  if (!prepared.ok()) {
+    return prepared.error();
+  }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  const auto batchWriteStarted = std::chrono::steady_clock::now();
+#endif
   for (const auto &record : records) {
-    Statement statement;
-    auto prepared = statement.prepare(
-        database, "INSERT INTO canonical_records VALUES("
-                  "?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
-    if (!prepared.ok() ||
-        !statement.integer(1, static_cast<std::int64_t>(record.sequence))
+    if (!statement.integer(1, static_cast<std::int64_t>(record.sequence))
              .ok() ||
         !statement.integer(2, core::time::toUnixMillis(record.timestamp))
              .ok() ||
@@ -2836,7 +4056,17 @@ insertRecordBatch(Database &database,
     if (!inserted.ok()) {
       return inserted.error();
     }
+    auto reset = statement.resetAndClear();
+    if (!reset.ok()) {
+      return reset.error();
+    }
   }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  recordBatchWriteNanoseconds().fetch_add(static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now() - batchWriteStarted)
+          .count()));
+#endif
   return {};
 }
 
@@ -2850,6 +4080,7 @@ struct ResultWriter::Impl {
   RunDescriptor descriptor;
   std::string researchWarning;
   std::vector<CanonicalRecord> records;
+  std::vector<TradingRecord> tradingRecords;
   std::unique_ptr<ResultLease> lease;
   std::unique_ptr<Database> database;
   bool finalized = false;
@@ -2870,11 +4101,182 @@ std::string_view ResultWriter::researchWarning() const noexcept {
   return impl_->researchWarning;
 }
 
+namespace {
+struct TradingRequestIdentity final {
+  std::string_view requestId;
+  std::string_view payloadHash;
+};
+
+core::Result<bool> hasTradingRequest(Database &database,
+                                     const TradingRequestIdentity &identity) {
+  Statement existingRequest;
+  const auto existingPrepared = existingRequest.prepare(
+      database,
+      "SELECT payload_hash FROM manual_request_outcomes WHERE request_id=?1");
+  if (!existingPrepared.ok() ||
+      !existingRequest.text(1, identity.requestId).ok()) {
+    return database.error(
+        "Unable to inspect Simulated Trading request outcome");
+  }
+  const auto existingStep = existingRequest.step();
+  if (existingStep == SQLITE_ROW) {
+    const auto samePayload =
+        textColumn(existingRequest.handle(), 0) == identity.payloadHash;
+    if (existingRequest.step() != SQLITE_DONE) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Simulated Trading request outcome is invalid");
+    }
+    if (!samePayload) {
+      return core::makeError(
+          core::ErrorCode::invalidArgument,
+          "Simulated Trading request ID was reused with different data");
+    }
+    return true;
+  }
+  if (existingStep != SQLITE_DONE) {
+    return database.error("Unable to read Simulated Trading request outcome");
+  }
+  return false;
+}
+
+struct TradingAppendRecords final {
+  std::span<const TradingRecord> existing;
+  std::span<const TradingRecord> incoming;
+};
+
+core::Result<void> validateTradingAppend(const RunDescriptor &descriptor,
+                                         const TradingAppendRecords &batch) {
+  const auto &[existing, records] = batch;
+  auto sequence = existing.size();
+  const TradingRecord *previous = existing.empty() ? nullptr : &existing.back();
+  for (const auto &record : records) {
+    if (record.sequence != sequence ||
+        (previous != nullptr && previous->timestamp > record.timestamp)) {
+      return core::makeError(core::ErrorCode::invalidArgument,
+                             "Simulated Trading record sequence is invalid");
+    }
+    if (previous != nullptr &&
+        std::holds_alternative<TradingTerminalRecord>(previous->payload)) {
+      return core::makeError(core::ErrorCode::invalidArgument,
+                             "Simulated Trading session is already terminal");
+    }
+    previous = &record;
+    ++sequence;
+  }
+  if (!existing.empty()) {
+    return {};
+  }
+  const auto &session = descriptor.trading;
+  const auto *checkpoint =
+      std::get_if<TradingPortfolioRecord>(&records.front().payload);
+  if (!session.has_value() || checkpoint == nullptr ||
+      checkpoint->sourceBarIndex != session->resolvedStartBarIndex ||
+      records.front().timestamp != session->resolvedStartTimestamp ||
+      checkpoint->cashMicrodollars != descriptor.initialCapitalMicrodollars ||
+      checkpoint->equityMicrodollars != descriptor.initialCapitalMicrodollars ||
+      checkpoint->positionShares != 0 ||
+      checkpoint->openBasisMicrodollars != 0) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Simulated Trading initial checkpoint is invalid");
+  }
+  return {};
+}
+} // namespace
+
+core::Result<void>
+ResultWriter::appendTradingRecords(const std::string &requestId,
+                                   const std::vector<TradingRecord> &records) {
+  if (impl_->finalized || impl_->database == nullptr || records.empty() ||
+      impl_->descriptor.schemaVersion != schemaFourVersion ||
+      !impl_->descriptor.trading.has_value() || !impl_->records.empty() ||
+      requestId.empty() || requestId.size() > 128U ||
+      !std::ranges::all_of(requestId, [](const char character) {
+        return (character >= 'a' && character <= 'z') ||
+               (character >= 'A' && character <= 'Z') ||
+               (character >= '0' && character <= '9') || character == '-' ||
+               character == '_' || character == '.';
+      })) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Simulated Trading record batch is invalid");
+  }
+  std::string requestPayload;
+  for (const auto &record : records) {
+    const auto serialized = detail::serializeTradingRecord(record);
+    if (!serialized.ok()) {
+      return serialized.error();
+    }
+    requestPayload.append(std::to_string(serialized.value().size()));
+    requestPayload.push_back(':');
+    requestPayload.append(serialized.value());
+  }
+  const auto payloadHash = core::sha256(requestPayload);
+  const auto prior = hasTradingRequest(
+      *impl_->database, {.requestId = requestId, .payloadHash = payloadHash});
+  if (!prior.ok()) {
+    return prior.error();
+  }
+  if (prior.value()) {
+    return {};
+  }
+  const auto validated = validateTradingAppend(
+      impl_->descriptor,
+      {.existing = impl_->tradingRecords, .incoming = records});
+  if (!validated.ok()) {
+    return validated.error();
+  }
+  auto begun = impl_->database->execute("BEGIN IMMEDIATE");
+  if (!begun.ok()) {
+    return begun.error();
+  }
+  if (consumeFailure(testing::FailurePoint::recordTransaction)) {
+    (void)impl_->database->execute("ROLLBACK");
+    return injectedFailure("Simulated Trading record transaction");
+  }
+  for (const auto &record : records) {
+    const auto inserted = insertTradingRecord(*impl_->database, record);
+    if (!inserted.ok()) {
+      (void)impl_->database->execute("ROLLBACK");
+      return inserted.error();
+    }
+  }
+  Statement outcome;
+  const auto outcomePrepared = outcome.prepare(
+      *impl_->database,
+      "INSERT INTO manual_request_outcomes VALUES(?1,?2,?3,?4)");
+  if (!outcomePrepared.ok() || !outcome.text(1, requestId).ok() ||
+      !outcome.text(2, payloadHash).ok() ||
+      !outcome.integer(3, static_cast<std::int64_t>(records.front().sequence))
+           .ok() ||
+      !outcome.integer(4, static_cast<std::int64_t>(records.back().sequence))
+           .ok()) {
+    (void)impl_->database->execute("ROLLBACK");
+    return impl_->database->error(
+        "Unable to bind Simulated Trading request outcome");
+  }
+  auto outcomeInserted = outcome.done();
+  if (!outcomeInserted.ok()) {
+    (void)impl_->database->execute("ROLLBACK");
+    return outcomeInserted.error();
+  }
+  auto committed = impl_->database->execute("COMMIT");
+  if (!committed.ok()) {
+    (void)impl_->database->execute("ROLLBACK");
+    return committed.error();
+  }
+  impl_->tradingRecords.insert(impl_->tradingRecords.end(), records.begin(),
+                               records.end());
+  return {};
+}
+
 core::Result<void>
 ResultWriter::append(const std::vector<CanonicalRecord> &records) {
   if (impl_->finalized || impl_->database == nullptr || records.empty()) {
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Result record batch is invalid");
+  }
+  if (impl_->descriptor.schemaVersion == schemaFourVersion) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Simulated Trading uses its typed record ledger");
   }
   auto validated =
       validateRecordBatch(impl_->descriptor, impl_->records, records);
@@ -2895,7 +4297,16 @@ ResultWriter::append(const std::vector<CanonicalRecord> &records) {
     (void)impl_->database->execute("ROLLBACK");
     return inserted.error();
   }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  const auto commitStarted = std::chrono::steady_clock::now();
+#endif
   auto committed = impl_->database->execute("COMMIT");
+#if defined(BTE_ENABLE_TEST_HOOKS)
+  recordDurableCommitNanoseconds().fetch_add(static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now() - commitStarted)
+          .count()));
+#endif
   if (!committed.ok()) {
     const auto ignored = impl_->database->execute("ROLLBACK");
     static_cast<void>(ignored);
@@ -2944,13 +4355,49 @@ ResultWriter::finalize(const RunStatus status, const FinalSummary &summary,
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Result terminal status or summary is invalid");
   }
+  if (impl_->descriptor.schemaVersion == schemaFourVersion) {
+    if (!terminalTail.empty() || !impl_->records.empty() ||
+        impl_->tradingRecords.empty() ||
+        !std::holds_alternative<TradingTerminalRecord>(
+            impl_->tradingRecords.back().payload) ||
+        impl_->tradingRecords.size() < 2 ||
+        !std::holds_alternative<TradingPortfolioRecord>(
+            impl_->tradingRecords[impl_->tradingRecords.size() - 2].payload)) {
+      return core::makeError(
+          core::ErrorCode::invalidArgument,
+          "Simulated Trading requires a terminal ledger record");
+    }
+    const auto reason =
+        std::get<TradingTerminalRecord>(impl_->tradingRecords.back().payload)
+            .reason;
+    const auto expectedStatus = tradingTerminalStatus(reason);
+    if (status != expectedStatus ||
+        (status == RunStatus::completed &&
+         (summary.finalEquityMicrodollars !=
+              std::optional<std::int64_t>{
+                  std::get<TradingPortfolioRecord>(
+                      impl_->tradingRecords[impl_->tradingRecords.size() - 2]
+                          .payload)
+                      .equityMicrodollars} ||
+          summary.pnlMicrodollars !=
+              std::optional<std::int64_t>{
+                  std::get<TradingPortfolioRecord>(
+                      impl_->tradingRecords[impl_->tradingRecords.size() - 2]
+                          .payload)
+                      .totalPnlMicrodollars}))) {
+      return core::makeError(
+          core::ErrorCode::invalidArgument,
+          "Simulated Trading terminal summary is inconsistent");
+    }
+  }
   auto tailValidation =
       validateRecordBatch(impl_->descriptor, impl_->records, terminalTail);
   if (!tailValidation.ok()) {
     return tailValidation.error();
   }
-  const auto hash = canonicalHash(impl_->descriptor, impl_->records, status,
-                                  terminalReason, summary, terminalTail);
+  const auto hash =
+      canonicalHash(impl_->descriptor, impl_->records, status, terminalReason,
+                    summary, terminalTail, impl_->tradingRecords);
   if (!hash.ok()) {
     return hash.error();
   }
@@ -3082,7 +4529,12 @@ ResultWriter::finalize(const RunStatus status, const FinalSummary &summary,
                                     .status = status,
                                     .savedUtcMillis = saved,
                                     .available = true,
-                                    .unavailableReason = {}});
+                                    .unavailableReason = {},
+                                    .strategyId = {},
+                                    .universe = {},
+                                    .timeframe = {},
+                                    .runRangeStartUtcMillis = 0,
+                                    .runRangeEndUtcMillis = 0});
     if (!cataloged.ok()) {
       return cataloged.error();
     }
@@ -3241,8 +4693,8 @@ core::Result<void> ResultStore::validateSelectedBars(
     const data::DataSelectionIdentity &identity,
     const std::vector<data::SnapshotBar> &bars,
     const core::CancellationToken &cancellation) const {
-  auto reader = data::ReleaseSnapshotReader::open(
-      dataStore_, identity.snapshotId, cancellation);
+  auto reader = data::ReleaseSnapshotReader::openExact(dataStore_, identity,
+                                                       cancellation);
   // Snapshot open/read errors are covered by Data contract tests and begin /
   // Replay integration tests; this validation seam preserves those errors.
   // GCOVR_EXCL_START
@@ -3262,9 +4714,182 @@ core::Result<void> ResultStore::validateSelectedBars(
   return {};
 }
 
+namespace {
+
 struct ArtifactLocations final {
   std::filesystem::path directory;
+  std::filesystem::path resultRoot;
   std::filesystem::path dataStore;
+};
+
+ResultSummary unavailableSummary(const std::string &resultId,
+                                 const std::string &reason) {
+  return ResultSummary{.resultId = resultId,
+                       .displayName = {},
+                       .canonicalResultHash = {},
+                       .status = RunStatus::incomplete,
+                       .savedUtcMillis = 0,
+                       .available = false,
+                       .unavailableReason = reason,
+                       .strategyId = {},
+                       .universe = {},
+                       .timeframe = {},
+                       .runRangeStartUtcMillis = 0,
+                       .runRangeEndUtcMillis = 0};
+}
+
+class ArtifactSummaryLoader final {
+public:
+  ArtifactSummaryLoader(ArtifactLocations locations, std::string description,
+                        core::CancellationToken cancellation)
+      : locations_{std::move(locations)}, description_{std::move(description)},
+        cancellation_{std::move(cancellation)} {
+    auto opened = detail::ResultCatalogSummaryIndex::open(
+        locations_.resultRoot / "Catalog.sqlite3");
+    if (!opened.ok()) {
+      return;
+    }
+    summaryIndex_ = std::move(opened).value();
+    indexedEntries_ = summaryIndex_->readEntries();
+    std::erase_if(indexedEntries_, [](const auto &entry) {
+      return !validResultId(entry.first);
+    });
+  }
+
+  core::Result<ResultSummary> load(const std::filesystem::path &path,
+                                   const std::string &resultId) {
+    auto artifactHash = hashArtifactFile(path, cancellation_);
+    if (!artifactHash.ok() &&
+        artifactHash.error().code == core::ErrorCode::cancelled) {
+      return artifactHash.error();
+    }
+    if (summaryIndex_ != nullptr && artifactHash.ok()) {
+      auto indexed = loadIndexedSummary(resultId, artifactHash.value());
+      if (!indexed.ok()) {
+        return indexed.error();
+      }
+      auto indexedSummary = std::move(indexed).value();
+      if (indexedSummary.has_value()) {
+        return core::Result<ResultSummary>{std::move(indexedSummary.value())};
+      }
+    }
+    return loadFullyValidatedSummary(path, resultId, artifactHash);
+  }
+
+private:
+  core::Result<std::optional<ResultSummary>>
+  loadIndexedSummary(const std::string &resultId,
+                     const std::string &artifactHash) {
+    auto indexed =
+        findValidatedSummaryIndex(indexedEntries_, selectionIdentityCache_,
+                                  selectionHashCache_, resultId, artifactHash);
+    if (!indexed.has_value()) {
+      return std::optional<ResultSummary>{};
+    }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    const auto selectionStarted = std::chrono::steady_clock::now();
+#endif
+    auto exact =
+        validateDataSelection(locations_.dataStore, indexed->dataSelection,
+                              cancellation_, &selectionCache_);
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    catalogSelectionCheckMicroseconds().fetch_add(static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - selectionStarted)
+            .count()));
+#endif
+    if (!exact.ok()) {
+      if (cancellation_.isCancellationRequested()) {
+        return core::makeError(core::ErrorCode::cancelled,
+                               description_ + " load was cancelled");
+      }
+      auto unavailable = unavailableSummary(resultId, exact.error().message);
+      unavailable.strategyId = indexed->summary.strategyId;
+      return std::optional<ResultSummary>{std::move(unavailable)};
+    }
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    catalogSummaryIndexHitCount().fetch_add(1);
+#endif
+    return std::optional<ResultSummary>{std::move(indexed->summary)};
+  }
+
+  core::Result<ResultSummary>
+  loadFullyValidatedSummary(const std::filesystem::path &path,
+                            const std::string &resultId,
+                            const core::Result<std::string> &artifactHash) {
+#if defined(BTE_ENABLE_TEST_HOOKS)
+    catalogFullValidationCount().fetch_add(1);
+#endif
+    auto opened = readManagedResult(path, locations_.dataStore, resultId,
+                                    DataValidationPolicy::validateExact,
+                                    cancellation_, &selectionCache_);
+    if (!opened.ok()) {
+      if (cancellation_.isCancellationRequested()) {
+        return core::makeError(core::ErrorCode::cancelled,
+                               description_ + " load was cancelled");
+      }
+      auto unavailable = unavailableSummary(resultId, opened.error().message);
+      auto artifact =
+          readManagedResult(path, locations_.dataStore, resultId,
+                            DataValidationPolicy::deferToCaller, cancellation_);
+      if (cancellation_.isCancellationRequested()) {
+        return core::makeError(core::ErrorCode::cancelled,
+                               description_ + " load was cancelled");
+      }
+      if (artifact.ok()) {
+        unavailable.strategyId = artifact.value().descriptor.strategyId;
+      }
+      return unavailable;
+    }
+    auto summary = ResultSummary{
+        .resultId = resultId,
+        .displayName = opened.value().displayName,
+        .canonicalResultHash = opened.value().canonicalResultHash,
+        .status = opened.value().status,
+        .savedUtcMillis = opened.value().savedUtcMillis,
+        .available = true,
+        .unavailableReason = {},
+        .strategyId = opened.value().descriptor.strategyId,
+        .universe = opened.value().descriptor.universe,
+        .timeframe = opened.value().descriptor.provenance.timeframe.empty()
+                         ? opened.value().descriptor.dataSelection.timeframe
+                         : opened.value().descriptor.provenance.timeframe,
+        .runRangeStartUtcMillis =
+            core::time::toUnixMillis(opened.value().descriptor.range.start),
+        .runRangeEndUtcMillis =
+            core::time::toUnixMillis(opened.value().descriptor.range.end),
+    };
+    updateSummaryIndex(path, summary, opened.value(), artifactHash);
+    return summary;
+  }
+
+  void updateSummaryIndex(const std::filesystem::path &path,
+                          const ResultSummary &summary,
+                          const OpenedResult &opened,
+                          const core::Result<std::string> &artifactHash) {
+    if (summaryIndex_ == nullptr) {
+      return;
+    }
+    auto hashAfterValidation = hashArtifactFile(path, cancellation_);
+    if (!hashAfterValidation.ok() || !artifactHash.ok() ||
+        hashAfterValidation.value() != artifactHash.value()) {
+      return;
+    }
+    const auto ignored = storeValidatedSummaryIndex(
+        *summaryIndex_, summary, opened.descriptor.dataSelection,
+        hashAfterValidation.value());
+    static_cast<void>(ignored);
+  }
+
+  ArtifactLocations locations_;
+  std::string description_;
+  core::CancellationToken cancellation_;
+  DataSelectionValidationCache selectionCache_;
+  std::unordered_map<std::string, data::DataSelectionIdentity>
+      selectionIdentityCache_;
+  std::unordered_map<std::string, std::string> selectionHashCache_;
+  std::unique_ptr<detail::ResultCatalogSummaryIndex> summaryIndex_;
+  detail::ResultCatalogSummaryIndex::EntryMap indexedEntries_;
 };
 
 core::Result<std::vector<ResultSummary>>
@@ -3276,47 +4901,44 @@ listArtifacts(const ArtifactLocations &locations,
                            description + " load was cancelled");
   }
   std::vector<ResultSummary> summaries;
+  auto loader = ArtifactSummaryLoader{locations, description, cancellation};
   std::error_code errorCode;
-  const auto entries =
+  auto entries =
       std::filesystem::directory_iterator(locations.directory, errorCode);
   if (errorCode) {
     return storageError("Unable to inspect " + description + ": " +
                         errorCode.message());
   }
-  for (const auto &entry : entries) {
+  const auto end = std::filesystem::directory_iterator{};
+  for (; entries != end; entries.increment(errorCode)) {
+    if (errorCode) {
+      return storageError("Unable to inspect " + description + ": " +
+                          errorCode.message());
+    }
+    const auto &entry = *entries;
     if (cancellation.isCancellationRequested()) {
       return core::makeError(core::ErrorCode::cancelled,
                              description + " load was cancelled");
     }
-    if (!entry.is_regular_file() || entry.path().extension() != ".bteresult") {
+    const auto status = entry.symlink_status(errorCode);
+    if (errorCode) {
+      errorCode.clear();
+      continue;
+    }
+    if (!std::filesystem::is_regular_file(status) ||
+        entry.path().extension() != ".bteresult") {
       continue;
     }
     const auto resultId = entry.path().stem().string();
-    auto opened = readResultFile(
-        entry.path(), locations.dataStore, DataValidationPolicy::validateExact,
-        ResultStatusPolicy::terminalOnly, cancellation);
-    if (!opened.ok()) {
-      if (cancellation.isCancellationRequested()) {
-        return core::makeError(core::ErrorCode::cancelled,
-                               description + " load was cancelled");
-      }
-      summaries.push_back({.resultId = resultId,
-                           .displayName = {},
-                           .canonicalResultHash = {},
-                           .status = RunStatus::incomplete,
-                           .savedUtcMillis = 0,
-                           .available = false,
-                           .unavailableReason = opened.error().message});
-      continue;
+    auto summary = loader.load(entry.path(), resultId);
+    if (!summary.ok()) {
+      return summary.error();
     }
-    summaries.push_back(
-        {.resultId = resultId,
-         .displayName = opened.value().displayName,
-         .canonicalResultHash = opened.value().canonicalResultHash,
-         .status = opened.value().status,
-         .savedUtcMillis = opened.value().savedUtcMillis,
-         .available = true,
-         .unavailableReason = {}});
+    summaries.push_back(std::move(summary).value());
+  }
+  if (errorCode) {
+    return storageError("Unable to inspect " + description + ": " +
+                        errorCode.message());
   }
   if (cancellation.isCancellationRequested()) {
     return core::makeError(core::ErrorCode::cancelled,
@@ -3331,22 +4953,29 @@ listArtifacts(const ArtifactLocations &locations,
   return summaries;
 }
 
+} // namespace
+
 core::Result<std::vector<ResultSummary>>
 ResultStore::list(const core::CancellationToken &cancellation) const {
-  return listArtifacts(
-      {.directory = root_ / "Results", .dataStore = dataStore_},
-      "Result catalog", cancellation);
+  return listArtifacts({.directory = root_ / "Results",
+                        .resultRoot = root_,
+                        .dataStore = dataStore_},
+                       "Result catalog", cancellation);
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
 
 core::Result<std::vector<ResultSummary>>
 ResultStore::listDrafts(const core::CancellationToken &cancellation) const {
-  return listArtifacts({.directory = root_ / "Drafts", .dataStore = dataStore_},
+  return listArtifacts({.directory = root_ / "Drafts",
+                        .resultRoot = root_,
+                        .dataStore = dataStore_},
                        "Result drafts", cancellation);
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
 
 core::Result<std::vector<ResultSummary>>
 ResultStore::listTrash(const core::CancellationToken &cancellation) const {
-  return listArtifacts({.directory = root_ / "Trash", .dataStore = dataStore_},
+  return listArtifacts({.directory = root_ / "Trash",
+                        .resultRoot = root_,
+                        .dataStore = dataStore_},
                        "Result Trash", cancellation);
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
 
@@ -3357,9 +4986,8 @@ ResultStore::openResult(const std::string &resultId,
   if (!path.ok()) {
     return path.error();
   }
-  return readResultFile(path.value(), dataStore_,
-                        DataValidationPolicy::validateExact,
-                        ResultStatusPolicy::terminalOnly, cancellation);
+  return readManagedResult(path.value(), dataStore_, resultId,
+                           DataValidationPolicy::validateExact, cancellation);
 }
 
 core::Result<OpenedResultWithData> ResultStore::openResultWithData(
@@ -3371,9 +4999,9 @@ core::Result<OpenedResultWithData> ResultStore::openResultWithData(
   }
   // The exact snapshot is read immediately below; defer its validation here
   // to avoid opening and decoding the same immutable segments twice.
-  auto result = readResultFile(path.value(), dataStore_,
-                               DataValidationPolicy::deferToCaller,
-                               ResultStatusPolicy::terminalOnly, cancellation);
+  auto result =
+      readManagedResult(path.value(), dataStore_, resultId,
+                        DataValidationPolicy::deferToCaller, cancellation);
   if (!result.ok()) {
     return result.error();
   }
@@ -3389,6 +5017,39 @@ core::Result<OpenedResultWithData> ResultStore::openResultWithData(
     source->requestCancellation();
   }
 #endif
+  auto selection = reader.value()->readExact(
+      result.value().descriptor.dataSelection, cancellation);
+  if (!selection.ok()) {
+    return selection.error();
+  }
+  return OpenedResultWithData{.result = std::move(result).value(),
+                              .selection = std::move(selection).value()};
+}
+
+core::Result<OpenedResultWithData> ResultStore::openDraftWithData(
+    const std::string &resultId,
+    const core::CancellationToken &cancellation) const {
+  if (!validResultId(resultId)) {
+    return core::makeError(core::ErrorCode::invalidArgument,
+                           "Draft Result ID is invalid");
+  }
+  const auto path = root_ / "Drafts" / (resultId + ".bteresult");
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(path, error) || error) {
+    return core::makeError(core::ErrorCode::notFound,
+                           "Result draft is unavailable");
+  }
+  auto result =
+      readManagedResult(path, dataStore_, resultId,
+                        DataValidationPolicy::deferToCaller, cancellation);
+  if (!result.ok()) {
+    return result.error();
+  }
+  auto reader = data::ReleaseSnapshotReader::openExact(
+      dataStore_, result.value().descriptor.dataSelection, cancellation);
+  if (!reader.ok()) {
+    return reader.error();
+  }
   auto selection = reader.value()->readExact(
       result.value().descriptor.dataSelection, cancellation);
   if (!selection.ok()) {
@@ -3418,8 +5079,8 @@ ResultStore::publishDraft(const std::string &resultId,
   const auto filename = resultId + ".bteresult";
   const auto resultPath = root_ / "Results" / filename;
   if (std::filesystem::exists(resultPath)) {
-    auto opened = readResultFile(resultPath, dataStore_,
-                                 DataValidationPolicy::validateExact);
+    auto opened = readManagedResult(resultPath, dataStore_, resultId,
+                                    DataValidationPolicy::validateExact);
     if (!opened.ok()) {
       return opened.error();
     }
@@ -3434,8 +5095,8 @@ ResultStore::publishDraft(const std::string &resultId,
     return core::makeError(core::ErrorCode::notFound,
                            "Result draft is unavailable");
   }
-  auto opened = readResultFile(draftPath, dataStore_,
-                               DataValidationPolicy::validateExact);
+  auto opened = readManagedResult(draftPath, dataStore_, resultId,
+                                  DataValidationPolicy::validateExact);
   if (!opened.ok()) {
     return opened.error();
   }
@@ -3454,6 +5115,11 @@ ResultStore::publishDraft(const std::string &resultId,
       .savedUtcMillis = opened.value().savedUtcMillis,
       .available = true,
       .unavailableReason = {},
+      .strategyId = {},
+      .universe = {},
+      .timeframe = {},
+      .runRangeStartUtcMillis = 0,
+      .runRangeEndUtcMillis = 0,
   };
   if (consumeFailure(testing::FailurePoint::catalogVisibility)) {
     return injectedFailure("catalog visibility");
@@ -3500,8 +5166,8 @@ ResultStore::renameResult(const std::string &resultId,
   if (!std::filesystem::exists(path)) {
     return core::makeError(core::ErrorCode::notFound, "Result is unavailable");
   }
-  auto opened =
-      readResultFile(path, dataStore_, DataValidationPolicy::validateExact);
+  auto opened = readManagedResult(path, dataStore_, resultId,
+                                  DataValidationPolicy::validateExact);
   if (!opened.ok()) {
     return opened.error();
   }
@@ -3524,8 +5190,8 @@ ResultStore::discardDraft(const std::string &resultId) const {
     return core::makeError(core::ErrorCode::notFound,
                            "Result draft is unavailable");
   }
-  auto opened = readResultFile(draftPath, dataStore_,
-                               DataValidationPolicy::deferToCaller);
+  auto opened = readManagedResult(draftPath, dataStore_, resultId,
+                                  DataValidationPolicy::deferToCaller);
   if (!opened.ok()) {
     return opened.error();
   }
@@ -3590,9 +5256,15 @@ core::Result<void> ResultStore::moveToTrash(const std::string &resultId) const {
     return lease.error();
   }
 
-  auto moved = moveNoClobber(root_ / "Results" / (resultId + ".bteresult"),
-                             root_ / "Trash" / (resultId + ".bteresult"),
-                             "Unable to move Result to Trash");
+  const auto source = root_ / "Results" / (resultId + ".bteresult");
+  auto opened = readManagedResult(source, dataStore_, resultId,
+                                  DataValidationPolicy::deferToCaller);
+  if (!opened.ok()) {
+    return opened.error();
+  }
+  auto moved =
+      moveNoClobber(source, root_ / "Trash" / (resultId + ".bteresult"),
+                    "Unable to move Result to Trash");
   if (!moved.ok()) {
     return moved.error();
   }
@@ -3610,8 +5282,8 @@ core::Result<void> ResultStore::restore(const std::string &resultId) const {
   }
 
   const auto source = root_ / "Trash" / (resultId + ".bteresult");
-  auto opened =
-      readResultFile(source, dataStore_, DataValidationPolicy::validateExact);
+  auto opened = readManagedResult(source, dataStore_, resultId,
+                                  DataValidationPolicy::validateExact);
   if (!opened.ok()) {
     return opened.error();
   }
@@ -3627,7 +5299,12 @@ core::Result<void> ResultStore::restore(const std::string &resultId) const {
               .status = opened.value().status,
               .savedUtcMillis = nowUtcMillis(),
               .available = true,
-              .unavailableReason = {}});
+              .unavailableReason = {},
+              .strategyId = {},
+              .universe = {},
+              .timeframe = {},
+              .runRangeStartUtcMillis = 0,
+              .runRangeEndUtcMillis = 0});
 }
 
 core::Result<void> ResultStore::purge(const std::string &resultId) const {
@@ -3648,8 +5325,8 @@ core::Result<void> ResultStore::purge(const std::string &resultId) const {
   if (!std::filesystem::is_regular_file(path)) {
     return storageError("Unable to purge Result: artifact is not a file");
   }
-  auto opened =
-      readResultFile(path, dataStore_, DataValidationPolicy::deferToCaller);
+  auto opened = readManagedResult(path, dataStore_, resultId,
+                                  DataValidationPolicy::deferToCaller);
   // Corrupt Result read failures are covered by open/import contract tests;
   // purge deliberately forwards the same structured error. GCOVR_EXCL_START
   if (!opened.ok()) {
@@ -3789,24 +5466,30 @@ ResultStore::importResult(const std::filesystem::path &source) const {
     return database.error();
   }
   auto databaseOwner = std::move(database).value();
-  Statement metadata;
-  auto prepared = metadata.prepare(
-      *databaseOwner,
-      "UPDATE result_meta SET result_id=?1,created_utc_ms=?2,saved_utc_ms=?2");
   const auto saved = nowUtcMillis();
-  if (!prepared.ok() || !metadata.text(1, importedId).ok() ||
-      !metadata.integer(2, saved).ok()) {
-    return databaseOwner->error("Unable to bind imported Result identity");
+  {
+    Statement metadata;
+    auto prepared = metadata.prepare(
+        *databaseOwner, "UPDATE result_meta SET "
+                        "result_id=?1,created_utc_ms=?2,saved_utc_ms=?2");
+    if (!prepared.ok() || !metadata.text(1, importedId).ok() ||
+        !metadata.integer(2, saved).ok()) {
+      return databaseOwner->error("Unable to bind imported Result identity");
+    }
+    auto updated = metadata.done();
+    if (!updated.ok()) {
+      return updated.error();
+    }
+    auto checkpointed =
+        databaseOwner->execute("PRAGMA wal_checkpoint(TRUNCATE)");
+    if (!checkpointed.ok()) {
+      return checkpointed.error();
+    }
   }
-  auto updated = metadata.done();
-  if (!updated.ok()) {
-    return updated.error();
+  auto closed = databaseOwner->close();
+  if (!closed.ok()) {
+    return closed.error();
   }
-  auto checkpointed = databaseOwner->execute("PRAGMA wal_checkpoint(TRUNCATE)");
-  if (!checkpointed.ok()) {
-    return checkpointed.error();
-  }
-  databaseOwner.reset();
 
   auto validated = readResultFile(stagingPath, dataStore_,
                                   DataValidationPolicy::validateExact);
@@ -3834,7 +5517,12 @@ ResultStore::importResult(const std::filesystem::path &source) const {
               .status = validated.value().status,
               .savedUtcMillis = saved,
               .available = true,
-              .unavailableReason = {}});
+              .unavailableReason = {},
+              .strategyId = {},
+              .universe = {},
+              .timeframe = {},
+              .runRangeStartUtcMillis = 0,
+              .runRangeEndUtcMillis = 0});
   if (!cataloged.ok()) {
     return cataloged.error();
   }
@@ -4106,7 +5794,12 @@ promoteMigratedCopy(const MigrationPromotion &promotion) {
                        .status = promotion.status,
                        .savedUtcMillis = promotion.savedUtcMillis,
                        .available = true,
-                       .unavailableReason = {}});
+                       .unavailableReason = {},
+                       .strategyId = {},
+                       .universe = {},
+                       .timeframe = {},
+                       .runRangeStartUtcMillis = 0,
+                       .runRangeEndUtcMillis = 0});
   if (!cataloged.ok()) {
     return rollBackPromotion(cataloged.error());
   }
@@ -4130,8 +5823,8 @@ ResultStore::migrateSchema2Copy(const std::string &resultId) const {
   if (!sourcePath.ok()) {
     return sourcePath.error();
   }
-  auto source = readResultFile(sourcePath.value(), dataStore_,
-                               DataValidationPolicy::validateExact);
+  auto source = readManagedResult(sourcePath.value(), dataStore_, resultId,
+                                  DataValidationPolicy::validateExact);
   if (!source.ok()) {
     return source.error();
   }

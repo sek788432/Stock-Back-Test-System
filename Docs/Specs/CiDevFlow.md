@@ -25,16 +25,55 @@ pull requests, pushes to `main`, a weekly schedule, and manual dispatch.
 
 | Workflow job | Verified behavior | Status |
 | --- | --- | --- |
-| `all-tests` | Installs Qt 6.9 with Qt Charts; configures and builds the `qt-dev` preset with tests and compiler warnings as errors; runs every registered CTest test on Ubuntu and macOS. | Implemented / merge-blocking |
+| `all-tests` | Sets up Python 3.12, installs the pinned `DataFetcher/requirements.txt` packages in a venv, then installs Qt 6.9 with Qt Charts; configures and builds the `qt-dev` preset with that venv interpreter, tests, and compiler warnings as errors on Ubuntu 22.04/24.04 x64 and macOS 15 arm64, then executes the registered CTest suite including the app startup smoke and canonical exchange fixture. The macOS spawn failure regression is repeated three times. | Implemented / merge-blocking |
+| `windows-tests` | Configures and builds the same Qt targets with warnings as errors using MSVC 2026 x64, the `qt-dev-windows` preset with the Visual Studio 18 2026 generator override, and `x64-windows` vcpkg triplet; executes the registered CTest suite in Release on Windows Server 2025 x64. | Implemented / merge-blocking |
+| `windows-11-emulation` | Builds x64 application and test binaries on the hosted Windows 11 ARM64 runner, verifies the application PE architecture, and runs the registered CTest suite under x64 emulation. Checks test inventory and platform-specific skips, then uploads host and test evidence. | Implemented / merge-blocking |
+| `canonical-exchange` | Ubuntu 22.04/24.04 x64, macOS 15 arm64, and Windows Server 2025 x64 each build a replay-only consumer and reopen every producer's synthetic `.bteresult` and retained Data Segments, validate the frozen canonical hash and persisted replay, and fail if any artifact or assertion is missing. | Implemented / merge-blocking |
 | `project-standards` | Runs `Tools/CheckProjectStandards.py --full-tree --clang-format` against the submitted Git revision on Ubuntu, including repository policy, module-direction, suppression, and formatting checks. | Implemented / merge-blocking |
 | `static-analysis` | Configures the complete Qt source tree with Clang 18 and stronger warnings, then runs clang-tidy (including selected `misc-*` checks), cppcheck, IWYU, and scan-build across every project translation unit on every event. Analyzer findings fail the job; scan-build reports are uploaded. | Implemented / merge-blocking |
 | `sanitizers` | Builds and runs every registered non-Qt CTest test with Clang 18 in separate ASan/UBSan/LSan and TSan matrix entries. Any sanitizer report fails the job. | Implemented / merge-blocking |
 | `coverage` | Builds and runs all registered tests with Clang coverage on macOS arm64, including verified locked managed Python runtime artifacts; requires 98% changed-line coverage and 90% changed-branch coverage; uploads gcovr reports. | Implemented / merge-blocking |
-| `merge-gate` | Fails unless both matrix test runs, project standards, static analysis, both sanitizer entries, and changed-code coverage succeed. Its display name is `Merge gate (all required checks)`. | Implemented / merge-blocking |
+| `merge-gate` | Requires successful platform test and canonical exchange jobs, project standards, static analysis, both sanitizer entries, and changed-code coverage. Failed, cancelled, or skipped required jobs cannot satisfy the aggregate. Its pull-request display name remains `Merge gate (all required checks)`; pushes use `Post-merge verification`. | Implemented / merge-blocking |
 
-The workflow does **not** currently run Windows, DataFetcher pytest, mutation
+The required pull-request check remains the merge blocker. The main-branch push
+run reports the same aggregate checks as `Post-merge verification`, making
+post-merge failures visible as follow-up evidence without changing the already
+completed merge decision.
+
+The approved development acceptance for issue #90 combines the hosted Windows
+Server 2025 x64 runner with the Windows 11 ARM64 runner executing x64 binaries
+under emulation. Native Windows 11 x64 desktop release acceptance remains
+separate. The macOS 15 arm64 hosted runner
+supplies evidence within the macOS 14+ support range; macOS 14 baseline and
+native GUI acceptance remain separate verification requirements. Headless Qt
+tests use the existing `offscreen` platform plugin. Standard CTest execution
+has a 600-second per-test timeout and rejects zero discovered tests. On Windows,
+the result replay suite allows 1,200 seconds for the full suite and 600 seconds
+per Qt test function to accommodate native file I/O in the clustered-fill replay.
+
+The Windows 11 ARM64 job provides desktop OS evidence for x64 binaries
+running under emulation. Its tests do not establish native Windows 11 x64
+hardware acceptance. Both Windows suites are required by the aggregate.
+
+Tests for Unix shell entry points, Unix compiler coverage probes, POSIX
+directory-mode permission failures, and the POSIX managed-worker process
+implementation report explicit platform-specific skips on Windows. Managed
+Python profile-dependent tests and Release-only performance samples retain
+their existing applicability conditions. Native Windows result-store and
+application workflows remain in the registered suite. Windows test environments
+must allow creation of symbolic links for filesystem corruption regressions.
+
+The Windows and existing platform test jobs upload commit-identified runner
+information, the CMake configuration cache, available CTest JUnit and log
+files, the discovered CTest inventory, and configure diagnostics even when a
+test fails. `Tools/CheckPlatformTestReport.py` checks the inventory against the
+JUnit report, requires representative application and lifecycle tests, and
+rejects unrecognized CTest, Qt, and Python skips. The Unix developer scripts
+and the Windows preset can run the same registered test inventory locally.
+
+The workflow does **not** currently require DataFetcher pytest, mutation
 testing, ruff, Clazy, CodeQL, a custom Clang AST policy plugin, or a determinism
-fixture comparison.
+comparison for all planned engine behavior.
 
 Every external action is pinned to a full commit SHA, checkout credentials are
 not persisted into the repository configuration, and coverage dependencies are
@@ -53,6 +92,17 @@ vcpkg manifest provenance. The same setup is documented in
 Whether GitHub branch protection requires the aggregate status, signed commits,
 reviews, or linear history is **External / unverified**. Those settings must be
 checked in GitHub; repository files alone cannot prove them.
+
+### 2.1 Changed-code coverage range
+
+The local changed-line and changed-branch gates use the same explicit Git
+range: resolve `git merge-base <base> <head>`, then compare that commit with
+`<head>` (the `base...head` review range). `RunQuality.sh` passes the resolved
+merge-base commit to both diff-cover and `CheckDiffBranchCoverage.py`; the
+branch checker also resolves the merge base when invoked directly. This keeps
+the changed-line set and changed-decision denominator aligned for ancestor,
+diverged, and same-tree histories. The submitted head must remain the checked
+out `HEAD`, and the quality workflow requires a clean tree.
 
 ## 3. Implemented project-standards check
 
@@ -206,9 +256,13 @@ The following are non-functional and excluded from canonical comparison:
 - Batch/Paced Backtest delays and K-line Replay presentation state.
 
 An intentional semantic change must include a regression test and explain the
-new canonical expectation. The automated canonical fixture comparison is
-Planned / not merge-blocking; until it exists, reviewers verify this contract
-through focused tests and result inspection.
+new canonical expectation. The registered `bte_canonical_exchange` test runs the
+synthetic sparse multi-fill Selectable Conditions fixture against a frozen
+functional-record oracle and canonical hash, exports the finalized Result with
+its retained segments, and reopens it through a consumer linked to Replay and
+Results without Engine or Strategy dependencies. CI transfers these artifacts
+to the platform consumers. Broader canonical fixture comparison remains
+planned until the corresponding product behavior exists.
 
 Batch and Paced Backtest execution must compare equal under this contract.
 K-line Replay is verified separately to read and present persisted records
@@ -219,7 +273,7 @@ or fill creation.
 
 The following work is explicitly unimplemented:
 
-- Windows build and registered CTest execution.
+- Native Windows 11 x64 desktop release acceptance.
 - DataFetcher pytest execution.
 - Semantic anti-cheat analysis.
 - Public-behavior parity, including positive/negative/boundary parity.
@@ -228,7 +282,7 @@ The following work is explicitly unimplemented:
 - ruff analysis.
 - Clazy analysis for Qt-specific correctness and performance findings.
 - CodeQL analysis and a custom Clang AST policy plugin.
-- Canonical functional-result fixture comparison.
+- Canonical functional-result fixture comparison for the remaining engine scope.
 - Independent SPDX format/content compliance verification and release review
   for generated managed-runtime SBOMs. The runtime builder validates the
   allowed license declarations, collects notices, and emits an SPDX SBOM.
@@ -309,7 +363,9 @@ scan-build-18 --use-analyzer=/usr/bin/clang-18 --status-bugs --keep-empty -o Out
 
 The analysis build materializes Qt-generated translation units referenced by
 the compilation database before cppcheck loads that database. All events omit
-diff arguments, so every analyzer covers all project translation units.
+diff arguments, so every analyzer covers all project translation units. The
+static-analysis job has a 60-minute timeout to allow all four analyzers to
+finish on slower runners; a timeout still fails the aggregate check.
 
 CI pins clang/clang-format/clang-tidy/clang-tools and the Clang runtime
 `1:18.1.3-1ubuntu1`, cppcheck
@@ -354,11 +410,15 @@ instrumented test binaries for gcovr, and applies the same changed-line and
 changed-decision thresholds. It merges the process profiles into one indexed
 aggregate and gives gcovr a single `.profraw` alias for branch and decision
 export, avoiding a repeated export for every test process. For line coverage,
-it also exports LLVM LCOV counts and overlays hits only onto existing,
-non-excluded gcovr source-line records, then regenerates every report from those
-line counts and gcovr's original branch and decision data. This avoids
-interpreting Apple Clang's gcov compatibility output with the GCC-oriented
-decision heuristic while retaining the same coverage thresholds.
+it also exports LLVM LCOV counts and merges compiler-mapped lines into gcovr's
+source-line data. Existing non-excluded rows receive the greater compiler or
+gcovr hit count; LLVM-mapped source lines missing from gcovr are added with
+compiler-reported counts, including zero-hit lines and gcovr line-digest
+metadata. Existing excluded rows are preserved, and branch and decision records
+remain gcovr-authored. Every report is regenerated from the merged line data
+and gcovr's original branch and decision data. This avoids interpreting Apple
+Clang's gcov compatibility output with the GCC-oriented decision heuristic
+while retaining the same coverage thresholds.
 
 The merge removes a non-excluded gcovr line record only when LLVM supplies DA
 records for its readable source file but none for that line, the source line

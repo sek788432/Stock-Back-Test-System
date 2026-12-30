@@ -61,6 +61,12 @@ struct BacktestSnapshot {
   bool reproducibilityVerified = false;
 };
 
+struct BacktestDataSnapshotSummary {
+  std::string snapshotId;
+  std::vector<std::string> symbols;
+  std::size_t barCount = 0;
+};
+
 struct PythonStrategyConfiguration {
   std::string sourceUtf8;
   std::string canonicalParametersJson;
@@ -102,6 +108,11 @@ runBacktestSession(std::vector<core::Bar> bars, double initialCapital,
 [[nodiscard]] core::Result<BacktestSnapshot>
 runBacktestConfiguration(const BacktestConfiguration &configuration,
                          const core::CancellationToken &cancellation = {});
+
+[[nodiscard]] core::Result<BacktestDataSnapshotSummary>
+loadBacktestDataSnapshotSummary(
+    const std::filesystem::path &dataStore, const std::string &snapshotId,
+    const core::CancellationToken &cancellation = {});
 
 [[nodiscard]] core::Result<BacktestSnapshot> runPersistedBacktestConfiguration(
     const BacktestConfiguration &configuration,

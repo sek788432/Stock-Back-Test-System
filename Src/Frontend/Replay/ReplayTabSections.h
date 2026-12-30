@@ -26,6 +26,8 @@ struct ReplaySetupControls {
   QLabel *partialLabel{};
   QComboBox *symbolCombo{};
   QComboBox *schemaCombo{};
+  QDateEdit *rangeStart{};
+  QDateEdit *rangeEnd{};
   QDateEdit *startDate{};
   QDateEdit *endDate{};
   QDoubleSpinBox *initialCapital{};

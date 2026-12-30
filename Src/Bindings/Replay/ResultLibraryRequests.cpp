@@ -35,6 +35,11 @@ namespace bte::bindings {
 #if defined(BTE_ENABLE_TEST_HOOKS)
 namespace {
 std::atomic_bool blockNextDetails = false;
+std::atomic_bool throwNextRequest = false;
+std::atomic_bool pauseNextMutation = false;
+std::atomic_bool mutationPaused = false;
+std::atomic_bool releaseMutation = false;
+std::atomic_bool failMutation = false;
 std::atomic_bool detailsWorkerStarted = false;
 std::atomic_bool blockNextCancellationBoundary = false;
 std::atomic_bool cancellationBoundaryWorkerStarted = false;
@@ -53,6 +58,18 @@ void waitAtCancellationBoundary(const core::CancellationToken &token) noexcept {
 } // namespace
 
 namespace testing {
+
+void throwNextLibraryRequest() noexcept { throwNextRequest.store(true); }
+
+void pauseNextLibraryMutation(const bool fail) noexcept {
+  mutationPaused.store(false);
+  releaseMutation.store(false);
+  failMutation.store(fail);
+  pauseNextMutation.store(true);
+}
+
+bool libraryMutationPaused() noexcept { return mutationPaused.load(); }
+void releaseLibraryMutation() noexcept { releaseMutation.store(true); }
 
 void blockNextLibraryDetailsUntilCancelled() noexcept {
   detailsWorkerStarted.store(false);
@@ -78,6 +95,9 @@ bool libraryCancellationBoundaryWorkerFinished() noexcept {
 }
 
 void clearResultLibraryRequestHooks() noexcept {
+  throwNextRequest.store(false);
+  pauseNextMutation.store(false);
+  releaseMutation.store(true);
   blockNextDetails.store(false);
   detailsWorkerStarted.store(false);
   blockNextCancellationBoundary.store(false);
@@ -112,7 +132,20 @@ struct ResultLibraryRequests::Impl final {
     futures.push_back(QtConcurrent::run(
         [this, owner, currentGeneration, token, work = std::move(work),
          callback = std::move(callback)]() mutable {
-          auto result = std::make_shared<ResultType>(work(token));
+          const auto execute = [&]() -> ResultType {
+            try {
+#if defined(BTE_ENABLE_TEST_HOOKS)
+              if (throwNextRequest.exchange(false)) {
+                throw std::runtime_error{"Injected Result request failure"};
+              }
+#endif
+              return work(token);
+            } catch (...) {
+              return core::makeError(core::ErrorCode::internal,
+                                     "Result request failed unexpectedly");
+            }
+          };
+          auto result = std::make_shared<ResultType>(execute());
           QTimer::singleShot(0, owner,
                              [this, currentGeneration,
                               callback = std::move(callback),
@@ -203,6 +236,16 @@ ResultLibraryRequests::requestMoveToTrash(std::string resultId,
         }
 #if defined(BTE_ENABLE_TEST_HOOKS)
         waitAtCancellationBoundary(token);
+        if (pauseNextMutation.exchange(false)) {
+          mutationPaused.store(true);
+          while (!releaseMutation.load() && !token.isCancellationRequested()) {
+            std::this_thread::yield();
+          }
+          if (failMutation.exchange(false)) {
+            return core::makeError(core::ErrorCode::internal,
+                                   "Injected mutation failure");
+          }
+        }
 #endif
         if (token.isCancellationRequested()) {
           return core::makeError(core::ErrorCode::cancelled,

@@ -4,7 +4,6 @@
 #include <QString>
 #include <QWidget>
 
-#include <cstdint>
 #include <filesystem>
 #include <memory>
 
@@ -27,16 +26,10 @@ public:
 
 signals:
   void openResultInReplay(const QString &resultId);
+  void openTradingSession(const QString &resultId);
   void resultMovedToTrash(const QString &resultId);
 
 private:
-  enum class DetailScrollBehavior : std::uint8_t {
-    resetToTop,
-    preservePosition
-  };
-
-  void loadSelectedDetails(DetailScrollBehavior scrollBehavior);
-
   struct State;
   std::unique_ptr<State> state_;
 };

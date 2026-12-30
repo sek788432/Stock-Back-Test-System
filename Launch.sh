@@ -40,12 +40,14 @@ if [[ -z "${BTE_DATA_STORE:-}" ]]; then
   readonly EMPTY_SHA256="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   readonly SNAPSHOT_BUILDER="$ROOT/Output/qt-dev/Src/Backend/Data/bte_snapshot_builder"
   export BTE_DATA_STORE="$ROOT/Output/DevData"
+  default_symbols="AAPL AMD AMZN AVGO COST GOOG GOOGL INTC JPM MA META MSFT NFLX NVDA TSLA UNH V WMT XOM"
+  read -r -a snapshot_symbols <<< "${BTE_DEV_SYMBOLS:-$default_symbols}"
   BTE_DATA_SNAPSHOT_ID="$("$SNAPSHOT_BUILDER" \
     "$ROOT/StockData/Extracted" \
     "$BTE_DATA_STORE" \
     "$EMPTY_SHA256" \
     "$EMPTY_SHA256" \
-    AAPL MSFT NVDA)"
+    "${snapshot_symbols[@]}")"
   export BTE_DATA_SNAPSHOT_ID
 
   if [[ ! "$BTE_DATA_SNAPSHOT_ID" =~ ^[0-9a-f]{64}$ ]]; then
@@ -59,7 +61,8 @@ if [[ -z "${BTE_DATA_STORE:-}" ]]; then
 fi
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  readonly APP="$ROOT/Output/qt-dev/Src/App/stockBacktester.app/Contents/MacOS/stockBacktester"
+  readonly APP_BUNDLE="$ROOT/Output/qt-dev/Src/App/stockBacktester.app"
+  readonly APP="$APP_BUNDLE/Contents/MacOS/stockBacktester"
 else
   readonly APP="$ROOT/Output/qt-dev/Src/App/stockBacktester"
 fi
@@ -103,4 +106,15 @@ export BTE_LAUNCH_APP_SHA256="$APP_DIGEST"
 
 printf 'Checkout: %s\nBranch: %s\nCommit: %s\nDirty: %s\nApp SHA-256: %s\nSnapshot ID: %s\n' \
   "$ROOT" "$BRANCH" "$COMMIT" "$DIRTY" "$APP_DIGEST" "$BTE_DATA_SNAPSHOT_ID"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  exec open -n -W \
+    --env "BTE_DATA_STORE=$BTE_DATA_STORE" \
+    --env "BTE_DATA_SNAPSHOT_ID=$BTE_DATA_SNAPSHOT_ID" \
+    --env "BTE_LAUNCH_CHECKOUT=$BTE_LAUNCH_CHECKOUT" \
+    --env "BTE_LAUNCH_BRANCH=$BTE_LAUNCH_BRANCH" \
+    --env "BTE_LAUNCH_COMMIT=$BTE_LAUNCH_COMMIT" \
+    --env "BTE_LAUNCH_DIRTY=$BTE_LAUNCH_DIRTY" \
+    --env "BTE_LAUNCH_APP_SHA256=$BTE_LAUNCH_APP_SHA256" \
+    "$APP_BUNDLE"
+fi
 exec "$APP"

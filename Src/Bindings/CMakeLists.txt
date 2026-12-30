@@ -38,11 +38,19 @@ add_library(
   bte_bindings
   STATIC
     Include/Bte/Bindings/BacktestSessionVm.h
+    Include/Bte/Bindings/TradingStart.h
+    Include/Bte/Bindings/TradingIndicators.h
     Include/Bte/Bindings/ReplayDataLoader.h
     Include/Bte/Bindings/ReplaySessionVm.h
+    Include/Bte/Bindings/ReplayPreviewRequests.h
     Backtest/BacktestSessionVm.cpp
+    Backtest/TradingStart.cpp
+    Backtest/TradingIndicators.cpp
     Backtest/BacktestSessionVmTestHooks.h
     Replay/ReplayDataLoader.cpp
+    Replay/ReplayDataLoaderTestHooks.h
+    Replay/ReplayPreviewRequests.cpp
+    Replay/ReplayPreviewRequestsTestHooks.h
     Replay/ReplaySessionVm.cpp)
 
 add_library(bte::bindings ALIAS bte_bindings)
@@ -62,6 +70,7 @@ target_link_libraries(
     bte::result_replay_bindings
     bte::results
     bte::python_strategy
+    bte::indicators
     bte::strategy
     Qt6::Core
   PRIVATE

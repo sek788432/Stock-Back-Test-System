@@ -3,7 +3,8 @@
 A cross-platform C++ desktop application for backtesting and replaying stock trading strategies, with a Python pipeline that ingests Databento OHLCV bars into DuckDB.
 
 > **Current status:** the repository implements CSV-backed K-line playback,
-> a streaming technical-indicator catalog, and a limited Selectable Conditions
+> a streaming technical-indicator catalog, a limited trading simulator,
+> and a limited Selectable Conditions
 > path. The Backtest page can combine up to two typed buy
 > conditions and two typed sell conditions with ALL/ANY logic; signals are
 > long-only orders eligible at the next actual bar open. The current single-symbol
@@ -18,6 +19,11 @@ A cross-platform C++ desktop application for backtesting and replaying stock tra
 > acceptance remain planned. See
 > [`Docs/Specs/BacktestReplayProduct.md`](Docs/Specs/BacktestReplayProduct.md)
 > for exact capability status.
+
+> Simulated Trading supports selecting symbols from the verified local snapshot,
+> date-based or blind hourly playback, long-only paper orders with stop/target
+> protection, session P&L, and saved session review. Multi-symbol, short-sale,
+> non-hourly execution, and public market-data distribution are not supported.
 
 > **Engine authority:** the accepted trading engine is project-owned C++.
 > Selectable Conditions and the managed Python worker may submit commands to it;

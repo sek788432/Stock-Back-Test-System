@@ -92,8 +92,14 @@ def parse_arguments() -> argparse.Namespace:
 
 def main() -> int:
     arguments = parse_arguments()
+    merge_base = subprocess.run(
+        ["git", "merge-base", arguments.base, arguments.head],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
     diff = subprocess.run(
-        ["git", "diff", "--unified=0", arguments.base, arguments.head, "--", "Src"],
+        ["git", "diff", "--unified=0", merge_base, arguments.head, "--", "Src"],
         check=True,
         capture_output=True,
         text=True,

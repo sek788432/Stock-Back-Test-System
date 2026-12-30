@@ -1,9 +1,10 @@
 # Frontend (Qt)
 
 > **Status:** Partially implemented. The current application contains the
-> Strategies editor and first-milestone Python authoring workflow, the limited
+> Script editor and first-milestone Python authoring workflow, the limited
 > starter and Selectable Conditions Backtest workflows, Python Validate/Run/
-> Cancel/Verify controls, Results management, and Replay. Python execution is
+> Cancel/Verify controls, Simulated Trading start-day playback, Results management,
+> and Replay. Python execution is
 > implemented behind the managed-runtime contract. The optional macOS Apple
 > Silicon build bundles the pinned profile; the default developer build omits
 > it. Complete Results management, broader engine workflows, signed installer
@@ -59,47 +60,58 @@ checkout path, branch, commit, dirty state, built executable SHA-256 and
 selected immutable snapshot ID. Direct execution without launcher provenance
 shows `unavailable` for missing fields. This is a diagnostic identity display,
 not a verification of market-data quality or a substitute for testing the
-actual launched workflow.
+actual launched workflow. The **Quit** action uses `QAction::QuitRole` and
+routes to `QApplication::closeAllWindows()`, so macOS Quit and the menu action
+run the same Strategy draft save guard as closing the window.
 
 ```
 ┌───────────────────────────────── stockBacktester ─────────────────────┐
-│ File   Strategy   Data   View   Help                                  │
+│ Help                                                                  │
 ├───────────────────────────────────────────────────────────────────────┤
 │ ┌─ Tabs ──────────────────────────────────────────────────────────┐   │
-│ │ [Strategies] [Backtest] [Results] [Replay]                   │   │
+│ │ [Script] [Backtest] [Trading] [Results] [Replay]   │   │
 │ ├─────────────────────────────────────────────────────────────────┤   │
 │ │                                                                 │   │
 │ │                  (active tab content)                           │   │
 │ │                                                                 │   │
 │ └─────────────────────────────────────────────────────────────────┘   │
-│ status bar  │  symbol: AAPL  │  schema: ohlcv-1h  │  rows: 25,431     │
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
-### 2.1 Strategies tab
+### 2.1 Script tab
 
 The first Python milestone is a focused editor and one recoverable draft, not a
 saved Strategy library. It contains a Python source editor with the SMA sample,
-fast/slow period and quantity controls (defaults 5/20/1), **Load `.py`**,
-**Export `.py`**, **Validate**, and **Use in Backtest**. Draft source and
+whose periods and quantity are defined in its source. Its debug messages
+appear in Diagnostics after Run and can be turned off with `debug = False`.
+The page offers **Load `.py`**,
+**Export `.py`**, **Check**, **Run**, and **Use in Backtest**. Draft source and
 parameters are atomically autosaved; one prior valid generation supports
 restart recovery. Load performs strict UTF-8 and size checks before replacing
 the buffer. A dirty-buffer replacement presents **Save Draft**, **Discard**,
 and **Cancel**. Validation displays stable error codes and source line/column
 as selectable plain text.
 
-The source workspace is editor-first: its compact Parameters rail sits beside
-the line-numbered, monospaced Python editor at page widths of 960 logical
-pixels and above, and stacks above the editor below that threshold. The editor
+Legacy draft parameter values remain in the persisted draft and are passed to
+existing scripts for compatibility. The editor provides no parameter controls.
+The source workspace contains a line-numbered, monospaced Python editor. The editor
 does not wrap long source lines or rewrite the UTF-8 source for highlighting;
 it supports the existing 1 MiB draft limit. Load/Export/Save Draft are grouped
-as file actions, Validate/Cancel are secondary validation actions, and **Use
-in Backtest** is the primary handoff. Draft persistence feedback and current
-validation/operation feedback use separate accessible status labels, so
+as file actions, Check/Cancel are secondary validation actions. **Run** uses the
+current Backtest configuration while keeping the Script page visible.
+The symbol and dates can be edited in either page and stay synchronized. Both symbol fields support case-insensitive search and completion for the
+active snapshot. A typed symbol must match a listed symbol to run. The status
+and captured diagnostics appear on the Script page, where Cancel stops the
+active run. If the draft changes during the run, its completion does not overwrite the
+new draft's status or diagnostics; the run remains inspectable in Backtest.
+**Use in Backtest** remains
+the explicit handoff. The recovery draft location is shown on the page. Draft
+persistence feedback and current validation/operation feedback use separate
+accessible status labels, so
 autosave success or failure cannot replace validation progress, cancellation,
-or source errors. Empty diagnostics remain hidden; non-empty diagnostics open
-in a collapsed, keyboard-operable disclosure with selectable and copyable
-text.
+or source errors. Empty diagnostics remain hidden; non-empty validation
+diagnostics use a collapsed, keyboard-operable disclosure. Run diagnostics
+open it automatically. The text is selectable and copyable.
 
 **Use in Backtest** copies the current draft and parameters into Backtest setup
 and switches pages; it never asks for consent or starts execution. At Run or
@@ -166,7 +178,7 @@ engine status, Result identity, saved data, or replay behavior.
 **Cross-link.** A completed or diagnostic stored Result has a dedicated **Open
 Replay** action.
 
-The Strategies page exposes **Validate** and **Cancel** for factory validation;
+The Script page exposes **Check** and **Cancel** for factory validation;
 Backtest exposes Python **Run**, **Verify Reproducibility**, and a shared
 **Cancel** action. These UI paths, source-hash consent, draft handoff, and
 coordinator progress are implemented. The default developer app omits the
@@ -198,11 +210,12 @@ that run.
 
 ### 2.3 Replay tab — implemented modes and deferred UX
 
-The current tab keeps an explicitly labelled **Bar-only preview** keyed by
-symbol, timeframe/range, and placeholder initial capital. It has no Strategy,
-fills, or authoritative accounting. Hourly CSV and UTC-daily aggregation are
-its only supported paths; unsupported timeframe choices are not presented, and
-a preview load failure still becomes an empty collection.
+Replay opens saved Backtest Results. Use the saved Result picker or Backtest's
+**Save & Replay**. Symbol and starting capital come from the stored run.
+The **From (UTC)** and **Through (UTC)** dates default to the full stored
+backtest period. Adjust either date to replay a smaller inclusive UTC date
+range. Playback starts at the first available bar in the range and stops at
+the last. Portfolio values still include earlier activity from the stored run.
 
 The implemented limited **Result Replay** mode asynchronously lists and opens
 validated `.bteresult` artifacts and retained Data Segments. It supports Hourly
@@ -221,26 +234,18 @@ keyboard-focusable **Show replay setup** toggle. The chart has
 a 500-pixel minimum height, occupies at least 55% of the Replay viewport at the
 tested 1024×768, 1200×800, and 1440×900 sizes, and shares a vertical splitter
 with the portfolio/trade details so users can adjust their relative height.
-At 1024×768, 1200×800, and 1440×900, expanded setup groups its saved-result
-and bar-only preview controls without horizontal overflow; every control is
-reachable by vertical scrolling and keyboard navigation. The collapsed setup
-keeps a context panel above playback that identifies the active mode and
-source. Result Replay shows its current status there, as do actionable catalog
-errors during bar-only preview. A catalog error stays visible until a later
-catalog refresh succeeds, including while users reload or adjust preview
-data. The neutral prompt to select a saved result is hidden while preview is
-active. It does not invoke Strategy,
+At 1024×768, 1200×800, and 1440×900, expanded setup groups the saved
+Result and UTC date controls. The collapsed setup shows the active Result and
+catalog status. It does not invoke Strategy,
 Python, indicator scheduling, order evaluation, or Engine execution. Complete
 warning/log/metric presentation and marker detail interaction remain planned. A
 limited Results-management page is implemented.
 
-Opening, failing to open, or clearing a Result keeps playback isolated from the
-bar-only preview: step, back, play, and preview-capital changes cannot display
-stale preview candles or placeholder accounting. Loading preview data explicitly
-returns to preview mode. Each time Replay becomes visible, it refreshes the saved
-Result selector without resetting the current result or cursor. If a Result open
-is pending, that catalog refresh waits for completion or an explicit return to
-preview mode.
+When no candles have been reached, the chart replaces empty axes with an
+actionable message and hides the unused volume pane. Playback, seek, and zoom
+actions that cannot operate stay disabled. Result seeking is enabled only for a nonempty selected range. Each time Replay
+becomes visible, it refreshes the saved Result selector without resetting the
+current result or cursor. If a Result open is pending, refresh waits for it.
 
 The headline UX. Layout:
 
@@ -317,8 +322,9 @@ The current Results tab has a limited asynchronous saved/Trash catalog,
 read-only details, same-ID Open Replay, Rename, confirmed Move to Trash and
 Restore. The catalog and detail content stay side by side: the compact catalog
 is on the left, and the detail pane scrolls vertically independently of the
-catalog's row scrolling. A new selection loads its details and starts at the
-top. Refreshing the same location keeps the selected immutable Result ID and
+catalog's row scrolling. A new selection clears the previous detail context;
+**View Details** loads the selected Result and starts its details at the top.
+Refreshing the same location keeps the selected immutable Result ID and
 detail scroll position if that Result remains available; a missing Result or a
 Saved Results/Trash switch clears the old selection and detail context. The
 detail pane is keyboard focusable and supports Page Up/Page Down, and the
@@ -330,9 +336,16 @@ selector; the immutable ID remains visible in the read-only detail content and
 is still used for all navigation and storage operations. The Backtest save
 actions offer an optional name field, and legacy unnamed artifacts display
 their ID.
-It does not yet implement the accepted complete page. That page is separate
-from Strategies. Its proxy-model table shows the
-stored result's Strategy, universe, timeframe, range, status, completion time,
+The current proxy-model catalog filters by case-insensitive name or Result ID,
+status, saved UTC date, verified Strategy ID, universe/symbol, timeframe, and
+overlapping UTC run date. A filter or refresh keeps the exact selected Result
+ID only while it remains visible; hidden or unavailable selections clear their
+details and gated actions. Metadata filters consume fields copied from a fully
+validated Result and its integrity-checked summary index.
+
+The accepted complete page is separate from Script. Its proxy-model table
+shows the stored result's Strategy, universe, timeframe, range, status,
+completion time,
 valid total return, result-schema version, canonical-hash state, and data
 availability. Actions are Show Details, Open Replay, Compare, Export, Import,
 Move to Trash, and Restore. Filters cover Strategy, universe/symbol, timeframe,
@@ -346,9 +359,81 @@ The current **View Details** pane lists the persisted capabilities for schema-2
 and schema-3 Results as Supported or Unavailable. It also shows persisted
 warning records as selectable plain text; when no warning was recorded it says
 so explicitly. Unavailable families remain unavailable and are not represented
-by synthesized values.
+by synthesized values. The details heading stays visible above a word-wrapped,
+selectable plain-text viewport. Long unbroken tokens wrap within the viewport
+instead of widening the details pane. The viewport scrolls vertically only when
+its content exceeds the pane, remains keyboard-focusable, and keeps the list
+beside the details. Selecting another Result starts the viewport at the top;
+refreshing the same selected Result preserves its scroll position. Tab from the
+result list reaches the details viewport before the focus sequence returns to
+the toolbar.
 
 ---
+
+### 2.5 Trading tab — recorded simulation and blind practice
+
+The **Trading** tab is titled **Simulated Trading**. Its symbol picker shares the
+verified symbol model with Backtest, supports case-insensitive filtering, and
+remains disabled until the snapshot symbol list is available. It asynchronously
+loads the selected symbol's immutable `ohlcv-1h` snapshot, resolves
+**Select Date** to the first actual data-day bar on or after the requested UTC
+date, or chooses **Random Day (Blind)** uniformly across distinct eligible UTC
+data days. An eligible start has at least one later actual bar. Empty,
+unsupported, or exhausted selections display a status and do not enable
+playback. The chart starts with the selected bar. **Step** reveals one more
+actual bar. **Play/Pause** uses 1×, 2× or 5× presentation speed and reveals
+only the reached prefix. Snapshot loading and
+date resolution stay in Bindings. The chart labels blind bars with relative
+days and its accessible chart summary uses a relative bar ordinal. The page
+also provides a whole-share Buy, Sell Short and full-position Close order ticket.
+Buy, Sell Short and Close
+commands are admitted at the latest reached close and use the next actual bar
+open with the existing adverse-slippage policy. Entry sizing accepts whole shares
+or a percentage of available cash; percentage size floors to the largest
+affordable whole-share amount using the reached close plus estimated slippage
+and reserves that estimate. Short entries require available cash to cover the
+estimated position notional and may produce negative equity after adverse price
+movement. A working market order can be canceled before the
+next bar. The account panel reports fixed-point cash, equity, position shares,
+and realized/unrealized P&L from the Bindings adapter over the Engine. The setup
+locks after the session starts. A resizable history area shows Orders, Fills,
+Closed Trades, and the per-bar Equity Curve. Blind-session history uses relative
+day and bar labels and does not display absolute timestamps.
+Numeric Stop Loss and Take Profit
+controls accept cents and apply protection from the next actual bar. Stops sit
+below the current price for long positions and above it for short positions,
+with targets on the opposite side. Edits pause
+playback, invalid changes preserve the prior accepted levels, and removal is
+explicit. Accepted protection is drawn as draggable, color-distinct chart lines;
+the price axis includes accepted levels even when they are outside the visible
+candles, so both lines remain visible and draggable.
+Dragging pauses playback, previews a cent-snapped level, and commits on release
+inside the price pane. Escape and release outside cancel the preview. A stop wins
+if both levels touch within one bar. Optional chart indicators include SMA 20,
+SMA 50, EMA 20, Bollinger Bands, MACD, RSI, and stochastic %K/%D. Indicator
+visibility is user-controlled and saved as presentation preferences; MACD, RSI,
+and stochastic use resizable lower panes.
+
+Recorded sessions write canonical schema-4 action, order, fill, portfolio,
+warning, and terminal events while trading. **Sessions** opens saved and
+recoverable drafts in read-only review; drafts can be explicitly saved or
+discarded. Save publishes the same recorded result without rerunning the engine.
+When a Result remains valid but its pinned data is unavailable, Sessions keeps
+the entry visible with an unavailable status and explains the error on open.
+An interrupted running session is recovered as a read-only draft at its last
+committed checkpoint. Ambiguous journal-write failures freeze trading and offer
+recovery on the next app launch. Closing an active recorded session prompts the
+user to keep editing, end and save, or end and discard.
+Backtest runs and reproducibility verification share one app-wide execution
+slot with Simulated Trading sessions; a second Engine operation is rejected until
+the current run or session releases the slot.
+
+Blind dates remain hidden in playback, accessible chart summaries, axes,
+trade-marker tooltips, account history, Results rows, and generic Replay routes.
+The chart, tables, and status use relative day/bar labels.
+Revealing a terminal blind session requires confirmation; reveal preference is
+presentation metadata outside the canonical Result hash. Generic Replay rejects
+Simulated Trading results and routes them to the read-only Sessions review.
 
 ## 3. View-model seam
 
@@ -410,7 +495,8 @@ approximately 80–85% of its
 height for price and 15–20% for volume. The default sliding viewport targets
 roughly 24 pixels per selected bar slot and a 16–20-pixel candle body; zoom
 adjusts density and body width.
-Price auto-range uses only the high and low of candles in the visible viewport;
+Price auto-range uses the high and low of candles in the visible viewport and,
+in Trading, any active protective prices;
 reached candles outside the viewport do not affect its scale. Volume auto-range
 uses only visible volume and includes zero. Flat prices, high-volume extremes,
 sparse prefixes, and zero-volume series retain finite, readable scales. Trade
@@ -456,7 +542,7 @@ persisted result values rather than asking the chart to execute engine logic.
 
 | What | Location contract | Format/status |
 |---|---|---|
-| Strategies | `QStandardPaths::AppLocalDataLocation/Strategies/PythonDraft` | One recoverable `python-draft.json` plus its previous recovery copy; users can import and export source as `.py`. A saved Strategy library is not implemented. |
+| Script | `QStandardPaths::AppLocalDataLocation/Strategies/PythonDraft` | One recoverable `python-draft.json` plus its previous recovery copy; users can import and export source as `.py`. A saved Strategy library is not implemented. |
 | Backtest Results | `QStandardPaths::AppLocalDataLocation/Results/{Staging,Drafts,Results,Trash,Quarantine,Leases}` | Schema-2 and schema-3 `.bteresult` artifacts use opaque 32-digit lowercase hexadecimal Result IDs. The limited management UI supports the implemented catalog actions; the complete page remains planned. |
 | Data and runtimes | Immutable release snapshots are under `QStandardPaths::AppLocalDataLocation/Data`; the managed runtime is bundled under app `Resources/RuntimeProfiles/{profileId}`. | Referenced immutable data segments and the optional pinned macOS runtime bundle are implemented. Runtime profiles are not stored in a user-writable app-data directory. |
 | Settings and layout | OS-appropriate application data directory | Planned UI-only state; never a mutable market-data path |
@@ -484,8 +570,24 @@ their exact paths are not a current contract.
 ## 8. Accessibility
 
 - Every widget has `accessibleName`.
-- Every action is keyboard-accessible. Replay shortcuts include `Space`
-  play/pause and arrow-key stepping.
+- Every action is keyboard-accessible. Tab can focus the Replay page itself
+  and shows a visible focus indicator; while it has focus, Replay shortcuts
+  include `Space` play/pause and arrow-key stepping. Focused controls retain
+  their native keyboard behavior.
+- The Replay chart shows a compact accessible summary that updates
+  with the latest reached bar's UTC time, OHLCV, reached-bar count, and buy/sell
+  fill counts accumulated among reached bars. The summary is hidden while no
+  candles are loaded. Before playback starts, the chart explains how to reach
+  the first bar. The description is available from both the chart adapter and
+  its Qt Charts viewport.
+- The empty chart state gives the next action in visible text and the same
+  accessible description. Playback actions are disabled when no timeline is
+  loaded, and backward stepping or zoom stays disabled until reached bars
+  support those actions.
+- The Replay trade log has the accessible name `Trade log`, is reachable by
+  Tab from the seek control, and supports single-row keyboard navigation.
+  Persisted fill rows expose their buy/sell details through accessible
+  descriptions.
 - Color choices for buy/sell markers also use shape (▲/▼) so colorblind users still distinguish.
 
 ---
@@ -495,7 +597,7 @@ their exact paths are not a current contract.
 Current registered frontend tests cover the application shell, current Backtest
 page, bar-only and result-backed Replay states, asynchronous switching and
 destruction, the Qt Charts candle/volume/marker adapter, and Bindings result
-frames. The Python Strategy milestone also covers status ownership during
+frames. The Python Script milestone also covers status ownership during
 autosave/cancellation, the standalone line-numbered syntax editor, responsive
 workspace geometry at the 960 px threshold, diagnostics keyboard/copy behavior,
 and action reachability at supported desktop sizes. It also covers draft

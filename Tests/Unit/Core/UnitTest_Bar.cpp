@@ -13,6 +13,15 @@ using bte::core::Timestamp;
 using bte::core::trueRange;
 using bte::core::typicalPrice;
 
+constexpr Bar validBar{.ts = {},
+                       .open = 1.0,
+                       .high = 2.0,
+                       .low = 0.5,
+                       .close = 1.5,
+                       .volume = 0.0};
+static_assert(validBar.isValid());
+static_assert(!Bar{}.isValid());
+
 Timestamp makeTs(int64_t msSinceEpoch) {
   return Timestamp{std::chrono::milliseconds{msSinceEpoch}};
 }
@@ -71,8 +80,11 @@ TEST(BarTest, isValid_returnsFalseWhenAnyOhlcvValueIsNotFinite) {
   for (auto *value :
        {&bar.open, &bar.high, &bar.low, &bar.close, &bar.volume}) {
     const auto original = *value;
-    *value = infinity;
-    EXPECT_FALSE(bar.isValid());
+    for (const auto nonFinite :
+         {infinity, -infinity, std::numeric_limits<double>::quiet_NaN()}) {
+      *value = nonFinite;
+      EXPECT_FALSE(bar.isValid());
+    }
     *value = original;
   }
 }

@@ -1,4 +1,5 @@
 #include "ReplayTabSections.h"
+#include <initializer_list>
 
 #include "Bte/Frontend/ReplayTab.h"
 
@@ -51,7 +52,7 @@ QToolButton *makeToolButton(QWidget *owner, const QStyle::StandardPixmap icon,
                             const char *name, const QString &tooltip) {
   auto button = std::make_unique<QToolButton>(owner);
   button->setObjectName(QString::fromLatin1(name));
-  button->setAccessibleName(button->objectName());
+  button->setAccessibleName(tooltip);
   button->setToolTip(tooltip);
   button->setIcon(owner->style()->standardIcon(icon));
   return button.release();
@@ -171,7 +172,7 @@ ReplaySetupControls makeReplaySetupControls(QWidget *owner) {
           .release();
   controls.loadButton->setObjectName("replayLoadButton");
   controls.loadButton->setAccessibleName("Load replay data");
-  controls.loadButton->setFixedSize(132, 38);
+  controls.loadButton->setFixedSize(110, 38);
 
   auto *resultLayout = std::make_unique<QGridLayout>().release();
   resultLayout->setHorizontalSpacing(12);
@@ -187,7 +188,25 @@ ReplaySetupControls makeReplaySetupControls(QWidget *owner) {
   resultLayout->addWidget(controls.openResultButton, 1, 2, Qt::AlignLeft);
   resultLayout->setColumnStretch(0, 1);
   setupLayout->addLayout(resultLayout);
-  setupLayout->addWidget(barOnlyPreviewLabel);
+  barOnlyPreviewLabel->hide();
+  controls.rangeStart = std::make_unique<QDateEdit>(controls.box).release();
+  controls.rangeEnd = std::make_unique<QDateEdit>(controls.box).release();
+  auto *rangeLayout = std::make_unique<QGridLayout>().release();
+  int column = 0;
+  for (auto *date : {controls.rangeStart, controls.rangeEnd}) {
+    const auto label = column == 0 ? ReplayTab::tr("From (UTC)")
+                                   : ReplayTab::tr("Through (UTC)");
+    date->setObjectName(column == 0 ? "replayRangeStart" : "replayRangeEnd");
+    date->setAccessibleName(label);
+    date->setEnabled(false);
+    date->setDisplayFormat("yyyy-MM-dd");
+    date->setCalendarPopup(true);
+    rangeLayout->addWidget(
+        std::make_unique<QLabel>(label, controls.box).release(), 0, column);
+    rangeLayout->addWidget(date, 1, column);
+    ++column;
+  }
+  setupLayout->addLayout(rangeLayout);
 
   auto *previewLayout = std::make_unique<QGridLayout>().release();
   previewLayout->setHorizontalSpacing(16);
@@ -216,7 +235,10 @@ ReplaySetupControls makeReplaySetupControls(QWidget *owner) {
   previewLayout->addWidget(controls.loadButton, 5, 1, Qt::AlignLeft);
   previewLayout->setColumnStretch(0, 1);
   previewLayout->setColumnStretch(1, 1);
-  setupLayout->addLayout(previewLayout);
+  auto *previewPane = std::make_unique<QWidget>(controls.box).release();
+  previewPane->setLayout(previewLayout);
+  setupLayout->addWidget(previewPane);
+  previewPane->hide();
 
   return controls;
 }
@@ -234,35 +256,36 @@ ReplayPlaybackControls makeReplayPlaybackControls(QWidget *owner) {
                      "replayStepForwardButton", ReplayTab::tr("Step forward"));
 
   controls.stepBackButton->setIcon(QIcon{});
-  controls.stepBackButton->setText(ReplayTab::tr("Back"));
+  controls.stepBackButton->setText(ReplayTab::tr("Step back"));
   controls.stepBackButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
   controls.playPauseButton->setIcon(QIcon{});
   controls.playPauseButton->setText(ReplayTab::tr("Play"));
+  controls.playPauseButton->setAccessibleName(ReplayTab::tr("Play"));
   controls.playPauseButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
   controls.playPauseButton->setMinimumWidth(82);
   controls.stepForwardButton->setIcon(QIcon{});
-  controls.stepForwardButton->setText(ReplayTab::tr("Step"));
+  controls.stepForwardButton->setText(ReplayTab::tr("Step forward"));
   controls.stepForwardButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
 
   controls.zoomOutButton = std::make_unique<QToolButton>(owner).release();
   controls.zoomOutButton->setObjectName("replayZoomOutButton");
   controls.zoomOutButton->setAccessibleName("Zoom out");
   controls.zoomOutButton->setToolTip(ReplayTab::tr("Zoom out"));
-  controls.zoomOutButton->setText(ReplayTab::tr("Out"));
+  controls.zoomOutButton->setText(ReplayTab::tr("Zoom out"));
   controls.zoomOutButton->setMinimumWidth(64);
 
   controls.zoomInButton = std::make_unique<QToolButton>(owner).release();
   controls.zoomInButton->setObjectName("replayZoomInButton");
   controls.zoomInButton->setAccessibleName("Zoom in");
   controls.zoomInButton->setToolTip(ReplayTab::tr("Zoom in"));
-  controls.zoomInButton->setText(ReplayTab::tr("In"));
+  controls.zoomInButton->setText(ReplayTab::tr("Zoom in"));
   controls.zoomInButton->setMinimumWidth(64);
 
   controls.zoomResetButton = std::make_unique<QToolButton>(owner).release();
   controls.zoomResetButton->setObjectName("replayZoomResetButton");
   controls.zoomResetButton->setAccessibleName("Reset zoom");
   controls.zoomResetButton->setToolTip(ReplayTab::tr("Reset zoom"));
-  controls.zoomResetButton->setText(ReplayTab::tr("Reset"));
+  controls.zoomResetButton->setText(ReplayTab::tr("Reset zoom"));
   controls.zoomResetButton->setMinimumWidth(72);
 
   controls.followLatestButton = std::make_unique<QToolButton>(owner).release();
@@ -429,7 +452,8 @@ ReplayTradeLogSection makeReplayTradeLogSection(QWidget *owner) {
   section.table->horizontalHeader()->setStretchLastSection(true);
   section.table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   section.table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  section.table->setSelectionMode(QAbstractItemView::NoSelection);
+  section.table->setSelectionBehavior(QAbstractItemView::SelectRows);
+  section.table->setSelectionMode(QAbstractItemView::SingleSelection);
 
   tradeLogLayout->addWidget(section.table);
   return section;

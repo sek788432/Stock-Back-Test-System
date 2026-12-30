@@ -46,6 +46,7 @@ class SnapshotBuilderCommandTest(unittest.TestCase):
             check=False,
             capture_output=True,
             text=True,
+            timeout=30,
         )
 
     def test_multiple_yahoo_fetch_observations_reach_snapshot(self) -> None:
@@ -143,7 +144,8 @@ class SnapshotBuilderCommandTest(unittest.TestCase):
         self,
     ) -> None:
         invalid = subprocess.run(
-            [str(self.executable)], check=False, capture_output=True, text=True
+            [str(self.executable)], check=False, capture_output=True, text=True,
+            timeout=30,
         )
         self.assertEqual(invalid.returncode, 2)
         self.assertIn("Usage:", invalid.stderr)

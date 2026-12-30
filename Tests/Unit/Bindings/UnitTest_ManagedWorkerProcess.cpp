@@ -1,3 +1,4 @@
+#include "../Support/ScopedTemporaryDirectory.h"
 #include "ManagedWorkerProcess.h"
 #include "ManagedWorkerProcessTestHooks.h"
 
@@ -181,25 +182,13 @@ private:
 
 class TemporaryDirectory final {
 public:
-  TemporaryDirectory() {
-    const auto stamp =
-        std::chrono::steady_clock::now().time_since_epoch().count();
-    path_ = std::filesystem::temp_directory_path() /
-            ("bte-managed-worker-test-" + std::to_string(stamp));
-    std::filesystem::create_directories(path_);
-  }
-
-  ~TemporaryDirectory() {
-    std::error_code ignored;
-    std::filesystem::remove_all(path_, ignored);
-  }
-
   [[nodiscard]] const std::filesystem::path &path() const noexcept {
-    return path_;
+    return directory_.path();
   }
 
 private:
-  std::filesystem::path path_;
+  bte::test_support::ScopedTemporaryDirectory directory_{
+      "bte-managed-worker-test"};
 };
 #endif
 
@@ -746,12 +735,10 @@ TEST(ManagedWorkerProcessTest,
     EXPECT_EQ(started.error().message, failure.message);
     EXPECT_TRUE(noNewOpenDescriptors(descriptorsBefore))
         << "Worker startup failure left a descriptor open.";
-    constexpr auto reservedChildDescriptors = std::array{0, 1, 2, 3, 4, 5};
-    EXPECT_TRUE(std::ranges::all_of(reservedChildDescriptors,
-                                    [](const int descriptor) {
-                                      return ::fcntl(descriptor, F_GETFD) != -1;
-                                    }))
-        << "Worker startup failure closed a reserved child descriptor.";
+    // Only the descriptors opened by this fixture have a stable lifetime.
+    // CTest and the test framework may close their own inherited descriptors.
+    EXPECT_TRUE(reserved.allRemainOpen())
+        << "Worker startup failure closed a fixture-owned descriptor.";
     EXPECT_NE(::fcntl(source.descriptor(), F_GETFD), -1)
         << "Worker startup failure closed the caller-owned source descriptor.";
     EXPECT_NE(::fcntl(history.descriptor(), F_GETFD), -1)

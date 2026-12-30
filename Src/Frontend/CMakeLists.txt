@@ -2,6 +2,7 @@ add_library(
   bte_frontend
   STATIC
     Include/Bte/Frontend/BacktestTab.h
+    Include/Bte/Frontend/TradingTab.h
     Include/Bte/Frontend/IChartView.h
     Include/Bte/Frontend/QtChartsCandlestickView.h
     Include/Bte/Frontend/ReplayBarViewport.h
@@ -10,14 +11,20 @@ add_library(
     Include/Bte/Frontend/StrategyTab.h
     Charts/ReplayBarViewport.cpp
     Charts/QtChartsCandlestickView.cpp
+    Backtest/BacktestSnapshotSummaryWorker.h
     Backtest/BacktestTab.cpp
+    Trading/TradingTab.cpp
     Replay/ReplayCursorRestoration.h
     Replay/ReplayTab.cpp
     Replay/ReplayTabSections.cpp
     Replay/ReplayTabStyle.cpp
+    Results/ResultCatalogModel.cpp
+    Results/ResultCatalogModel.h
     Results/ResultsTab.cpp
     Strategies/PythonSourceEditor.h
     Strategies/PythonSourceEditor.cpp
+    Shared/DesktopTabStyle.h
+    Shared/SymbolPicker.h
     Strategies/StrategyTab.cpp
     Results/ResultRecoveryNoticeLabel.h)
 
@@ -30,7 +37,8 @@ target_include_directories(
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/Backtest"
     "${CMAKE_CURRENT_SOURCE_DIR}/Replay"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Results")
+    "${CMAKE_CURRENT_SOURCE_DIR}/Results"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Shared")
 
 target_link_libraries(
   bte_frontend

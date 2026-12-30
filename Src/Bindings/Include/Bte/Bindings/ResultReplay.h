@@ -3,6 +3,7 @@
 #include "Bte/Core/Bar.h"
 #include "Bte/Core/Cancellation.h"
 #include "Bte/Core/Result.h"
+#include "Bte/Core/Time.h"
 #include "Bte/Results/ResultStore.h"
 
 #include <chrono> // IWYU pragma: keep
@@ -58,7 +59,7 @@ private:
 public:
   explicit ResultReplay(ConstructionKey, std::string resultId,
                         std::vector<ResultReplayFrame> frames,
-                        std::string terminalReason);
+                        std::string terminalReason, core::DateRange range);
 
   [[nodiscard]] static core::Result<std::unique_ptr<ResultReplay>>
   open(const std::filesystem::path &resultStore,
@@ -71,6 +72,7 @@ public:
        const std::filesystem::path &dataStore,
        const core::CancellationToken &cancellation = {});
 
+  [[nodiscard]] core::DateRange range() const noexcept { return range_; }
   [[nodiscard]] const std::string &resultId() const noexcept;
   [[nodiscard]] const ResultReplayFrame *current() const noexcept;
   [[nodiscard]] bool stepForward() noexcept;
@@ -87,6 +89,7 @@ private:
   std::string resultId_;
   std::vector<ResultReplayFrame> frames_;
   std::string terminalReason_;
+  core::DateRange range_;
   std::size_t currentIndex_ = 0;
 };
 

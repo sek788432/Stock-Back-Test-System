@@ -5,7 +5,7 @@ Core, Data, streaming Indicators, the Selectable Strategy path, Results,
 result-backed Replay, and the limited Engine build in the default preset.
 Bindings, Frontend, and App targets are implemented behind `BTE_BUILD_QT_APP`,
 including the starter and Selectable Conditions Backtest page. The first
-Python Strategy workflow is implemented in the optional managed-runtime app
+Python Script workflow is implemented in the optional managed-runtime app
 profile. General Engine strategy execution, broker/accounting/metrics, and the
 remaining canonical result families described in
 [`Specs/StrategyAuthoring.md`](Specs/StrategyAuthoring.md) and
@@ -15,7 +15,7 @@ remaining canonical result families described in
 
 - **CMake** 3.24 or newer
 - **Make** or **Ninja** — presets use **Unix Makefiles** by default so Xcode Command Line Tools are enough; install Ninja (`brew install ninja`) if you prefer it.
-- A **C++20** compiler (Apple Clang, upstream Clang, or GCC 10+)
+- A **C++20** compiler (Apple Clang, upstream Clang, GCC 10+, or MSVC 2022)
 - **Git** and the pinned **vcpkg** checkout below for SQLite 3.53.4. GoogleTest
   also uses Git on the first test configure.
 
@@ -26,7 +26,7 @@ Optional:
   Ubuntu. `RunQuality.sh` installs the CI-compatible LLVM 18 analyzer toolchain,
   the remaining analyzers, and Python 3.12, then owns a hash-locked Python
   environment under `Output/QualityVenv/` automatically.
-- **Bundled Python Strategy runtime:** macOS Apple Silicon, Python 3.12+ as a
+- **Bundled Python Script runtime:** macOS Apple Silicon, Python 3.12+ as a
   build-time profile assembler, and the six exact artifacts in
   `Output/PythonRuntimeArtifacts/`. The built `.app` includes CPython and all
   locked Python packages, so users do not install Python separately.
@@ -61,6 +61,53 @@ build with `cmake --build Output/ManifestDev` and test with
 `ctest --test-dir Output/ManifestDev --output-on-failure`. The root scripts and
 other commands below inherit `VCPKG_ROOT`; no Homebrew SQLite probe is used.
 
+### Windows x64 development build
+
+The Windows preset is configured for Visual Studio 2022 with the Desktop
+development with C++ workload, the Windows SDK, and the `x64-windows` vcpkg
+triplet. Install CMake 3.24+, Git, Python 3.12, and Qt 6.9 for MSVC 2022 x64
+including Qt Charts. Open PowerShell in the repository root. Set
+`CMAKE_PREFIX_PATH` to the Qt installation prefix and add its `bin` directory
+to `PATH` before configuring so Qt libraries and plugins can be discovered.
+
+```powershell
+git clone --branch 2026.07.29 --depth 1 https://github.com/microsoft/vcpkg.git Output/Vcpkg
+if ((git -C Output/Vcpkg rev-parse HEAD) -ne '9e593bb18ea69cc5095e012465dcd675a822ed0d') { throw 'Unexpected vcpkg revision' }
+& .\Output\Vcpkg\bootstrap-vcpkg.bat -disableMetrics
+if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed' }
+$env:VCPKG_ROOT = (Resolve-Path Output/Vcpkg).Path
+python -m venv Output/DataFetcherTestVenv
+$testPython = (Resolve-Path Output/DataFetcherTestVenv/Scripts/python.exe).Path
+& $testPython -m pip install --requirement DataFetcher/requirements.txt
+cmake --preset qt-dev-windows -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DPython3_EXECUTABLE=$testPython"
+cmake --build --preset qt-dev-windows --parallel
+$env:BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES = '1'
+ctest --preset qt-dev-windows --show-only=json-v1 | Set-Content -Encoding utf8 Output/qt-dev-windows/CTestInventory.json
+ctest --preset qt-dev-windows --no-tests=error --output-on-failure --test-output-size-passed 1048576 --output-junit "$(Get-Location)/Output/qt-dev-windows/CTestResults.xml"
+& $testPython Tools/CheckPlatformTestReport.py --inventory Output/qt-dev-windows/CTestInventory.json --report Output/qt-dev-windows/CTestResults.xml --qt-log-directory Output/qt-dev-windows/Tests --platform Windows
+```
+
+The preset uses Debug for local build and test. Windows CI uses Release with
+`cmake --build --preset qt-dev-windows --config Release` and
+`ctest --preset qt-dev-windows -C Release` to exercise optimized Qt rendering.
+Hosted Windows Server x64 and Windows 11 ARM64 x64-emulation validation are
+merge-blocking. Native Windows 11 x64 release acceptance remains separate.
+
+To verify an exchanged synthetic Result artifact, use the replay-only test
+executable from the same build and an extracted fixture directory:
+
+```powershell
+& $testPython Tools/VerifyCanonicalExchange.py --consumer Output/qt-dev-windows/Tests/Debug/bte_canonical_exchange_tests.exe --import-directory Output/CanonicalImports/Fixture
+```
+
+The Windows hosted CI jobs use Windows Server 2025 x64 and Windows 11 ARM64.
+The latter executes x64 binaries under emulation. Native Windows 11 x64
+release acceptance requires a separate run on that architecture and OS.
+Headless automated Qt tests run with the offscreen plugin.
+The hosted runner includes Visual Studio 2026, so its configure command adds
+`-G 'Visual Studio 18 2026'` to the same preset (requires CMake 4.2 or newer).
+The MSVC 2022 Qt binary package is compatible with the newer MSVC linker.
+
 ## Root developer scripts
 
 From the repo root, rebuild and run every registered backend and Qt test:
@@ -78,15 +125,17 @@ Rebuild the warning-clean Qt application and launch its frontend window:
 
 `Launch.sh` also prepares the limited immutable developer snapshot used by the
 implemented Backtest path. With no data environment configured, it runs the
-separate `bte_snapshot_builder` process over the tracked AAPL, MSFT, and NVDA
-extracts, publishes content-addressed artifacts under `Output/DevData`, then
+separate `bte_snapshot_builder` process over 19 tracked hourly symbols. Set
+`BTE_DEV_SYMBOLS` to a space-separated list of tracked hourly symbols to
+choose a different set. The builder publishes content-addressed artifacts under
+`Output/DevData`, then
 passes the resulting store and exact snapshot ID to the application. This is a
 local developer workflow, not release-data packaging; the empty calendar and
 split-manifest digests explicitly mean those release inputs are unavailable.
 On native macOS Apple Silicon, `Launch.sh` also enables the managed Python
-Strategy runtime and bundles it into the app. It expects the verified locked
+Script runtime and bundles it into the app. It expects the verified locked
 artifacts under `Output/PythonRuntimeArtifacts`; prepare them with the download
-command in [Bundled Python Strategy runtime](#bundled-python-strategy-runtime-macos-apple-silicon),
+command in [Bundled Python Script runtime](#bundled-python-script-runtime-macos-apple-silicon),
 or point `BTE_PYTHON_RUNTIME_ARTIFACTS_DIR` at an existing verified cache. If
 the cache is missing or invalid, CMake stops before the app launches. Other
 platforms keep the unbundled developer app because the locked runtime profile is
@@ -149,13 +198,18 @@ fetches or switches branches: invoke it from the checkout you intend to run.
 The printed digest identifies the executable bytes; it does not certify the
 market-data snapshot or convert the developer snapshot into release data.
 
-Both scripts use `qt-dev`, so Qt 6.8+ is required. `RunTest.sh` matches the
-implemented all-tests workflow and fails if no tests are registered. Other
+Both scripts use the `qt-dev` configuration, so Qt 6.8+ is required.
+`Launch.sh` builds into `Output/qt-dev`; `RunTest.sh` builds into the separate
+`Output/qt-test` directory so its runtime choice cannot remove the launcher app's
+runtime. `RunTest.sh` explicitly disables the managed runtime by default,
+matching the implemented all-tests workflow. On macOS Apple Silicon,
+`./RunTest.sh --managed-runtime` explicitly enables the bundled profile and its
+tests. The script reports the selected profile and fails if no tests are registered. Other
 `*.sh` files remain ignored unless explicitly added to `.gitignore`.
 
-### Bundled Python Strategy runtime (macOS Apple Silicon)
+### Bundled Python Script runtime (macOS Apple Silicon)
 
-The default developer build does not enable Python Strategy. To build an app
+The default developer build does not enable Python Script. To build an app
 that carries its own locked CPython runtime, prepare the exact upstream files
 once, then configure, build, and run the bundle and worker integration tests:
 
@@ -279,7 +333,7 @@ configuring.
 | Path                         | Role                                              |
 | ---------------------------- | ------------------------------------------------- |
 | `CMakeLists.txt`             | Root project, optional tests, FetchContent (GTest) |
-| `CMakePresets.json`        | `dev`, `qt-dev`, `dev-sanitize`, `dev-tsan`, `analysis`, `coverage`, `release` |
+| `CMakePresets.json`        | `dev`, `qt-dev`, `qt-dev-windows`, `dev-sanitize`, `dev-tsan`, `analysis`, `coverage`, `release` |
 | `Output/<preset>/`        | CMake binary directory (gitignored; e.g. `Output/dev`) |
 | `CMake/CompilerWarnings.cmake` | Shared warning flags                            |
 | `CMake/Sanitizers.cmake`   | ASan/UBSan or TSan instrumentation                 |

@@ -64,6 +64,7 @@ std::atomic_uint64_t &workerProtocolWriteCountStorage() {
   return value;
 }
 
+#if defined(__unix__) || defined(__APPLE__)
 [[nodiscard]] int injectedSystemCallError(
     const testing::ManagedWorkerSystemCall systemCall) noexcept {
   auto &failure = workerProcessSystemCallFailureStorage();
@@ -89,7 +90,9 @@ std::atomic_uint64_t &workerProtocolWriteCountStorage() {
   return 0;
 }
 #endif
+#endif
 
+#if defined(__unix__) || defined(__APPLE__)
 [[nodiscard]] core::Error workerStartError(std::string message) {
   return core::makeError(core::ErrorCode::workerStartFailed,
                          std::move(message));
@@ -104,14 +107,6 @@ std::atomic_uint64_t &workerProtocolWriteCountStorage() {
   return core::makeError(code,
                          "Managed strategy worker exceeded its deadline.");
 } // GCOVR_EXCL_LINE: the compiler emits no executable instruction here.
-
-#if !defined(__unix__) && !defined(__APPLE__)
-[[nodiscard]] core::Error unsupportedProcessError() {
-  return core::makeError(
-      core::ErrorCode::runtimeUnavailable,
-      "Managed strategy workers are unavailable on this platform.");
-}
-#endif
 
 [[nodiscard]] bool hasEmbeddedNull(const std::string &value) {
   return value.find('\0') != std::string::npos;
@@ -157,7 +152,6 @@ private:
   std::uint64_t bytesSeen_ = 0;
 };
 
-#if defined(__unix__) || defined(__APPLE__)
 class UniqueDescriptor final {
 public:
   UniqueDescriptor() noexcept = default;
@@ -480,12 +474,17 @@ enum class DescriptorOption : std::uint8_t {
   return errno == EPERM;
 }
 
-#endif
-
 struct DiagnosticEvents final {
   short standardOutput = 0;
   short standardError = 0;
 };
+#else
+[[nodiscard]] core::Error unsupportedProcessError() {
+  return core::makeError(
+      core::ErrorCode::runtimeUnavailable,
+      "Managed strategy workers are unavailable on this platform.");
+}
+#endif
 
 } // namespace
 
@@ -1220,6 +1219,7 @@ ManagedWorkerProcess::ManagedWorkerProcess(
 ManagedWorkerProcess &ManagedWorkerProcess::operator=(
     ManagedWorkerProcess &&other) noexcept = default;
 
+#if defined(__unix__) || defined(__APPLE__)
 namespace {
 
 [[nodiscard]] core::Result<std::filesystem::path>
@@ -1546,6 +1546,7 @@ buildWorkerArguments(const WorkerProcessLaunch &launch,
 }
 
 } // namespace
+#endif
 
 core::Result<ManagedWorkerProcess>
 ManagedWorkerProcess::start(const WorkerProcessLaunch &launch) {

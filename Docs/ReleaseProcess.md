@@ -13,7 +13,7 @@ locked runtime artifacts, assemble the managed profile, and include it in the
 application bundle. `Tools/BuildPythonRuntime.py` owns artifact verification,
 profile assembly, the integrity manifest, and the SPDX SBOM. `Launch.sh` and
 `Src/App/CMakeLists.txt` connect that profile to the `.app` bundle. The exact
-commands are in [`BUILD.md`](BUILD.md#bundled-python-strategy-runtime-macos-apple-silicon).
+commands are in [`BUILD.md`](BUILD.md#bundled-python-script-runtime-macos-apple-silicon).
 
 The builder is covered by
 [`UnitTest_PythonRuntimeBuilder.py`](../Tests/Unit/Tools/UnitTest_PythonRuntimeBuilder.py).
@@ -60,9 +60,14 @@ There is no emergency bypass. A bad release is withdrawn or followed by a tested
 
 ## Not implemented yet
 
-- Windows CI and complete supported-platform release matrix.
+- Native Windows 11 x64 desktop baseline verification and complete
+  supported-platform release acceptance. Hosted Windows Server development CI
+  and canonical Result exchange are part of the pre-merge workflow described
+  in [CI and Development Flow](Specs/CiDevFlow.md).
 - Installer generation and clean-machine smoke automation.
 - Code signing, notarization, and signed manifest flow.
+- Release acceptance of the managed runtime on clean supported machines and
+  runtime profiles for other supported platforms.
 - Managed-data licensing and release validation gates.
 - Manual artifact publication and withdrawal procedure.
 

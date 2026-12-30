@@ -1,38 +1,54 @@
 #include "Bte/Frontend/BacktestTab.h"
+#include "Bte/Frontend/ExecutionSlot.h"
 #include "Bte/Frontend/StrategyTab.h"
 
 #include <Bte/Bindings/ResultReplay.h>
 #include <Bte/Data/ReleaseSnapshot.h>
 
+#include "BacktestSnapshotSummaryWorker.h"
+#include "ColorContrastTest.h"
+
 #include "WaitUntil.h"
 
 #include <QAbstractButton>
+#include <QAbstractItemModel>
 #include <QApplication>
 #include <QByteArray>
 #include <QCalendarWidget>
 #include <QCheckBox>
+#include <QColor>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateEdit>
+#include <QDebug>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMetaObject>
+#include <QModelIndex>
+#include <QObject>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QRect>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QStandardPaths>
-#include <QTableWidget>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
 #include <QTimer>
+#include <QToolButton>
+#include <QVariant>
 
 #include <algorithm>
 #include <array>
@@ -43,6 +59,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -141,6 +158,40 @@ noFillSnapshot(const bte::bindings::BacktestOutcome outcome) {
       .terminalReason = {},
       .strategyDiagnostics = {},
   };
+}
+
+bool isVisibleInsideViewport(const QWidget &widget,
+                             const QScrollArea &scrollArea) {
+  const auto *viewport = scrollArea.viewport();
+  const auto widgetRect =
+      QRect{widget.mapTo(viewport, QPoint{}), widget.size()};
+  return widget.isVisible() && viewport->rect().contains(widgetRect);
+}
+
+bte::core::Result<bte::data::SnapshotBuildResult>
+buildApplicationSnapshot(const std::filesystem::path &root,
+                         const std::string &symbol, const bool empty = false) {
+  const auto sourceDirectory = root / "Source";
+  std::filesystem::create_directories(sourceDirectory);
+  std::ofstream source{sourceDirectory / (symbol + ".csv")};
+  source << "symbol,ts,open,high,low,close,volume,schemaName\n";
+  if (!empty) {
+    source << symbol
+           << ",2024-01-02 00:00:00+00:00,100,101,99,100,1200,ohlcv-1h\n";
+  }
+  source.close();
+  if (!source) {
+    return bte::core::makeError(bte::core::ErrorCode::internal,
+                                "Unable to write application snapshot fixture");
+  }
+  return bte::data::buildReleaseSnapshot({
+      .sourceDirectory = sourceDirectory,
+      .storeDirectory = root / "Data",
+      .symbols = {symbol},
+      .rowsPerSegment = 2,
+      .calendarHash = std::string(64, 'a'),
+      .splitManifestHash = std::string(64, 'b'),
+  });
 }
 
 struct PreviousDataDayControls final {
@@ -249,21 +300,25 @@ private slots:
   void completedBacktestWithoutFillsShowsCompactEmptyState();
   void draftDiscardRefreshFailureRestoresRunAsPrimaryAction();
   void exposesAccessibleRunConfiguration();
+  void disabledActionsUseTheNeutralButtonColor();
+  void defaultInputBorderMeetsTheControlContrastTarget();
+  void primaryActionTextMeetsContrastTargetInNormalAndHoverStates();
+  void focusedPrimaryActionHasAContrastingFocusRing();
+  void compactAndWideViewportsKeepBacktestReachable();
   void completedDraftEnablesSaveActionsAndReplayUsesPublishedId();
   void invalidDisplayNameDoesNotStartResultPublication();
   void savingOneOfMultipleDraftsKeepsReplayOnThatResult();
   void saveFailureKeepsDraftAvailableAndNeverNavigates();
   void draftWorkerExceptionsRemainVisibleAndRetryable();
-#if defined(BTE_TEST_MANAGED_RUNTIME_PROFILE_PATH) &&                          \
-    defined(BTE_PYTHON_WORKER_BOOTSTRAP_PATH)
   void managedPythonRunCanBeSavedAndReplayedThroughTheGui();
-#endif
   void nonPersistedTestConstructorsRejectSaveAndDiscard();
   void draftActionsIgnoreUnavailableAndReentrantSignals();
   void unsavedRunsLoadSurviveNewRunsAndCanBeDiscarded();
   void draftNoticesRemainSeparateFromValidRunActionsAndClearOnRefresh();
   void calendarYearsAreDirectlySelectable();
   void runExecutesOffTheUiThreadAndDisplaysFill();
+  void largeBacktestFillLogDoesNotBlockEventLoop();
+  void runningBacktestKeepsStatusAndCancelReachableAtCompactAndWideSizes();
   void failedRunClearsPriorResultAndPreservesError();
   void presentsRejectedAndCancelledOutcomes();
   void runSubmitsEveryVisibleConfigurationField();
@@ -286,11 +341,22 @@ private slots:
   void verificationWorkerFailuresArePresented();
   void unknownVerificationAndRunStatusesUseFallbackLabels();
   void backtestDiagnosticsIncludeTerminalEvidence();
+  void strategyPageRunUsesBacktestSelectionAndReturnsOutput();
+  void strategyPageRunCanBeCanceled();
   void defaultRunnerExecutesTrackedBars();
+  void typedSymbolMustMatchSnapshotBeforeRunning();
   void applicationConfiguredRunnerUsesEnvironmentStorage();
+  void applicationConfiguredRunnerRequiresSnapshotBeforeRun();
+  void applicationConfiguredRunnerListsVerifiedSnapshotSymbols();
+  void applicationConfiguredRunnerDistinguishesEmptySnapshot();
+  void snapshotSummaryWorkerContainsStandardAndUnknownExceptions();
+  void snapshotSummaryWorkerUsesFallbackWhenErrorCreationThrows();
+  void snapshotSummaryWorkerUsesFallbackForUnknownErrorCreation();
   void applicationConfiguredRunnerWiresPersistedVerification();
   void selectableConditionsSubmitTypedPlanToBackend();
   void selectableMetricsSubmitTypedPlansToBackend();
+  void selectableConditionRowsPreserveTypedPlansAndIdentity();
+  void selectableConditionFieldsFollowKeyboardOrderWhenEnabled();
   void previousDataDayCloseMetricUsesPositiveDownUpAndExplainsUtcSource();
   void selectableMetricUnitsDescribeEveryConditionRow();
   void metricLabelsDoNotRescaleSignedOrZeroThresholds();
@@ -349,12 +415,14 @@ void BacktestTabTest::
       tab.findChild<QPushButton *>("backtestSaveAndReplayButton");
   auto *refresh =
       tab.findChild<QPushButton *>("backtestRefreshUnsavedRunsButton");
+  auto *scroll = tab.findChild<QScrollArea *>("backtestScrollArea");
   QVERIFY(notices != nullptr);
   QVERIFY(drafts != nullptr);
   QVERIFY(run != nullptr);
   QVERIFY(save != nullptr);
   QVERIFY(saveAndReplay != nullptr);
   QVERIFY(refresh != nullptr);
+  QVERIFY(scroll != nullptr);
   QVERIFY(bte::test::waitUntil([&] {
     return !notices->isHidden() && drafts->count() == 1 && save->isEnabled();
   }));
@@ -365,6 +433,17 @@ void BacktestTabTest::
   QVERIFY(notices->text().contains(QString::fromStdString(diagnostic)));
   QCOMPARE(notices->textFormat(), Qt::PlainText);
   QCOMPARE(drafts->currentData().toString(), QString::fromStdString(resultId));
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  for (const auto &size : {QSize{1024, 768}, QSize{1440, 900}}) {
+    tab.resize(size);
+    QApplication::processEvents();
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QVERIFY(isVisibleInsideViewport(*notices, *scroll));
+    QVERIFY(notices->text().contains(QString::fromStdString(diagnostic)));
+    QVERIFY(isVisibleInsideViewport(*drafts, *scroll) && drafts->count() == 1);
+    QVERIFY(isVisibleInsideViewport(*save, *scroll) && save->isEnabled());
+  }
   refresh->click();
   QVERIFY(
       bte::test::waitUntil([&] { return calls == 2 && notices->isHidden(); }));
@@ -461,10 +540,14 @@ void BacktestTabTest::
   auto *saveAndReplay =
       tab.findChild<QPushButton *>("backtestSaveAndReplayButton");
   auto *resultName = tab.findChild<QLineEdit *>("backtestResultNameEdit");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
+  auto *scroll = tab.findChild<QScrollArea *>("backtestScrollArea");
   QVERIFY(run != nullptr);
   QVERIFY(save != nullptr);
   QVERIFY(saveAndReplay != nullptr);
   QVERIFY(resultName != nullptr);
+  QVERIFY(status != nullptr);
+  QVERIFY(scroll != nullptr);
   QVERIFY(!save->isEnabled());
   QVERIFY(!saveAndReplay->isEnabled());
   QCOMPARE(save->text(), QString{"Save Result"});
@@ -477,6 +560,19 @@ void BacktestTabTest::
   QVERIFY(bte::test::waitUntil([save, saveAndReplay] {
     return save->isEnabled() && saveAndReplay->isEnabled();
   }));
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  for (const auto &size : {QSize{1024, 768}, QSize{1440, 900}}) {
+    tab.resize(size);
+    QApplication::processEvents();
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QVERIFY(status->text().contains("Completed"));
+    QVERIFY(isVisibleInsideViewport(*status, *scroll));
+    QVERIFY(run->isEnabled());
+    QVERIFY(isVisibleInsideViewport(*save, *scroll) && save->isEnabled());
+    QVERIFY(isVisibleInsideViewport(*saveAndReplay, *scroll) &&
+            saveAndReplay->isEnabled());
+  }
   resultName->setText("  AAPL May 2018  ");
   QTest::mouseClick(save, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil([&publishCount, save] {
@@ -495,6 +591,9 @@ void BacktestTabTest::
     return publishCount.load() == 2 && opened.count() == 1;
   }));
 
+  QVERIFY(bte::test::waitUntil([save, saveAndReplay] {
+    return save->isEnabled() && saveAndReplay->isEnabled();
+  }));
   QCOMPARE(opened.count(), 1);
   QCOMPARE(opened.first().first().toString(),
            QString{"0123456789abcdef0123456789abcdef"});
@@ -701,13 +800,18 @@ void BacktestTabTest::nonPersistedTestConstructorsRejectSaveAndDiscard() {
       noDraftStorage.findChild<QComboBox *>("backtestUnsavedRunsCombo");
   auto *discard =
       noDraftStorage.findChild<QPushButton *>("backtestDiscardDraftButton");
+  auto *refresh = noDraftStorage.findChild<QPushButton *>(
+      "backtestRefreshUnsavedRunsButton");
   auto *discardStatus =
       noDraftStorage.findChild<QLabel *>("backtestStatusLabel");
   QVERIFY(drafts != nullptr);
   QVERIFY(discard != nullptr);
+  QVERIFY(refresh != nullptr);
   QVERIFY(discardStatus != nullptr);
+  QVERIFY(bte::test::waitUntil([refresh] { return refresh->isEnabled(); }));
   const auto draftId = QString::fromStdString(snapshot.resultId);
   drafts->addItem(draftId, draftId);
+  drafts->setCurrentIndex(0);
   QVERIFY(bte::test::waitUntil([discard] { return discard->isEnabled(); }));
   QTest::mouseClick(discard, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil([discardStatus] {
@@ -858,9 +962,13 @@ void BacktestTabTest::unsavedRunsLoadSurviveNewRunsAndCanBeDiscarded() {
   auto *drafts = tab.findChild<QComboBox *>("backtestUnsavedRunsCombo");
   auto *discard = tab.findChild<QPushButton *>("backtestDiscardDraftButton");
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *scroll = tab.findChild<QScrollArea *>("backtestScrollArea");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
   QVERIFY(drafts != nullptr);
   QVERIFY(discard != nullptr);
   QVERIFY(run != nullptr);
+  QVERIFY(scroll != nullptr);
+  QVERIFY(status != nullptr);
 
   QVERIFY(bte::test::waitUntil([drafts] { return drafts->count() == 2; }));
   QCOMPARE(drafts->itemData(0).toString(), QString::fromStdString(firstId));
@@ -877,6 +985,17 @@ void BacktestTabTest::unsavedRunsLoadSurviveNewRunsAndCanBeDiscarded() {
   }));
   QCOMPARE(drafts->count(), 2);
   QVERIFY(drafts->findData(QString::fromStdString(secondId)) >= 0);
+
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  for (const auto &size : {QSize{1024, 768}, QSize{1440, 900}}) {
+    tab.resize(size);
+    QApplication::processEvents();
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QVERIFY(status->text().contains("Completed"));
+    QVERIFY(isVisibleInsideViewport(*drafts, *scroll) && drafts->count() == 2);
+    QVERIFY(isVisibleInsideViewport(*discard, *scroll) && discard->isEnabled());
+  }
 }
 
 void BacktestTabTest::exposesAccessibleRunConfiguration() {
@@ -897,6 +1016,232 @@ void BacktestTabTest::exposesAccessibleRunConfiguration() {
                qPrintable(widget->objectName()));
     }
   }
+}
+
+void BacktestTabTest::disabledActionsUseTheNeutralButtonColor() {
+  bte::frontend::BacktestTab tab;
+  auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
+  QVERIFY(save != nullptr);
+  QVERIFY(!save->isEnabled());
+
+  tab.resize(1440, 900);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+
+  const auto image =
+      save->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto interiorColor = image.pixelColor(8, image.height() / 2);
+  const QColor expectedColor{0x26, 0x37, 0x47};
+  QCOMPARE(interiorColor, expectedColor);
+  const auto disabledBorderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image,
+                                                            interiorColor);
+  const auto disabledBorderContrast =
+      bte::test::contrast::ratio(disabledBorderColor, interiorColor);
+  QVERIFY2(bte::test::contrast::ratio(
+               bte::test::contrast::brightestInteriorColor(image),
+               bte::test::contrast::dominantInteriorColor(image)) >= 4.5,
+           "Disabled-action text must meet the 4.5:1 text contrast target");
+  QVERIFY2(disabledBorderContrast >= 3.0,
+           qPrintable(QString{"Disabled border %1 against fill %2 gives %3:1 "
+                              "at DPR %4, image %5x%6"}
+                          .arg(disabledBorderColor.name())
+                          .arg(interiorColor.name())
+                          .arg(disabledBorderContrast)
+                          .arg(image.devicePixelRatio())
+                          .arg(image.width())
+                          .arg(image.height())));
+}
+
+void BacktestTabTest::defaultInputBorderMeetsTheControlContrastTarget() {
+  bte::frontend::BacktestTab tab;
+  auto *symbol = tab.findChild<QComboBox *>("backtestSymbolCombo");
+  QVERIFY(symbol != nullptr);
+
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+
+  const auto image =
+      symbol->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto fillColor = bte::test::contrast::dominantInteriorColor(image);
+  const auto borderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image, fillColor);
+  const auto borderContrast =
+      bte::test::contrast::ratio(borderColor, fillColor);
+  QVERIFY2(borderContrast >= 3.0,
+           qPrintable(QString{"Input border %1 against fill %2 gives %3:1 "
+                              "at DPR %4, image %5x%6"}
+                          .arg(borderColor.name())
+                          .arg(fillColor.name())
+                          .arg(borderContrast)
+                          .arg(image.devicePixelRatio())
+                          .arg(image.width())
+                          .arg(image.height())));
+}
+
+void BacktestTabTest::
+    primaryActionTextMeetsContrastTargetInNormalAndHoverStates() {
+  bte::frontend::BacktestTab tab;
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  QVERIFY(run != nullptr);
+  run->setEnabled(true);
+
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QApplication::processEvents();
+
+  const auto image = [run] {
+    return run->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  };
+  const auto normalImage = image();
+  QVERIFY(!normalImage.isNull());
+  QVERIFY2(
+      bte::test::contrast::ratio(
+          bte::test::contrast::brightestInteriorColor(normalImage),
+          bte::test::contrast::dominantInteriorColor(normalImage)) >= 4.5,
+      "Enabled primary-action text must meet the 4.5:1 text contrast target");
+
+  QTest::mouseMove(run, run->rect().center());
+  QApplication::processEvents();
+  const auto hoverImage = image();
+  QVERIFY(!hoverImage.isNull());
+  QVERIFY2(
+      bte::test::contrast::ratio(
+          bte::test::contrast::brightestInteriorColor(hoverImage),
+          bte::test::contrast::dominantInteriorColor(hoverImage)) >= 4.5,
+      "Hovered primary-action text must meet the 4.5:1 text contrast target");
+}
+
+void BacktestTabTest::focusedPrimaryActionHasAContrastingFocusRing() {
+  bte::frontend::BacktestTab tab;
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  QVERIFY(run != nullptr);
+  run->setEnabled(true);
+
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  run->setFocus(Qt::OtherFocusReason);
+  QVERIFY(
+      bte::test::waitUntil([&] { return QApplication::focusWidget() == run; }));
+  QApplication::processEvents();
+
+  const auto image =
+      run->grab().toImage().convertToFormat(QImage::Format_RGB32);
+  QVERIFY(!image.isNull());
+  const auto fillColor = bte::test::contrast::dominantInteriorColor(image);
+  const auto focusBorderColor =
+      bte::test::contrast::mostContrastingVerticalEdgeColor(image, fillColor);
+  QVERIFY2(bte::test::contrast::ratio(focusBorderColor, fillColor) >= 3.0,
+           "The focused primary-action border must meet the 3:1 control "
+           "contrast target");
+}
+
+void BacktestTabTest::compactAndWideViewportsKeepBacktestReachable() {
+  bte::frontend::BacktestTab tab;
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+
+  auto *scroll = tab.findChild<QScrollArea *>("backtestScrollArea");
+  auto *symbol = tab.findChild<QComboBox *>("backtestSymbolCombo");
+  auto *strategy = tab.findChild<QComboBox *>("backtestStrategyCombo");
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *configuration = tab.findChild<QGroupBox *>("backtestConfigurationBox");
+  auto *unsavedRuns = tab.findChild<QGroupBox *>("backtestUnsavedRunsBox");
+  auto *drafts = tab.findChild<QComboBox *>("backtestUnsavedRunsCombo");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
+  auto *saveActions = tab.findChild<QWidget *>("backtestSaveActions");
+  auto *title = tab.findChild<QLabel *>("backtestTitleLabel");
+  auto *scope = tab.findChild<QLabel *>("backtestScopeLabel");
+  QVERIFY(scroll && symbol && strategy && run && configuration && unsavedRuns &&
+          drafts && status && saveActions && title && scope);
+  QCOMPARE(configuration->sizePolicy().verticalPolicy(), QSizePolicy::Maximum);
+  QCOMPARE(unsavedRuns->sizePolicy().verticalPolicy(), QSizePolicy::Maximum);
+  QCOMPARE(drafts->placeholderText(), QString{"No unsaved runs"});
+  const auto saveActionsPosition =
+      saveActions->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto statusPosition = status->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto statusToSaveGap =
+      saveActionsPosition.y() - statusPosition.y() - status->height();
+  QVERIFY2(
+      statusToSaveGap >= 0 && statusToSaveGap <= 32,
+      qPrintable(QString{"Status-to-save gap is %1 px"}.arg(statusToSaveGap)));
+  const auto titlePosition = title->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto scopePosition = scope->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto configurationPosition =
+      configuration->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto titleToScopeGap =
+      scopePosition.y() - titlePosition.y() - title->height();
+  QVERIFY(titleToScopeGap >= 0 && titleToScopeGap <= 24);
+  const auto scopeToConfigurationGap =
+      configurationPosition.y() - scopePosition.y() - scope->height();
+  QVERIFY(scopeToConfigurationGap >= 0 && scopeToConfigurationGap <= 24);
+  QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+  QVERIFY(run->isVisible());
+  const auto runPosition = run->mapTo(scroll->viewport(), QPoint{0, 0});
+  QVERIFY(runPosition.y() >= 0);
+  QVERIFY(runPosition.y() + run->height() <= scroll->viewport()->height());
+
+  symbol->setFocus();
+  QCOMPARE(tab.focusWidget(), symbol);
+  QTest::keyClick(symbol, Qt::Key_Tab);
+  QCOMPARE(tab.focusWidget(), strategy);
+  auto reachedRun = false;
+  for (auto index = 0; index < 12 && !reachedRun; ++index) {
+    QTest::keyClick(tab.focusWidget(), Qt::Key_Tab);
+    reachedRun = tab.focusWidget() == run;
+  }
+  QVERIFY(reachedRun);
+
+  tab.resize(1200, 800);
+  QCoreApplication::processEvents();
+  QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+  QVERIFY(run->isVisible());
+  const auto mediumSaveActionsPosition =
+      saveActions->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto mediumStatusPosition =
+      status->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto mediumStatusToSaveGap = mediumSaveActionsPosition.y() -
+                                     mediumStatusPosition.y() -
+                                     status->height();
+  QVERIFY2(mediumStatusToSaveGap >= 0 && mediumStatusToSaveGap <= 32,
+           qPrintable(QString{"Medium status-to-save gap is %1 px"}.arg(
+               mediumStatusToSaveGap)));
+
+  tab.resize(1440, 900);
+  QCoreApplication::processEvents();
+  QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+  QVERIFY(run->isVisible());
+  const auto wideSaveActionsPosition =
+      saveActions->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto wideStatusPosition = status->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto wideStatusToSaveGap =
+      wideSaveActionsPosition.y() - wideStatusPosition.y() - status->height();
+  QVERIFY2(wideStatusToSaveGap >= 0 && wideStatusToSaveGap <= 32,
+           qPrintable(QString{"Wide status-to-save gap is %1 px"}.arg(
+               wideStatusToSaveGap)));
+
+  tab.resize(1440, 1200);
+  QCoreApplication::processEvents();
+  const auto tallStatusPosition = status->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto tallSaveActionsPosition =
+      saveActions->mapTo(scroll->widget(), QPoint{0, 0});
+  const auto tallStatusToSaveGap =
+      tallSaveActionsPosition.y() - tallStatusPosition.y() - status->height();
+  QVERIFY2(tallStatusToSaveGap >= 0 && tallStatusToSaveGap <= 32,
+           qPrintable(QString{"Tall status-to-save gap is %1 px"}.arg(
+               tallStatusToSaveGap)));
+  QVERIFY2(status->height() <= status->sizeHint().height() + 4,
+           qPrintable(QString{"Tall status grew to %1 px (hint %2 px)"}
+                          .arg(status->height())
+                          .arg(status->sizeHint().height())));
 }
 
 void BacktestTabTest::calendarYearsAreDirectlySelectable() {
@@ -945,7 +1290,7 @@ void BacktestTabTest::runExecutesOffTheUiThreadAndDisplaysFill() {
   auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
   auto *equity = tab.findChild<QLabel *>("backtestEquityLabel");
   auto *pnl = tab.findChild<QLabel *>("backtestPnlLabel");
-  auto *trades = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *trades = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(run != nullptr);
   QVERIFY(status != nullptr);
   QVERIFY(equity != nullptr);
@@ -962,7 +1307,137 @@ void BacktestTabTest::runExecutesOffTheUiThreadAndDisplaysFill() {
   QVERIFY(!pnl->text().contains("--"));
   QCOMPARE(equity->accessibleName(), equity->text());
   QCOMPARE(status->accessibleName(), status->text());
-  QCOMPARE(trades->rowCount(), 1);
+  QCOMPARE(trades->model()->rowCount(), 1);
+}
+
+void BacktestTabTest::largeBacktestFillLogDoesNotBlockEventLoop() {
+  constexpr auto barCount = 315'578;
+  bte::frontend::BacktestTab tab{
+      [](const bte::bindings::BacktestConfiguration &,
+         const bte::core::CancellationToken &cancellation) {
+        std::vector<bte::core::Bar> bars;
+        bars.reserve(barCount);
+        for (int index = 0; index < barCount; ++index) {
+          const auto close = index % 2 == 0 ? 101.0 : 99.0;
+          bars.push_back({.ts = bte::core::Timestamp{std::chrono::hours{index}},
+                          .open = 100.0,
+                          .high = 102.0,
+                          .low = 98.0,
+                          .close = close,
+                          .volume = 1000.0});
+        }
+        const bte::strategy::SelectableStrategyPlan plan{
+            .buy = {.conditions = {{.comparison =
+                                        bte::strategy::Comparison::greaterThan,
+                                    .threshold = 100.0}}},
+            .sell = {.conditions = {
+                         {.comparison = bte::strategy::Comparison::lessThan,
+                          .threshold = 100.0}}}};
+        return bte::bindings::runBacktestSession(std::move(bars), 100'000.0, 1,
+                                                 plan, cancellation);
+      }};
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *tradeLog = tab.findChild<QTableView *>("backtestTradeLogTable");
+  QVERIFY(run && tradeLog);
+  tab.show();
+  auto insertions = 0;
+  QObject::connect(tradeLog->model(), &QAbstractItemModel::rowsInserted, &tab,
+                   [&insertions] { ++insertions; });
+  auto lastTick = std::chrono::steady_clock::now();
+  auto longestGap = std::chrono::steady_clock::duration::zero();
+  QTimer heartbeat;
+  heartbeat.setInterval(10);
+  QObject::connect(&heartbeat, &QTimer::timeout, &tab, [&] {
+    const auto now = std::chrono::steady_clock::now();
+    longestGap = std::max(longestGap, now - lastTick);
+    lastTick = now;
+  });
+  heartbeat.start();
+  run->click();
+  QVERIFY(bte::test::waitUntil(
+      [&] { return tradeLog->model()->rowCount() == barCount - 1; },
+      std::chrono::seconds{60}));
+  QTest::qWait(30);
+  const auto delay =
+      std::chrono::duration_cast<std::chrono::milliseconds>(longestGap);
+  qInfo() << "Longest GUI heartbeat gap (ms):" << delay.count()
+          << "Rows inserted signals:" << insertions;
+  QVERIFY2(delay < std::chrono::milliseconds{500},
+           "GUI event loop stalled while displaying fills");
+  QVERIFY(insertions <= 1);
+  QCOMPARE(tradeLog->model()->index(0, 1).data().toString(), QString{"Buy"});
+  QCOMPARE(tradeLog->model()->index(barCount - 2, 1).data().toString(),
+           QString{"Buy"});
+  const auto *model = tradeLog->model();
+  QCOMPARE(model->columnCount(), 5);
+  QCOMPARE(model->headerData(4, Qt::Horizontal).toString(), QString{"Amount"});
+  QCOMPARE(model->index(0, 0).data().toString(),
+           QString{"1970-01-01T01:00:00Z"});
+  QCOMPARE(model->index(0, 2).data().toString(), QString{"$100.0100"});
+  QCOMPARE(model->index(0, 3).data().toString(), QString{"1"});
+  QCOMPARE(model->index(0, 4).data().toString(), QString{"$100.01"});
+  QCOMPARE(model->index(1, 1).data().toString(), QString{"Sell"});
+  QVERIFY(!model->index(barCount - 1, 0).isValid());
+  QVERIFY(!model->data(QModelIndex{}).isValid());
+  QVERIFY(!model->data(model->index(0, 0), Qt::EditRole).isValid());
+  const QStandardItemModel unrelatedModel{1, 1};
+  QVERIFY(unrelatedModel.index(0, 0).isValid());
+  QVERIFY(!model->data(unrelatedModel.index(0, 0)).isValid());
+  QVERIFY(!model->headerData(5, Qt::Horizontal).isValid());
+  QVERIFY(!model->headerData(-1, Qt::Horizontal).isValid());
+  QVERIFY(!model->headerData(0, Qt::Horizontal, Qt::EditRole).isValid());
+  QVERIFY(!model->headerData(0, Qt::Vertical).isValid());
+  QCOMPARE(model->rowCount(model->index(0, 0)), 0);
+  QCOMPARE(model->columnCount(model->index(0, 0)), 0);
+}
+
+void BacktestTabTest::
+    runningBacktestKeepsStatusAndCancelReachableAtCompactAndWideSizes() {
+  std::atomic_bool started = false;
+  std::atomic_bool release = false;
+  bte::frontend::BacktestTab tab{[&started, &release](
+                                     bte::bindings::BacktestConfiguration,
+                                     bte::core::CancellationToken) {
+    started.store(true);
+    const auto timeout =
+        std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (!release.load() && std::chrono::steady_clock::now() < timeout) {
+      QThread::msleep(1);
+    }
+    return bte::core::Result<bte::bindings::BacktestSnapshot>{filledSnapshot()};
+  }};
+  auto *scroll = tab.findChild<QScrollArea *>("backtestScrollArea");
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *cancel = tab.findChild<QPushButton *>("backtestCancelOperationButton");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
+  auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
+  QVERIFY(scroll != nullptr);
+  QVERIFY(run != nullptr);
+  QVERIFY(cancel != nullptr);
+  QVERIFY(status != nullptr);
+  QVERIFY(save != nullptr);
+
+  tab.resize(1024, 768);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  QTest::mouseClick(run, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil([&started] { return started.load(); }));
+
+  for (const auto &size : {QSize{1024, 768}, QSize{1440, 900}}) {
+    tab.resize(size);
+    QApplication::processEvents();
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QVERIFY(status->text().contains("Running"));
+    QVERIFY(isVisibleInsideViewport(*status, *scroll));
+    QVERIFY(!run->isEnabled());
+    QVERIFY(isVisibleInsideViewport(*cancel, *scroll) && cancel->isEnabled());
+    QVERIFY(!save->isEnabled());
+  }
+
+  release.store(true);
+  QVERIFY(bte::test::waitUntil([&status, &run] {
+    return run->isEnabled() && status->text().contains("Completed");
+  }));
 }
 
 void BacktestTabTest::failedRunClearsPriorResultAndPreservesError() {
@@ -985,7 +1460,11 @@ void BacktestTabTest::failedRunClearsPriorResultAndPreservesError() {
   auto *equity = tab.findChild<QLabel *>("backtestEquityLabel");
   auto *pnl = tab.findChild<QLabel *>("backtestPnlLabel");
   auto *bars = tab.findChild<QLabel *>("backtestBarsLabel");
-  auto *trades = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *trades = tab.findChild<QTableView *>("backtestTradeLogTable");
+  auto *scroll = tab.findChild<QScrollArea *>("backtestScrollArea");
+  auto *save = tab.findChild<QPushButton *>("backtestSaveResultButton");
+  auto *saveAndReplay =
+      tab.findChild<QPushButton *>("backtestSaveAndReplayButton");
   QVERIFY(run != nullptr);
   QVERIFY(status != nullptr);
   QVERIFY(cash != nullptr);
@@ -993,19 +1472,36 @@ void BacktestTabTest::failedRunClearsPriorResultAndPreservesError() {
   QVERIFY(pnl != nullptr);
   QVERIFY(bars != nullptr);
   QVERIFY(trades != nullptr);
+  QVERIFY(scroll != nullptr);
+  QVERIFY(save != nullptr);
+  QVERIFY(saveAndReplay != nullptr);
+
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
 
   QTest::mouseClick(run, Qt::LeftButton);
-  QVERIFY(bte::test::waitUntil([&trades] { return trades->rowCount() == 1; }));
-  QCOMPARE(trades->rowCount(), 1);
+  QVERIFY(bte::test::waitUntil(
+      [&trades] { return trades->model()->rowCount() == 1; }));
+  QCOMPARE(trades->model()->rowCount(), 1);
   QTest::mouseClick(run, Qt::LeftButton);
 
   QVERIFY(bte::test::waitUntil(
       [&status] { return status->text().contains("source file is missing"); }));
-  QCOMPARE(trades->rowCount(), 0);
+  QCOMPARE(trades->model()->rowCount(), 0);
   QVERIFY(cash->text().contains("--"));
   QVERIFY(equity->text().contains("--"));
   QVERIFY(pnl->text().contains("--"));
   QVERIFY(bars->text().contains("--"));
+  for (const auto &size : {QSize{1024, 768}, QSize{1440, 900}}) {
+    tab.resize(size);
+    QApplication::processEvents();
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QVERIFY(status->text().contains("source file is missing"));
+    QVERIFY(isVisibleInsideViewport(*status, *scroll));
+    QVERIFY(run->isEnabled());
+    QVERIFY(!save->isEnabled());
+    QVERIFY(!saveAndReplay->isEnabled());
+  }
 }
 
 void BacktestTabTest::presentsRejectedAndCancelledOutcomes() {
@@ -1019,7 +1515,7 @@ void BacktestTabTest::presentsRejectedAndCancelledOutcomes() {
         }};
     auto *run = tab.findChild<QPushButton *>("backtestRunButton");
     auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
-    auto *trades = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+    auto *trades = tab.findChild<QTableView *>("backtestTradeLogTable");
     QVERIFY(run != nullptr);
     QVERIFY(status != nullptr);
     QVERIFY(trades != nullptr);
@@ -1028,7 +1524,7 @@ void BacktestTabTest::presentsRejectedAndCancelledOutcomes() {
     QVERIFY(bte::test::waitUntil([&status, expectedText] {
       return status->text().contains(expectedText);
     }));
-    QCOMPARE(trades->rowCount(), 0);
+    QCOMPARE(trades->model()->rowCount(), 0);
   };
 
   runOutcome(bte::bindings::BacktestOutcome::rejectedInsufficientCash,
@@ -1388,11 +1884,11 @@ void BacktestTabTest::pythonActionsExplainWhenNoDraftIsAvailable() {
   QVERIFY(verify != nullptr);
   QVERIFY(status != nullptr);
 
-  strategy->setCurrentText("Python Strategy draft");
+  strategy->setCurrentText("Python Script draft");
   QVERIFY(!verify->isHidden());
   QVERIFY(!verify->isEnabled());
   QTest::mouseClick(run, Qt::LeftButton);
-  QCOMPARE(status->text(), QString{"Choose a Python Strategy draft first"});
+  QCOMPARE(status->text(), QString{"Choose a Python Script draft first"});
   QCOMPARE(runCalls.load(), 0);
 
   tab.setVerificationRunner(
@@ -1406,7 +1902,7 @@ void BacktestTabTest::pythonActionsExplainWhenNoDraftIsAvailable() {
       });
   QVERIFY(verify->isEnabled());
   QTest::mouseClick(verify, Qt::LeftButton);
-  QCOMPARE(status->text(), QString{"Choose a Python Strategy draft first"});
+  QCOMPARE(status->text(), QString{"Choose a Python Script draft first"});
   QCOMPARE(verificationCalls.load(), 0);
 }
 
@@ -1471,10 +1967,28 @@ void BacktestTabTest::backtestAndVerificationActionsRejectOverlap() {
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
   auto *verify =
       tab.findChild<QPushButton *>("backtestVerifyReproducibilityButton");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
   QVERIFY(strategy != nullptr);
   QVERIFY(run != nullptr);
   QVERIFY(verify != nullptr);
+  QVERIFY(status != nullptr);
   strategy->setCurrentIndex(2);
+
+  const auto slot = std::make_shared<bte::frontend::ExecutionSlot>();
+  tab.setExecutionSlot(slot);
+  const QObject tradingOwner;
+  QVERIFY(slot->tryAcquire(&tradingOwner));
+  QVERIFY(verify->isEnabled());
+  verify->click();
+  QVERIFY(status->text().startsWith("Cannot verify"));
+  QVERIFY(status->text().contains("execution slot"));
+  QCOMPARE(verificationCalls.load(), 0);
+  run->click();
+  QVERIFY(status->text().startsWith("Cannot run"));
+  QVERIFY(status->text().contains("execution slot"));
+  QVERIFY(run->isEnabled());
+  QCOMPARE(backtestCalls.load(), 0);
+  slot->release(&tradingOwner);
 
   QTest::mouseClick(run, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil(
@@ -1487,7 +2001,10 @@ void BacktestTabTest::backtestAndVerificationActionsRejectOverlap() {
   QCOMPARE(backtestCalls.load(), 1);
 
   allowBacktestToFinish.store(true);
-  QVERIFY(bte::test::waitUntil([run] { return run->isEnabled(); }));
+  QVERIFY(
+      bte::test::waitUntil([&] { return slot->tryAcquire(&tradingOwner); }));
+  QVERIFY(run->isEnabled());
+  slot->release(&tradingOwner);
 }
 
 void BacktestTabTest::pythonBacktestRequiresConsentBeforeStarting() {
@@ -1617,21 +2134,12 @@ void BacktestTabTest::strategyTabHandoffIsCapturedByTheBacktestRun() {
       [](const std::string &) { return true; }};
   auto *editor =
       strategy.findChild<QPlainTextEdit *>("pythonStrategySourceEditor");
-  auto *fast =
-      strategy.findChild<QSpinBox *>("pythonStrategyFastPeriodSpinBox");
-  auto *slow =
-      strategy.findChild<QSpinBox *>("pythonStrategySlowPeriodSpinBox");
-  auto *quantity =
-      strategy.findChild<QSpinBox *>("pythonStrategyQuantitySpinBox");
   auto *use =
       strategy.findChild<QPushButton *>("pythonStrategyUseInBacktestButton");
   auto *run = backtest.findChild<QPushButton *>("backtestRunButton");
   auto *selectedStrategy =
       backtest.findChild<QComboBox *>("backtestStrategyCombo");
   QVERIFY(editor != nullptr);
-  QVERIFY(fast != nullptr);
-  QVERIFY(slow != nullptr);
-  QVERIFY(quantity != nullptr);
   QVERIFY(use != nullptr);
   QVERIFY(run != nullptr);
   QVERIFY(selectedStrategy != nullptr);
@@ -1639,9 +2147,6 @@ void BacktestTabTest::strategyTabHandoffIsCapturedByTheBacktestRun() {
   const auto source =
       QString{"def create_strategy(params):\n    return None\n"};
   editor->setPlainText(source);
-  fast->setValue(7);
-  slow->setValue(13);
-  quantity->setValue(42);
   connect(&strategy, &bte::frontend::StrategyTab::useInBacktest, &backtest,
           [&backtest](const QString &sourceUtf8,
                       const QString &canonicalParametersJson) {
@@ -1663,7 +2168,7 @@ void BacktestTabTest::strategyTabHandoffIsCapturedByTheBacktestRun() {
            source);
   QCOMPARE(
       QString::fromStdString(captured->pythonStrategy->canonicalParametersJson),
-      QString{"{\"fast_period\":7,\"quantity\":42,\"slow_period\":13}"});
+      QString{"{\"fast_period\":5,\"quantity\":1,\"slow_period\":20}"});
   QVERIFY(captured->pythonStrategy->sourceConsentGranted);
 }
 
@@ -1709,11 +2214,16 @@ void BacktestTabTest::
   QVERIFY(status != nullptr);
   QVERIFY(!verify->isHidden());
   QVERIFY(verify->isEnabled());
+  const auto slot = std::make_shared<bte::frontend::ExecutionSlot>();
+  tab.setExecutionSlot(slot);
   QTest::mouseClick(verify, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil([&calls, &progress, status, run] {
     return calls.load() == 1 && progress.load() == 2 && run->isEnabled() &&
            status->text().contains("verified across 3 fresh runs");
   }));
+  const QObject tradingOwner;
+  QVERIFY(slot->tryAcquire(&tradingOwner));
+  slot->release(&tradingOwner);
 }
 
 void BacktestTabTest::reproducibilityVerificationCanBeCanceled() {
@@ -1997,7 +2507,11 @@ void BacktestTabTest::unknownVerificationAndRunStatusesUseFallbackLabels() {
 void BacktestTabTest::backtestDiagnosticsIncludeTerminalEvidence() {
   auto snapshot = filledSnapshot();
   snapshot.resultId = "diagnostic-result-id";
-  snapshot.strategyDiagnostics = {"strategy warning", "order note"};
+  snapshot.strategyDiagnostics = {
+      "strategy warning", "order note",
+      R"({"fields":{"base64":"aGVsbG8K","bytesSeen":"6","omittedBytes":"0"},"hook":"worker","level":"warning","message":"stdout"})",
+      R"({"fields":{"base64":"ZXJyb3I=","bytesSeen":"8","omittedBytes":"3"},"hook":"worker","level":"warning","message":"stderr"})",
+      R"({"fields":{"base64":"!","omittedBytes":"0"},"hook":"worker","message":"stdout"})"};
   snapshot.terminalReason = "Strategy stopped with a diagnostic.";
   snapshot.reproducibilityVerified = true;
   std::atomic_int calls = 0;
@@ -2010,18 +2524,34 @@ void BacktestTabTest::backtestDiagnosticsIncludeTerminalEvidence() {
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
   auto *diagnostics =
       tab.findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
+  auto *diagnosticsBox = tab.findChild<QGroupBox *>("backtestDiagnosticsBox");
   auto *drafts = tab.findChild<QComboBox *>("backtestUnsavedRunsCombo");
   QVERIFY(run != nullptr);
   QVERIFY(diagnostics != nullptr);
+  QVERIFY(diagnosticsBox != nullptr);
   QVERIFY(drafts != nullptr);
 
   QTest::mouseClick(run, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil(
       [&calls, run] { return calls.load() == 1 && run->isEnabled(); }));
   QCOMPARE(diagnostics->toPlainText(),
-           QString{"strategy warning\norder note\n"
+           QString{"strategy warning\norder note\nstdout:\nhello\n\n"
+                   "stderr:\nerror\n[3 output bytes omitted]\n"
+                   "{\"fields\":{\"base64\":\"!\",\"omittedBytes\":\"0\"},"
+                   "\"hook\":\"worker\",\"message\":\"stdout\"}\n"
                    "Strategy stopped with a diagnostic.\n"
                    "Reproducibility: verified"});
+  QVERIFY(!diagnosticsBox->isHidden());
+  QVERIFY(diagnosticsBox->isCheckable());
+  QVERIFY(!diagnosticsBox->isChecked());
+  QVERIFY(diagnostics->isHidden());
+  diagnosticsBox->setFocus();
+  QTest::keyClick(diagnosticsBox, Qt::Key_Space);
+  QVERIFY(diagnosticsBox->isChecked());
+  QVERIFY(!diagnostics->isHidden());
+  QTest::keyClick(diagnosticsBox, Qt::Key_Space);
+  QVERIFY(!diagnosticsBox->isChecked());
+  QVERIFY(diagnostics->isHidden());
   QCOMPARE(drafts->count(), 1);
   QCOMPARE(drafts->currentData().toString(), QString{"diagnostic-result-id"});
 
@@ -2038,6 +2568,116 @@ void BacktestTabTest::backtestDiagnosticsIncludeTerminalEvidence() {
       "Reproducibility status unavailable: verification store could not be "
       "read"));
   QCOMPARE(drafts->count(), 1);
+}
+
+void BacktestTabTest::strategyPageRunUsesBacktestSelectionAndReturnsOutput() {
+  std::atomic_int calls = 0;
+  QString selectedSymbol;
+  auto snapshot = filledSnapshot();
+  snapshot.strategyDiagnostics = {
+      R"({"fields":{"base64":"aGVsbG8K","bytesSeen":"8","omittedBytes":"2"},"hook":"worker","level":"warning","message":"stdout"})"};
+  bte::frontend::BacktestTab tab{
+      [&calls, &snapshot,
+       &selectedSymbol](const bte::bindings::BacktestConfiguration &config,
+                        const bte::core::CancellationToken &) {
+        if (config.pythonStrategy.has_value() &&
+            config.pythonStrategy->sourceUtf8 == "source" &&
+            config.symbol == selectedSymbol) {
+          ++calls;
+        }
+        return bte::core::Result<bte::bindings::BacktestSnapshot>{snapshot};
+      }};
+  tab.setConsentProvider([](const std::string &) { return true; });
+  auto *symbols = tab.findChild<QComboBox *>("backtestSymbolCombo");
+  QVERIFY(symbols != nullptr);
+  selectedSymbol = symbols->currentText();
+  QVERIFY(!selectedSymbol.isEmpty());
+  QSignalSpy updates{&tab, &bte::frontend::BacktestTab::pythonRunUpdated};
+  tab.runPythonStrategy("source", "{}");
+  QVERIFY(bte::test::waitUntil(
+      [&updates, &calls] { return calls.load() == 1 && updates.size() >= 2; }));
+  QVERIFY(updates.last().at(2).toString().contains("stdout:\nhello"));
+  QVERIFY(updates.last().at(2).toString().contains("[2 output bytes omitted]"));
+}
+
+void BacktestTabTest::strategyPageRunCanBeCanceled() {
+  std::atomic_bool started = false;
+  std::atomic_bool canceled = false;
+  bte::frontend::BacktestTab tab{
+      [&started, &canceled](const bte::bindings::BacktestConfiguration &,
+                            const bte::core::CancellationToken &token) {
+        started = true;
+        while (!token.isCancellationRequested()) {
+          QThread::msleep(1);
+        }
+        canceled = true;
+        return bte::core::Result<bte::bindings::BacktestSnapshot>{
+            bte::core::makeError(bte::core::ErrorCode::cancelled, "canceled")};
+      }};
+  tab.setConsentProvider([](const std::string &) { return true; });
+  QSignalSpy updates{&tab, &bte::frontend::BacktestTab::pythonRunUpdated};
+  tab.runPythonStrategy("source", "{}");
+  QVERIFY(bte::test::waitUntil([&started] { return started.load(); }));
+  tab.runPythonStrategy("source", "{}");
+  const auto overlapStatus = updates.last().at(0).toString();
+  tab.cancelPythonRun();
+  QVERIFY(bte::test::waitUntil([&canceled, &updates] {
+    return canceled.load() && updates.size() >= 2 &&
+           !updates.last().at(1).toBool();
+  }));
+  QCOMPARE(overlapStatus, QString{"Another Backtest is already running"});
+  const auto completedUpdates = updates.size();
+  tab.cancelPythonRun();
+  QCOMPARE(updates.size(), completedUpdates);
+}
+
+void BacktestTabTest::typedSymbolMustMatchSnapshotBeforeRunning() {
+  std::atomic_int calls = 0;
+  bte::frontend::BacktestTab tab{
+      [&calls](const bte::bindings::BacktestConfiguration &configuration,
+               const bte::core::CancellationToken &) {
+        if (configuration.symbol == "MSFT") {
+          ++calls;
+        } else {
+          calls += 100;
+        }
+        return bte::core::Result<bte::bindings::BacktestSnapshot>{
+            filledSnapshot()};
+      }};
+  auto *symbol = tab.findChild<QComboBox *>("backtestSymbolCombo");
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  auto *verify =
+      tab.findChild<QPushButton *>("backtestVerifyReproducibilityButton");
+  auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
+  QVERIFY(symbol && run && verify && status);
+  symbol->setEditText("NOT_IN_SNAPSHOT");
+  run->click();
+  QCOMPARE(calls.load(), 0);
+  QCOMPARE(status->text(),
+           QString{"Select a symbol available in the data snapshot."});
+  verify->setEnabled(true);
+  verify->click();
+  QCOMPARE(status->text(),
+           QString{"Select a symbol available in the data snapshot."});
+  symbol->setEditText(" msft ");
+  verify->click();
+  QCOMPARE(status->text(), QString{"Choose a Python Script draft first"});
+  run->click();
+  QVERIFY(bte::test::waitUntil(
+      [&calls, run] { return calls.load() == 1 && run->isEnabled(); }));
+  QCOMPARE(symbol->currentText(), QString{"MSFT"});
+
+  QSignalSpy updates{&tab, &bte::frontend::BacktestTab::pythonRunUpdated};
+  run->setEnabled(false);
+  tab.runPythonStrategy("source", "{}");
+  QCOMPARE(updates.last().at(0).toString(),
+           QString{"Cannot run — another Backtest operation is active"});
+
+  run->setEnabled(true);
+  tab.setConsentProvider([](const std::string &) { return false; });
+  tab.runPythonStrategy("source", "{}");
+  QCOMPARE(updates.last().at(1).toBool(), false);
+  QCOMPARE(calls.load(), 1);
 }
 
 void BacktestTabTest::defaultRunnerExecutesTrackedBars() {
@@ -2072,17 +2712,161 @@ void BacktestTabTest::applicationConfiguredRunnerUsesEnvironmentStorage() {
   QVERIFY(qputenv("BTE_DATA_SNAPSHOT_ID", std::string(64, 'd').c_str()));
   auto tab = bte::frontend::BacktestTab::createApplicationConfigured();
   auto *run = tab->findChild<QPushButton *>("backtestRunButton");
-  auto *status = tab->findChild<QLabel *>("backtestStatusLabel");
-  QVERIFY(run != nullptr);
-  QVERIFY(status != nullptr);
-
-  QTest::mouseClick(run, Qt::LeftButton);
-
+  auto *status = tab->findChild<QLabel *>("backtestSourceStatusLabel");
+  QVERIFY(run && status);
   QVERIFY(bte::test::waitUntil([status] {
-    return status->text().contains("snapshot", Qt::CaseInsensitive);
+    return status->text().contains("unavailable", Qt::CaseInsensitive);
   }));
-  QVERIFY(run->isEnabled());
+  QVERIFY(!run->isEnabled());
   QVERIFY(!std::filesystem::exists(configuredRoot / "Results" / "Results"));
+}
+
+void BacktestTabTest::applicationConfiguredRunnerRequiresSnapshotBeforeRun() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const ScopedEnvironmentRestore resultStoreRestore{"BTE_RESULT_STORE"};
+  const ScopedEnvironmentRestore dataStoreRestore{"BTE_DATA_STORE"};
+  const ScopedEnvironmentRestore snapshotRestore{"BTE_DATA_SNAPSHOT_ID"};
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  QVERIFY(qputenv("BTE_RESULT_STORE", (root / "Results").string().c_str()));
+  QVERIFY(qputenv("BTE_DATA_STORE", (root / "Data").string().c_str()));
+  QVERIFY(qunsetenv("BTE_DATA_SNAPSHOT_ID"));
+  auto tab = bte::frontend::BacktestTab::createApplicationConfigured();
+  auto *run = tab->findChild<QPushButton *>("backtestRunButton");
+  auto *status = tab->findChild<QLabel *>("backtestSourceStatusLabel");
+  auto *runStatus = tab->findChild<QLabel *>("backtestStatusLabel");
+  QVERIFY(run && status && runStatus);
+  QVERIFY(status->text().contains("Launch.sh"));
+  QVERIFY(status->text().contains("No data snapshot is configured"));
+  QVERIFY(!run->isEnabled());
+
+  run->setEnabled(true);
+  run->click();
+  QCOMPARE(runStatus->text(),
+           QString{"Cannot run — verify or configure a data snapshot first"});
+}
+
+void BacktestTabTest::
+    applicationConfiguredRunnerListsVerifiedSnapshotSymbols() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const ScopedEnvironmentRestore resultStoreRestore{"BTE_RESULT_STORE"};
+  const ScopedEnvironmentRestore dataStoreRestore{"BTE_DATA_STORE"};
+  const ScopedEnvironmentRestore snapshotRestore{"BTE_DATA_SNAPSHOT_ID"};
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  const auto built = buildApplicationSnapshot(root, "ONLY");
+  QVERIFY2(built.ok(), built.error().message.c_str());
+  QVERIFY(qputenv("BTE_RESULT_STORE", (root / "Results").string().c_str()));
+  QVERIFY(qputenv("BTE_DATA_STORE", (root / "Data").string().c_str()));
+  QVERIFY(qputenv("BTE_DATA_SNAPSHOT_ID", built.value().snapshotId.c_str()));
+
+  auto tab = bte::frontend::BacktestTab::createApplicationConfigured();
+  auto *run = tab->findChild<QPushButton *>("backtestRunButton");
+  auto *symbol = tab->findChild<QComboBox *>("backtestSymbolCombo");
+  auto *status = tab->findChild<QLabel *>("backtestSourceStatusLabel");
+  QVERIFY(run && symbol && status);
+  QVERIFY(bte::test::waitUntil([run] { return run->isEnabled(); }));
+  QVERIFY(status->text().contains("Verified"));
+  QCOMPARE(symbol->count(), 1);
+  QCOMPARE(symbol->currentText(), QString{"ONLY"});
+}
+
+void BacktestTabTest::applicationConfiguredRunnerDistinguishesEmptySnapshot() {
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const ScopedEnvironmentRestore resultStoreRestore{"BTE_RESULT_STORE"};
+  const ScopedEnvironmentRestore dataStoreRestore{"BTE_DATA_STORE"};
+  const ScopedEnvironmentRestore snapshotRestore{"BTE_DATA_SNAPSHOT_ID"};
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  const auto built = buildApplicationSnapshot(root, "EMPTY", true);
+  QVERIFY2(built.ok(), built.error().message.c_str());
+  QVERIFY(qputenv("BTE_RESULT_STORE", (root / "Results").string().c_str()));
+  QVERIFY(qputenv("BTE_DATA_STORE", (root / "Data").string().c_str()));
+  QVERIFY(qputenv("BTE_DATA_SNAPSHOT_ID", built.value().snapshotId.c_str()));
+
+  auto tab = bte::frontend::BacktestTab::createApplicationConfigured();
+  auto *run = tab->findChild<QPushButton *>("backtestRunButton");
+  auto *symbol = tab->findChild<QComboBox *>("backtestSymbolCombo");
+  auto *status = tab->findChild<QLabel *>("backtestSourceStatusLabel");
+  QVERIFY(run && symbol && status);
+  QVERIFY(bte::test::waitUntil(
+      [status] { return status->text().contains("contains no market bars"); }));
+  QVERIFY(!run->isEnabled());
+  QCOMPARE(symbol->count(), 0);
+}
+
+void BacktestTabTest::
+    snapshotSummaryWorkerContainsStandardAndUnknownExceptions() {
+  const auto storage = bte::bindings::PersistedBacktestStorage{};
+  const auto makeError = [](const bte::core::ErrorCode code,
+                            std::string message) {
+    return bte::core::makeError(code, std::move(message));
+  };
+  const auto standardFailure =
+      bte::frontend::detail::loadSnapshotSummaryWithoutExceptions(
+          storage,
+          [](const bte::bindings::PersistedBacktestStorage &)
+              -> bte::frontend::detail::SnapshotSummaryResult {
+            throw std::runtime_error{"snapshot summary failed"};
+          },
+          makeError);
+  QVERIFY(!standardFailure.ok());
+  QCOMPARE(standardFailure.error().code, bte::core::ErrorCode::internal);
+  QVERIFY(standardFailure.error().message.find("snapshot summary failed") !=
+          std::string::npos);
+
+  const auto unknownFailure =
+      bte::frontend::detail::loadSnapshotSummaryWithoutExceptions(
+          storage,
+          [](const bte::bindings::PersistedBacktestStorage &)
+              -> bte::frontend::detail::SnapshotSummaryResult { throw 42; },
+          makeError);
+  QVERIFY(!unknownFailure.ok());
+  QCOMPARE(unknownFailure.error().code, bte::core::ErrorCode::internal);
+  QCOMPARE(unknownFailure.error().message,
+           std::string{"Unable to load Backtest snapshot summary"});
+}
+
+void BacktestTabTest::
+    snapshotSummaryWorkerUsesFallbackWhenErrorCreationThrows() {
+  const auto storage = bte::bindings::PersistedBacktestStorage{};
+  const auto throwDuringErrorCreation = [](const bte::core::ErrorCode,
+                                           std::string) -> bte::core::Error {
+    throw std::bad_alloc{};
+  };
+
+  const auto result =
+      bte::frontend::detail::loadSnapshotSummaryWithoutExceptions(
+          storage,
+          [](const bte::bindings::PersistedBacktestStorage &)
+              -> bte::frontend::detail::SnapshotSummaryResult {
+            throw std::runtime_error{"snapshot summary failed"};
+          },
+          throwDuringErrorCreation);
+
+  QVERIFY(!result.ok());
+  QCOMPARE(result.error().code, bte::core::ErrorCode::internal);
+  QVERIFY(result.error().message.empty());
+}
+
+void BacktestTabTest::
+    snapshotSummaryWorkerUsesFallbackForUnknownErrorCreation() {
+  const auto storage = bte::bindings::PersistedBacktestStorage{};
+  const auto throwDuringErrorCreation = [](const bte::core::ErrorCode,
+                                           std::string) -> bte::core::Error {
+    throw 42;
+  };
+
+  const auto result =
+      bte::frontend::detail::loadSnapshotSummaryWithoutExceptions(
+          storage,
+          [](const bte::bindings::PersistedBacktestStorage &)
+              -> bte::frontend::detail::SnapshotSummaryResult { throw 7; },
+          throwDuringErrorCreation);
+
+  QVERIFY(!result.ok());
+  QCOMPARE(result.error().code, bte::core::ErrorCode::internal);
+  QVERIFY(result.error().message.empty());
 }
 
 void BacktestTabTest::applicationConfiguredRunnerWiresPersistedVerification() {
@@ -2092,9 +2876,11 @@ void BacktestTabTest::applicationConfiguredRunnerWiresPersistedVerification() {
   const ScopedEnvironmentRestore dataStoreRestore{"BTE_DATA_STORE"};
   const ScopedEnvironmentRestore snapshotRestore{"BTE_DATA_SNAPSHOT_ID"};
   const auto root = std::filesystem::path{directory.path().toStdString()};
+  const auto built = buildApplicationSnapshot(root, "ONLY");
+  QVERIFY2(built.ok(), built.error().message.c_str());
   QVERIFY(qputenv("BTE_RESULT_STORE", (root / "Results").string().c_str()));
   QVERIFY(qputenv("BTE_DATA_STORE", (root / "Data").string().c_str()));
-  QVERIFY(qputenv("BTE_DATA_SNAPSHOT_ID", std::string(64, 'e').c_str()));
+  QVERIFY(qputenv("BTE_DATA_SNAPSHOT_ID", built.value().snapshotId.c_str()));
   auto tab = bte::frontend::BacktestTab::createApplicationConfigured();
   tab->setConsentProvider([](const std::string &) { return true; });
   tab->setPythonStrategyDraft("def create_strategy(params):\n    return None\n",
@@ -2106,6 +2892,7 @@ void BacktestTabTest::applicationConfiguredRunnerWiresPersistedVerification() {
   QVERIFY(verify != nullptr);
   QVERIFY(run != nullptr);
   QVERIFY(status != nullptr);
+  QVERIFY(bte::test::waitUntil([verify] { return verify->isEnabled(); }));
   QVERIFY(verify->isEnabled());
 
   QTest::mouseClick(verify, Qt::LeftButton);
@@ -2307,17 +3094,65 @@ void BacktestTabTest::selectableMetricsSubmitTypedPlansToBackend() {
   auto *metric = tab.findChild<QComboBox *>("backtestBuyMetricCombo");
   auto *period = tab.findChild<QSpinBox *>("backtestBuyPeriodSpinBox");
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  const auto rows = std::array{
+      std::tuple{"backtestBuyMetricCombo", "backtestBuyComparisonCombo",
+                 "backtestBuyThresholdSpinBox", "backtestBuyPeriodSpinBox"},
+      std::tuple{"backtestBuySecondMetricCombo",
+                 "backtestBuySecondComparisonCombo",
+                 "backtestBuySecondThresholdSpinBox",
+                 "backtestBuySecondPeriodSpinBox"},
+      std::tuple{"backtestSellMetricCombo", "backtestSellComparisonCombo",
+                 "backtestSellThresholdSpinBox", "backtestSellPeriodSpinBox"},
+      std::tuple{"backtestSellSecondMetricCombo",
+                 "backtestSellSecondComparisonCombo",
+                 "backtestSellSecondThresholdSpinBox",
+                 "backtestSellSecondPeriodSpinBox"},
+  };
+  auto *buySecondEnabled =
+      tab.findChild<QCheckBox *>("backtestBuySecondEnabledCheckBox");
+  auto *sellSecondEnabled =
+      tab.findChild<QCheckBox *>("backtestSellSecondEnabledCheckBox");
   QVERIFY(strategy != nullptr);
   QVERIFY(metric != nullptr);
   QVERIFY(period != nullptr);
   QVERIFY(run != nullptr);
+  QVERIFY(buySecondEnabled != nullptr);
+  QVERIFY(sellSecondEnabled != nullptr);
 
   strategy->setCurrentText("Selectable conditions");
-  period->setValue(18);
+  buySecondEnabled->setChecked(true);
+  sellSecondEnabled->setChecked(true);
+  const auto conditionsEqual = [](const bte::strategy::Condition &left,
+                                  const bte::strategy::Condition &right) {
+    return left.source == right.source && left.comparison == right.comparison &&
+           left.threshold == right.threshold &&
+           left.thresholdDomain == right.thresholdDomain &&
+           left.barField == right.barField &&
+           left.indicator.kind == right.indicator.kind &&
+           left.indicator.period == right.indicator.period &&
+           left.indicator.secondaryPeriod == right.indicator.secondaryPeriod &&
+           left.indicator.signalPeriod == right.indicator.signalPeriod &&
+           left.indicator.output == right.indicator.output &&
+           left.indicator.field == right.indicator.field &&
+           left.lookbackPeriod == right.lookbackPeriod;
+  };
   for (std::size_t index = 0; index < metricCases.size(); ++index) {
     const auto &metricCase = metricCases[index];
-    period->setValue(18);
-    metric->setCurrentText(metricCase.label);
+    for (const auto &[metricName, comparisonName, thresholdName, periodName] :
+         rows) {
+      auto *rowMetric = tab.findChild<QComboBox *>(metricName);
+      auto *rowComparison = tab.findChild<QComboBox *>(comparisonName);
+      auto *rowThreshold = tab.findChild<QDoubleSpinBox *>(thresholdName);
+      auto *rowPeriod = tab.findChild<QSpinBox *>(periodName);
+      QVERIFY(rowMetric != nullptr);
+      QVERIFY(rowComparison != nullptr);
+      QVERIFY(rowThreshold != nullptr);
+      QVERIFY(rowPeriod != nullptr);
+      rowPeriod->setValue(18);
+      rowMetric->setCurrentText(metricCase.label);
+      rowComparison->setCurrentIndex(0);
+      rowThreshold->setValue(5.0);
+    }
     QTest::mouseClick(run, Qt::LeftButton);
     const auto expectedRuns = static_cast<int>(index + 1U);
     QVERIFY(bte::test::waitUntil([&runCount, expectedRuns, &run] {
@@ -2327,7 +3162,10 @@ void BacktestTabTest::selectableMetricsSubmitTypedPlansToBackend() {
     const std::scoped_lock lock{captureMutex};
     QVERIFY(captured.has_value());
     QVERIFY(captured->selectableStrategy.has_value());
-    const auto &condition = captured->selectableStrategy->buy.conditions[0];
+    const auto &plan = *captured->selectableStrategy;
+    QCOMPARE(plan.buy.conditions.size(), std::size_t{2});
+    QCOMPARE(plan.sell.conditions.size(), std::size_t{2});
+    const auto &condition = plan.buy.conditions[0];
     QCOMPARE(condition.source, metricCase.source);
     QCOMPARE(condition.thresholdDomain, metricCase.domain);
     if (metricCase.expectedLookbackPeriod > 0) {
@@ -2358,6 +3196,249 @@ void BacktestTabTest::selectableMetricsSubmitTypedPlansToBackend() {
       QCOMPARE(condition.indicator.kind, metricCase.indicatorKind.value());
       QCOMPARE(condition.indicator.output, metricCase.indicatorOutput);
     }
+    const auto equivalentRows =
+        std::array{&plan.buy.conditions[1], &plan.sell.conditions[0],
+                   &plan.sell.conditions[1]};
+    for (std::size_t rowIndex = 0; rowIndex < equivalentRows.size();
+         ++rowIndex) {
+      QVERIFY2(
+          conditionsEqual(condition, *equivalentRows[rowIndex]),
+          qPrintable(metricCase.label + " row " + QString::number(rowIndex)));
+    }
+    const auto equivalentPlan = bte::strategy::SelectableStrategyPlan{
+        .buy = {.logic = plan.buy.logic, .conditions = {condition, condition}},
+        .sell = {.logic = plan.sell.logic,
+                 .conditions = {condition, condition}},
+    };
+    QCOMPARE(bte::strategy::canonicalStrategyHash(captured->selectableStrategy),
+             bte::strategy::canonicalStrategyHash(equivalentPlan));
+  }
+}
+
+void BacktestTabTest::selectableConditionRowsPreserveTypedPlansAndIdentity() {
+  std::mutex captureMutex;
+  std::optional<bte::bindings::BacktestConfiguration> captured;
+  std::atomic_int runCount = 0;
+  bte::frontend::BacktestTab tab{
+      [&captureMutex, &captured,
+       &runCount](bte::bindings::BacktestConfiguration configuration,
+                  bte::core::CancellationToken) {
+        const std::scoped_lock lock{captureMutex};
+        captured = std::move(configuration);
+        ++runCount;
+        return bte::core::Result<bte::bindings::BacktestSnapshot>{
+            filledSnapshot()};
+      }};
+  auto *strategy = tab.findChild<QComboBox *>("backtestStrategyCombo");
+  auto *run = tab.findChild<QPushButton *>("backtestRunButton");
+  QVERIFY(strategy != nullptr);
+  QVERIFY(run != nullptr);
+  strategy->setCurrentText("Selectable conditions");
+
+  struct RowNames final {
+    const char *metric;
+    const char *comparison;
+    const char *threshold;
+    const char *period;
+    const char *secondEnabled;
+    const char *secondMetric;
+    const char *secondComparison;
+    const char *secondThreshold;
+    const char *secondPeriod;
+  };
+  const auto rows = std::array{
+      RowNames{"backtestBuyMetricCombo", "backtestBuyComparisonCombo",
+               "backtestBuyThresholdSpinBox", "backtestBuyPeriodSpinBox",
+               "backtestBuySecondEnabledCheckBox",
+               "backtestBuySecondMetricCombo",
+               "backtestBuySecondComparisonCombo",
+               "backtestBuySecondThresholdSpinBox",
+               "backtestBuySecondPeriodSpinBox"},
+      RowNames{"backtestSellMetricCombo", "backtestSellComparisonCombo",
+               "backtestSellThresholdSpinBox", "backtestSellPeriodSpinBox",
+               "backtestSellSecondEnabledCheckBox",
+               "backtestSellSecondMetricCombo",
+               "backtestSellSecondComparisonCombo",
+               "backtestSellSecondThresholdSpinBox",
+               "backtestSellSecondPeriodSpinBox"},
+  };
+  for (const auto &row : rows) {
+    for (const auto &[metricName, comparisonName, thresholdName, periodName] :
+         std::array{
+             std::tuple{row.metric, row.comparison, row.threshold, row.period},
+             std::tuple{row.secondMetric, row.secondComparison,
+                        row.secondThreshold, row.secondPeriod}}) {
+      auto *metric = tab.findChild<QComboBox *>(metricName);
+      auto *comparison = tab.findChild<QComboBox *>(comparisonName);
+      auto *threshold = tab.findChild<QDoubleSpinBox *>(thresholdName);
+      auto *period = tab.findChild<QSpinBox *>(periodName);
+      QVERIFY(metric != nullptr);
+      QVERIFY(comparison != nullptr);
+      QVERIFY(threshold != nullptr);
+      QVERIFY(period != nullptr);
+      metric->setCurrentText("RSI");
+      comparison->setCurrentText("is at least");
+      threshold->setValue(42.5);
+      period->setValue(9);
+    }
+    auto *secondEnabled = tab.findChild<QCheckBox *>(row.secondEnabled);
+    QVERIFY(secondEnabled != nullptr);
+    secondEnabled->setChecked(true);
+  }
+
+  const auto expectedCondition = bte::strategy::Condition{
+      .source = bte::strategy::ConditionSource::indicator,
+      .comparison = bte::strategy::Comparison::greaterThanOrEqual,
+      .threshold = 42.5,
+      .thresholdDomain = bte::indicators::NumericDomain::percent,
+      .indicator = {.kind = bte::indicators::IndicatorKind::rsi, .period = 9},
+  };
+  const auto conditionMatches = [&expectedCondition](
+                                    const bte::strategy::Condition &condition) {
+    return condition.source == expectedCondition.source &&
+           condition.comparison == expectedCondition.comparison &&
+           condition.threshold == expectedCondition.threshold &&
+           condition.thresholdDomain == expectedCondition.thresholdDomain &&
+           condition.indicator.kind == expectedCondition.indicator.kind &&
+           condition.indicator.period == expectedCondition.indicator.period &&
+           condition.indicator.output == expectedCondition.indicator.output;
+  };
+
+  QTest::mouseClick(run, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil(
+      [&runCount, run] { return runCount.load() == 1 && run->isEnabled(); }));
+  auto expectedPlan = bte::strategy::SelectableStrategyPlan{
+      .buy = {.logic = bte::strategy::ConditionLogic::all,
+              .conditions = {expectedCondition, expectedCondition}},
+      .sell = {.logic = bte::strategy::ConditionLogic::all,
+               .conditions = {expectedCondition, expectedCondition}},
+  };
+  {
+    const std::scoped_lock lock{captureMutex};
+    QVERIFY(captured.has_value());
+    QVERIFY(captured->selectableStrategy.has_value());
+    const auto &plan = *captured->selectableStrategy;
+    QCOMPARE(plan.buy.conditions.size(), std::size_t{2});
+    QCOMPARE(plan.sell.conditions.size(), std::size_t{2});
+    for (const auto &condition : plan.buy.conditions) {
+      QVERIFY(conditionMatches(condition));
+    }
+    for (const auto &condition : plan.sell.conditions) {
+      QVERIFY(conditionMatches(condition));
+    }
+    QCOMPARE(bte::strategy::canonicalStrategyHash(captured->selectableStrategy),
+             bte::strategy::canonicalStrategyHash(expectedPlan));
+  }
+
+  for (const auto &row : rows) {
+    auto *secondEnabled = tab.findChild<QCheckBox *>(row.secondEnabled);
+    auto *secondMetric = tab.findChild<QComboBox *>(row.secondMetric);
+    auto *secondThreshold =
+        tab.findChild<QDoubleSpinBox *>(row.secondThreshold);
+    QVERIFY(secondEnabled != nullptr);
+    QVERIFY(secondMetric != nullptr);
+    QVERIFY(secondThreshold != nullptr);
+    secondEnabled->setChecked(false);
+    secondMetric->setCurrentText("Volume");
+    secondThreshold->setValue(99.0);
+  }
+  QTest::mouseClick(run, Qt::LeftButton);
+  QVERIFY(bte::test::waitUntil(
+      [&runCount, run] { return runCount.load() == 2 && run->isEnabled(); }));
+  expectedPlan.buy.conditions.resize(1);
+  expectedPlan.sell.conditions.resize(1);
+  {
+    const std::scoped_lock lock{captureMutex};
+    QVERIFY(captured.has_value());
+    QVERIFY(captured->selectableStrategy.has_value());
+    const auto &plan = *captured->selectableStrategy;
+    QCOMPARE(plan.buy.conditions.size(), std::size_t{1});
+    QCOMPARE(plan.sell.conditions.size(), std::size_t{1});
+    QVERIFY(conditionMatches(plan.buy.conditions.front()));
+    QVERIFY(conditionMatches(plan.sell.conditions.front()));
+    QCOMPARE(bte::strategy::canonicalStrategyHash(captured->selectableStrategy),
+             bte::strategy::canonicalStrategyHash(expectedPlan));
+  }
+}
+
+void BacktestTabTest::
+    selectableConditionFieldsFollowKeyboardOrderWhenEnabled() {
+  bte::frontend::BacktestTab tab{[](bte::bindings::BacktestConfiguration,
+                                    bte::core::CancellationToken) {
+    return bte::core::Result<bte::bindings::BacktestSnapshot>{filledSnapshot()};
+  }};
+  tab.resize(1440, 900);
+  tab.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&tab));
+  auto *strategy = tab.findChild<QComboBox *>("backtestStrategyCombo");
+  QVERIFY(strategy != nullptr);
+  strategy->setCurrentText("Selectable conditions");
+
+  const auto expectedOrder = std::array<QWidget *, 12>{
+      tab.findChild<QComboBox *>("backtestBuyLogicCombo"),
+      tab.findChild<QComboBox *>("backtestBuyMetricCombo"),
+      tab.findChild<QComboBox *>("backtestBuyComparisonCombo"),
+      tab.findChild<QDoubleSpinBox *>("backtestBuyThresholdSpinBox"),
+      tab.findChild<QSpinBox *>("backtestBuyPeriodSpinBox"),
+      tab.findChild<QCheckBox *>("backtestBuySecondEnabledCheckBox"),
+      tab.findChild<QComboBox *>("backtestSellLogicCombo"),
+      tab.findChild<QComboBox *>("backtestSellMetricCombo"),
+      tab.findChild<QComboBox *>("backtestSellComparisonCombo"),
+      tab.findChild<QDoubleSpinBox *>("backtestSellThresholdSpinBox"),
+      tab.findChild<QSpinBox *>("backtestSellPeriodSpinBox"),
+      tab.findChild<QCheckBox *>("backtestSellSecondEnabledCheckBox"),
+  };
+  QVERIFY(std::ranges::all_of(
+      expectedOrder, [](const QWidget *widget) { return widget != nullptr; }));
+  auto *buySecondEnabled = expectedOrder[5];
+  auto *buySecondMetric =
+      tab.findChild<QComboBox *>("backtestBuySecondMetricCombo");
+  auto *buySecondComparison =
+      tab.findChild<QComboBox *>("backtestBuySecondComparisonCombo");
+  auto *buySecondThreshold =
+      tab.findChild<QDoubleSpinBox *>("backtestBuySecondThresholdSpinBox");
+  auto *buySecondPeriod =
+      tab.findChild<QSpinBox *>("backtestBuySecondPeriodSpinBox");
+  QVERIFY(buySecondMetric != nullptr);
+  QVERIFY(buySecondComparison != nullptr);
+  QVERIFY(buySecondThreshold != nullptr);
+  QVERIFY(buySecondPeriod != nullptr);
+  QVERIFY(!buySecondMetric->isEnabled());
+  QVERIFY(!buySecondComparison->isEnabled());
+  QVERIFY(!buySecondThreshold->isEnabled());
+  QVERIFY(!buySecondPeriod->isEnabled());
+
+  const auto focusBelongsTo = [](QWidget *focus, QWidget *expected) {
+    while (focus != nullptr && focus != expected) {
+      focus = focus->parentWidget();
+    }
+    return focus == expected;
+  };
+  expectedOrder.front()->setFocus();
+  auto *focus = QApplication::focusWidget();
+  QVERIFY(focusBelongsTo(focus, expectedOrder.front()));
+  for (std::size_t index = 1; index < expectedOrder.size(); ++index) {
+    QTest::keyClick(focus, Qt::Key_Tab);
+    focus = QApplication::focusWidget();
+    QVERIFY(focus != nullptr);
+    QVERIFY2(
+        focusBelongsTo(focus, expectedOrder[index]),
+        qPrintable(QString{"Unexpected focus after condition field %1"}.arg(
+            index - 1)));
+  }
+
+  buySecondEnabled->setFocus();
+  QTest::keyClick(buySecondEnabled, Qt::Key_Space);
+  QVERIFY(buySecondMetric->isEnabled());
+  focus = buySecondEnabled;
+  const auto secondRowOrder = std::array<QWidget *, 5>{
+      buySecondMetric, buySecondComparison, buySecondThreshold, buySecondPeriod,
+      expectedOrder[6]};
+  for (auto *expected : secondRowOrder) {
+    QTest::keyClick(focus, Qt::Key_Tab);
+    focus = QApplication::focusWidget();
+    QVERIFY(focus != nullptr);
+    QVERIFY(focusBelongsTo(focus, expected));
   }
 }
 
@@ -2658,7 +3739,7 @@ void BacktestTabTest::selectableControlsPresentNoSignalAndSellFill() {
       tab.findChild<QDoubleSpinBox *>("backtestSellSecondThresholdSpinBox");
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
   auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
-  auto *trades = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *trades = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(strategy != nullptr);
   QVERIFY(sellSecond != nullptr);
   QVERIFY(sellLogic != nullptr);
@@ -2703,9 +3784,10 @@ void BacktestTabTest::selectableControlsPresentNoSignalAndSellFill() {
   }
 
   QTest::mouseClick(run, Qt::LeftButton);
-  QVERIFY(bte::test::waitUntil([&trades] { return trades->rowCount() == 1; }));
-  QCOMPARE(trades->rowCount(), 1);
-  QCOMPARE(trades->item(0, 1)->text(), QString{"Sell"});
+  QVERIFY(bte::test::waitUntil(
+      [&trades] { return trades->model()->rowCount() == 1; }));
+  QCOMPARE(trades->model()->rowCount(), 1);
+  QCOMPARE(trades->model()->index(0, 1).data().toString(), QString{"Sell"});
 }
 
 void BacktestTabTest::
@@ -2719,7 +3801,7 @@ void BacktestTabTest::
   auto *summary = tab.findChild<QGroupBox *>("backtestSummaryBox");
   auto *diagnosticsBox = tab.findChild<QGroupBox *>("backtestDiagnosticsBox");
   auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
-  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *tradeLog = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(run != nullptr);
   QVERIFY(cancel != nullptr);
   QVERIFY(save != nullptr);
@@ -2759,7 +3841,7 @@ void BacktestTabTest::backtestRunningStateEmphasizesCancellation() {
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
   auto *cancel = tab.findChild<QPushButton *>("backtestCancelOperationButton");
   auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
-  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *tradeLog = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(run != nullptr);
   QVERIFY(cancel != nullptr);
   QVERIFY(emptyState != nullptr);
@@ -2794,7 +3876,7 @@ void BacktestTabTest::failedBacktestRevealsCompactDiagnostics() {
       tab.findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
   auto *summary = tab.findChild<QGroupBox *>("backtestSummaryBox");
   auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
-  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *tradeLog = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(run != nullptr);
   QVERIFY(status != nullptr);
   QVERIFY(diagnosticsBox != nullptr);
@@ -2850,7 +3932,7 @@ void BacktestTabTest::completedBacktestEmphasizesResultAndFinancialSummary() {
   auto *diagnostics =
       tab.findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
   auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
-  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *tradeLog = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(run != nullptr);
   QVERIFY(save != nullptr);
   QVERIFY(saveAndReplay != nullptr);
@@ -2927,7 +4009,7 @@ void BacktestTabTest::completedBacktestWithoutFillsShowsCompactEmptyState() {
   auto *summary = tab.findChild<QGroupBox *>("backtestSummaryBox");
   auto *diagnosticsBox = tab.findChild<QGroupBox *>("backtestDiagnosticsBox");
   auto *emptyState = tab.findChild<QLabel *>("backtestTradeLogEmptyStateLabel");
-  auto *tradeLog = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *tradeLog = tab.findChild<QTableView *>("backtestTradeLogTable");
   QVERIFY(run != nullptr);
   QVERIFY(save != nullptr);
   QVERIFY(saveAndReplay != nullptr);
@@ -2953,9 +4035,11 @@ void BacktestTabTest::completedBacktestWithoutFillsShowsCompactEmptyState() {
   QCOMPARE(run->property("actionEmphasis").toString(), QString{"primary"});
 }
 
-#if defined(BTE_TEST_MANAGED_RUNTIME_PROFILE_PATH) &&                          \
-    defined(BTE_PYTHON_WORKER_BOOTSTRAP_PATH)
 void BacktestTabTest::managedPythonRunCanBeSavedAndReplayedThroughTheGui() {
+#if !defined(BTE_TEST_MANAGED_RUNTIME_PROFILE_PATH) ||                         \
+    !defined(BTE_PYTHON_WORKER_BOOTSTRAP_PATH)
+  QSKIP("Managed Python runtime is only available in the managed profile.");
+#else
   QTemporaryDir directory;
   QVERIFY(directory.isValid());
   const auto root = std::filesystem::path{directory.path().toStdString()};
@@ -3044,7 +4128,7 @@ def create_strategy(params):
   auto *run = tab.findChild<QPushButton *>("backtestRunButton");
   auto *saveAndReplay =
       tab.findChild<QPushButton *>("backtestSaveAndReplayButton");
-  auto *trades = tab.findChild<QTableWidget *>("backtestTradeLogTable");
+  auto *trades = tab.findChild<QTableView *>("backtestTradeLogTable");
   auto *status = tab.findChild<QLabel *>("backtestStatusLabel");
   QVERIFY(start != nullptr);
   QVERIFY(end != nullptr);
@@ -3081,10 +4165,11 @@ def create_strategy(params):
                std::chrono::milliseconds{75'000}),
            qPrintable(status->text()));
   QVERIFY2(saveAndReplay->isEnabled(), qPrintable(status->text()));
-  QVERIFY2(bte::test::waitUntil([trades] { return trades->rowCount() == 1; },
-                                std::chrono::milliseconds{5'000}),
+  QVERIFY2(bte::test::waitUntil(
+               [trades] { return trades->model()->rowCount() == 1; },
+               std::chrono::milliseconds{5'000}),
            qPrintable(status->text()));
-  QCOMPARE(trades->item(0, 1)->text(), QString{"Buy"});
+  QCOMPARE(trades->model()->index(0, 1).data().toString(), QString{"Buy"});
   QTest::mouseClick(saveAndReplay, Qt::LeftButton);
   QVERIFY2(bte::test::waitUntil([&opened] { return opened.count() == 1; },
                                 std::chrono::milliseconds{10'000}),
@@ -3097,8 +4182,8 @@ def create_strategy(params):
   QCOMPARE(replay->current()->fills.size(), 1U);
   QVERIFY(replay->current()->fills.front().isBuy);
   QCOMPARE(replay->current()->fills.front().quantityShares, 2);
-}
 #endif
+}
 
 } // namespace
 

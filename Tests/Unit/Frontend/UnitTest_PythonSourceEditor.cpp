@@ -1,16 +1,20 @@
 #include "PythonSourceEditor.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QColor>
 #include <QFont>
 #include <QImage>
+#include <QInputDialog>
 #include <QRect>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QTest>
 #include <QTextBlock>
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QTextLayout>
+#include <QTimer>
 #include <QWidget>
 
 #include <optional>
@@ -32,9 +36,105 @@ class PythonSourceEditorTest final : public QObject {
   Q_OBJECT
 
 private slots:
+  void findAndClipboardShortcuts();
   void lineNumberGutterTracksDocument();
   void pythonTokensReceiveReadableFormattingWithoutChangingSource();
+  void tabInsertsPythonIndentation();
+  void tabIndentsSelectedLines();
+  void backtabUnindentsSelectedLines();
+  void indentationKeysDoNotChangeReadOnlySource();
 };
+
+void PythonSourceEditorTest::findAndClipboardShortcuts() {
+  bte::frontend::internal::PythonSourceEditor editor;
+  editor.setPlainText("alpha beta beta");
+  editor.show();
+  editor.setFocus();
+  QVERIFY(QTest::qWaitForWindowExposed(&editor));
+  QTimer::singleShot(0, &editor, [] {
+    if (auto *dialog =
+            qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+      dialog->setTextValue("beta");
+      dialog->accept();
+    }
+  });
+  QTest::keyClick(&editor, Qt::Key_F, Qt::MetaModifier);
+  QCOMPARE(editor.textCursor().selectedText(), QString{"beta"});
+  QCOMPARE(editor.textCursor().selectionStart(), 6);
+  QTest::keyClick(&editor, Qt::Key_F3);
+  QCOMPARE(editor.textCursor().selectionStart(), 11);
+  QTest::keyClick(&editor, Qt::Key_F3);
+  QCOMPARE(editor.textCursor().selectionStart(), 6);
+  QTest::keyClick(&editor, Qt::Key_C, Qt::MetaModifier);
+  QCOMPARE(QApplication::clipboard()->text(), QString{"beta"});
+  editor.moveCursor(QTextCursor::End);
+  QTest::keyClick(&editor, Qt::Key_V, Qt::MetaModifier);
+  QCOMPARE(editor.toPlainText(), QString{"alpha beta betabeta"});
+
+  editor.setPlainText("nothing here");
+  editor.moveCursor(QTextCursor::End);
+  QTest::keyClick(&editor, Qt::Key_F3);
+  QCOMPARE(editor.textCursor().position(), 12);
+  auto *findShortcut = editor.findChild<QShortcut *>();
+  QVERIFY(findShortcut != nullptr);
+  QTimer::singleShot(0, &editor, [] {
+    if (auto *dialog =
+            qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+      dialog->reject();
+    }
+  });
+  findShortcut->activated();
+  QCOMPARE(editor.toPlainText(), QString{"nothing here"});
+  editor.setReadOnly(true);
+  QTest::keyClick(&editor, Qt::Key_V, Qt::MetaModifier);
+  QCOMPARE(editor.toPlainText(), QString{"nothing here"});
+}
+
+void PythonSourceEditorTest::tabInsertsPythonIndentation() {
+  bte::frontend::internal::PythonSourceEditor editor;
+  editor.show();
+  editor.setFocus();
+  QTest::keyClick(&editor, Qt::Key_Tab);
+  QCOMPARE(editor.toPlainText(), QString{"    "});
+}
+
+void PythonSourceEditorTest::tabIndentsSelectedLines() {
+  bte::frontend::internal::PythonSourceEditor editor;
+  editor.setPlainText("first\nsecond\n");
+  auto cursor = editor.textCursor();
+  cursor.setPosition(1);
+  cursor.setPosition(9, QTextCursor::KeepAnchor);
+  editor.setTextCursor(cursor);
+  QTest::keyClick(&editor, Qt::Key_Tab);
+  QCOMPARE(editor.toPlainText(), QString{"    first\n    second\n"});
+  QVERIFY(editor.textCursor().hasSelection());
+  QTest::keyClick(&editor, Qt::Key_Backtab);
+  QCOMPARE(editor.toPlainText(), QString{"first\nsecond\n"});
+  editor.undo();
+  QCOMPARE(editor.toPlainText(), QString{"    first\n    second\n"});
+  editor.undo();
+  QCOMPARE(editor.toPlainText(), QString{"first\nsecond\n"});
+}
+
+void PythonSourceEditorTest::backtabUnindentsSelectedLines() {
+  bte::frontend::internal::PythonSourceEditor editor;
+  editor.setPlainText("    first\n  second\nthird\n");
+  editor.selectAll();
+  QTest::keyClick(&editor, Qt::Key_Backtab);
+  QCOMPARE(editor.toPlainText(), QString{"first\nsecond\nthird\n"});
+  editor.undo();
+  QCOMPARE(editor.toPlainText(), QString{"    first\n  second\nthird\n"});
+}
+
+void PythonSourceEditorTest::indentationKeysDoNotChangeReadOnlySource() {
+  bte::frontend::internal::PythonSourceEditor editor;
+  editor.setPlainText("    source\n");
+  editor.setReadOnly(true);
+  editor.selectAll();
+  QTest::keyClick(&editor, Qt::Key_Tab);
+  QTest::keyClick(&editor, Qt::Key_Backtab);
+  QCOMPARE(editor.toPlainText(), QString{"    source\n"});
+}
 
 void PythonSourceEditorTest::lineNumberGutterTracksDocument() {
   bte::frontend::internal::PythonSourceEditor editor;

@@ -2,6 +2,7 @@
 
 #include "WaitUntil.h"
 
+#include <QAccessible>
 #include <QCandlestickSeries>
 #include <QCandlestickSet>
 #include <QChart>
@@ -18,16 +19,25 @@
 #include <QGraphicsScene>
 #include <QGraphicsSimpleTextItem>
 #include <QImage>
+#include <QLabel>
 #include <QLayout>
+#include <QLegend>
 #include <QLineSeries>
+#include <QList>
+#include <QMap>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPoint>
 #include <QScatterSeries>
+#include <QScopeGuard>
+#include <QSettings>
 #include <QSignalSpy>
+#include <QSplitter>
 #include <QTest>
 #include <QTimeZone>
 #include <QValueAxis>
+#include <QVariant>
 #include <QWheelEvent>
 #include <QtGlobal>
 
@@ -108,10 +118,20 @@ class QtChartsCandlestickViewTest final : public QObject {
 
 private slots:
   void emptyWindowRendersSafely();
+  void chartLegendAndAxisTitleUseReadableTextColors();
+  void accessibleDescriptionTracksReachedBarAndMixedFills();
+  void blindDateMaskUsesRelativeDayAndBarLabels();
+  void protectivePriceSeriesAreOptionalAndUseRequestedLevels();
+  void indicatorSeriesOverlayAndOscillatorPanesCanBeUpdatedAndRemoved();
+  void oscillatorRangeIgnoresUnseenPointsAndExpandsForVisiblePoints();
+  void oscillatorPaneResizeRestoresSavedRatio();
+  void draggingProtectionSnapsAndEmitsOnlyAfterRelease();
+  void emptyChartGuidesTheUserUntilTheFirstReachedBar();
   void tinyLayoutHidesPreviouslyVisibleVolumeBarsSafely();
   void setBarWindowReplacesCandles();
   void literalBarsPreserveEveryOhlcvFieldAndTimestamp();
   void longRangeDoesNotTruncateCandles();
+  void largeChartRendersViewportAndKeepsEarlierHistoryReachable();
   void missingHoursKeepObservedCandlesEvenlySpaced();
   void axesScaleOnlyVisiblePriceAndVolume();
   void flatPriceAndZeroVolumeKeepFiniteIndependentScales();
@@ -152,6 +172,266 @@ private slots:
   void resizingKeepsPriceAndVolumeTimestampsAligned();
   void dailyTimeframeUsesDateTicksAndKeepsVolumeAligned();
 };
+
+void QtChartsCandlestickViewTest::blindDateMaskUsesRelativeDayAndBarLabels() {
+  bte::frontend::QtChartsCandlestickView view;
+  const std::array bars{makeBar(1, 9.0, 10.0), makeBar(2, 10.0, 11.0),
+                        makeBar(3, 11.0, 12.0)};
+  view.setBarWindow(bars);
+  view.setReachedBarCount(bars.size());
+  view.setBlindDateMask(true, 1U);
+
+  QVERIFY(view.accessibleDescription().contains("Day 1"));
+  QVERIFY(view.accessibleDescription().contains("bar 2"));
+  QVERIFY(!view.accessibleDescription().contains("2024-01-03"));
+
+  view.setBlindDateMask(false);
+  QVERIFY(view.accessibleDescription().contains("2024-01-03"));
+}
+
+void QtChartsCandlestickViewTest::
+    protectivePriceSeriesAreOptionalAndUseRequestedLevels() {
+  bte::frontend::QtChartsCandlestickView view;
+  const std::array bars{makeBar(2, 100.0, 102.0), makeBar(3, 102.0, 104.0)};
+  view.resize(1100, 700);
+  view.setBarWindow(bars);
+  view.setReachedBarCount(bars.size());
+  view.show();
+  QCoreApplication::processEvents();
+
+  auto *price = chartViewport(view);
+  auto *stop = price->chart()->findChild<QLineSeries *>("tradingStopLossLine");
+  auto *target =
+      price->chart()->findChild<QLineSeries *>("tradingTakeProfitLine");
+  QVERIFY(stop != nullptr);
+  QVERIFY(target != nullptr);
+  QVERIFY(!stop->isVisible());
+  QVERIFY(!target->isVisible());
+
+  view.setProtectionPrices(90.5, 110.25);
+  QCOMPARE(stop->count(), 2);
+  QCOMPARE(target->count(), 2);
+  QCOMPARE(stop->points().front().y(), 90.5);
+  QCOMPARE(target->points().front().y(), 110.25);
+  QVERIFY(stop->isVisible());
+  QVERIFY(target->isVisible());
+  auto *axis = qobject_cast<QValueAxis *>(
+      price->chart()->axes(Qt::Vertical, stop).front());
+  QVERIFY(axis != nullptr);
+  QVERIFY(axis->min() < 90.5);
+  QVERIFY(axis->max() > 110.25);
+
+  view.setProtectionPrices(std::nullopt, std::nullopt);
+  QVERIFY(axis->min() > 90.5);
+  QVERIFY(axis->max() < 110.25);
+  QVERIFY(stop->points().empty());
+  QVERIFY(target->points().empty());
+  QVERIFY(!stop->isVisible());
+  QVERIFY(!target->isVisible());
+}
+
+void QtChartsCandlestickViewTest::
+    indicatorSeriesOverlayAndOscillatorPanesCanBeUpdatedAndRemoved() {
+  bte::frontend::QtChartsCandlestickView view;
+  const std::array bars{makeBar(2, 100.0, 102.0), makeBar(3, 102.0, 104.0)};
+  view.resize(1100, 700);
+  view.setBarWindow(bars);
+  view.setReachedBarCount(1U);
+  const std::array overlay{QPointF{0.0, 101.0}};
+  const std::array oscillator{QPointF{0.0, 45.0}};
+  view.setIndicatorSeries("sma20", "price", "SMA 20", overlay);
+  view.appendIndicatorPoint("missing", QPointF{0.0, 10.0});
+  view.setIndicatorSeries("rsi14", "RSI", "RSI 14", oscillator,
+                          std::pair{0.0, 100.0});
+  const auto *splitter = view.findChild<QSplitter *>("replayChartPaneSplitter");
+  QVERIFY(splitter != nullptr);
+  QCOMPARE(splitter->count(), 3);
+  auto *price = chartViewport(view);
+  QTest::keyClick(price, Qt::Key_Space);
+  auto *sma = price->chart()->findChild<QLineSeries *>("sma20");
+  QVERIFY(sma != nullptr);
+  QCOMPARE(sma->count(), 1);
+  auto paneViews = view.findChildren<QChartView *>();
+  auto pane = std::find_if(paneViews.begin(), paneViews.end(),
+                           [](const auto *candidate) {
+                             return candidate->chart()->title() == "RSI";
+                           });
+  QVERIFY(pane != paneViews.end());
+  auto *rsi = (*pane)->chart()->findChild<QLineSeries *>("rsi14");
+  QVERIFY(rsi != nullptr);
+  QCOMPARE(rsi->count(), 1);
+  view.appendIndicatorPoint("rsi14", QPointF{3'600'000.0, 55.0});
+  QCOMPARE(rsi->count(), 2);
+
+  view.removeIndicatorSeries("rsi14");
+  paneViews = view.findChildren<QChartView *>();
+  QVERIFY(std::none_of(paneViews.begin(), paneViews.end(),
+                       [](const auto *candidate) {
+                         return candidate->chart()->title() == "RSI";
+                       }));
+  view.setBarWindow(bars);
+  QVERIFY(price->chart()->findChild<QLineSeries *>("sma20") == nullptr);
+}
+
+void QtChartsCandlestickViewTest::
+    oscillatorRangeIgnoresUnseenPointsAndExpandsForVisiblePoints() {
+  bte::frontend::QtChartsCandlestickView view;
+  const std::array bars{makeBar(2, 100.0, 102.0), makeBar(3, 102.0, 104.0)};
+  view.setBarWindow(bars);
+  view.setReachedBarCount(bars.size());
+  view.setIndicatorSeries("macd", "MACD", "MACD",
+                          std::array{QPointF{0.0, 1.0}});
+  auto *pane = view.findChild<QChartView *>("tradingIndicatorPaneMACD");
+  QVERIFY(pane != nullptr);
+  auto *x =
+      qobject_cast<QValueAxis *>(pane->chart()->axes(Qt::Horizontal).front());
+  auto *y =
+      qobject_cast<QValueAxis *>(pane->chart()->axes(Qt::Vertical).front());
+  QVERIFY(x && y);
+  const auto visible = (x->min() + x->max()) / 2.0;
+  const auto originalMaximum = y->max();
+  view.appendIndicatorPoint("macd", {x->max() + 3'600'000.0, 100.0});
+  QCOMPARE(y->max(), originalMaximum);
+  view.appendIndicatorPoint("macd", {visible, 12.0});
+  QVERIFY(y->max() > 12.0);
+  QVERIFY(y->max() < 100.0);
+  view.appendIndicatorPoint("macd", {visible, -7.0});
+  QVERIFY(y->min() < -7.0);
+  const auto expandedMaximum = y->max();
+  view.appendIndicatorPoint("macd", {visible, 3.0});
+  QCOMPARE(y->max(), expandedMaximum);
+}
+
+void QtChartsCandlestickViewTest::oscillatorPaneResizeRestoresSavedRatio() {
+  const auto previousOrganization = QCoreApplication::organizationName();
+  QCoreApplication::setOrganizationName("StockBacktesterChartPaneTest");
+  const auto restoreOrganization = qScopeGuard(
+      [&] { QCoreApplication::setOrganizationName(previousOrganization); });
+  const std::array bars{makeBar(2, 100.0, 102.0), makeBar(3, 102.0, 104.0)};
+  const auto setup = [&bars](bte::frontend::QtChartsCandlestickView &view) {
+    view.resize(1100, 800);
+    view.setBarWindow(bars);
+    view.setReachedBarCount(bars.size());
+    view.setIndicatorSeries("macd", "MACD", "MACD",
+                            std::array{QPointF{0.0, 1.0}});
+    view.show();
+    QCoreApplication::processEvents();
+    return view.findChild<QSplitter *>("replayChartPaneSplitter");
+  };
+  QSettings settings;
+  const QString group{"Trading/ChartPaneSizes"};
+  settings.beginGroup(group);
+  const auto previousKeys = settings.allKeys();
+  QMap<QString, QVariant> previousValues;
+  for (const auto &key : previousKeys) {
+    previousValues.insert(key, settings.value(key));
+  }
+  settings.remove(QString{});
+  settings.endGroup();
+  const auto restore = qScopeGuard([&] {
+    settings.beginGroup(group);
+    settings.remove(QString{});
+    for (auto it = previousValues.cbegin(); it != previousValues.cend(); ++it) {
+      settings.setValue(it.key(), it.value());
+    }
+    settings.endGroup();
+  });
+  bte::frontend::QtChartsCandlestickView original;
+  auto *splitter = setup(original);
+  QVERIFY(splitter && splitter->count() == 3);
+  const auto before = splitter->sizes();
+  // Exercise the persistence connection without relying on the offscreen
+  // platform's native mouse delivery to emit splitterMoved.
+  auto requested = before;
+  requested[0] -= 55;
+  requested[1] += 55;
+  splitter->setSizes(requested);
+  QVERIFY(QMetaObject::invokeMethod(splitter, "splitterMoved",
+                                    Qt::DirectConnection, Q_ARG(int, 0),
+                                    Q_ARG(int, 1)));
+  const auto savedSizes = splitter->sizes();
+  settings.sync();
+  QCOMPARE(settings.status(), QSettings::NoError);
+  for (int index = 0; index < savedSizes.size(); ++index) {
+    const auto key =
+        QString{"%1/%2"}.arg(group, splitter->widget(index)->objectName());
+    QVERIFY(settings.contains(key));
+    QCOMPARE(settings.value(key).toInt(), savedSizes.at(index));
+  }
+  QCoreApplication::processEvents();
+  const auto resized = splitter->sizes();
+  QVERIFY(resized.at(1) > before.at(1));
+  bte::frontend::QtChartsCandlestickView reopened;
+  auto *restored = setup(reopened);
+  QVERIFY(restored && restored->count() == 3);
+  const auto fraction = [](const QList<int> &sizes) {
+    const auto total = sizes.at(0) + sizes.at(1) + sizes.at(2);
+    return static_cast<double>(sizes.at(1)) / static_cast<double>(total);
+  };
+  QVERIFY2(bte::test::waitUntil([&] {
+             return std::abs(fraction(restored->sizes()) - fraction(resized)) <
+                    0.01;
+           }),
+           qPrintable(QString{"resized=%1, restored=%2"}
+                          .arg(fraction(resized))
+                          .arg(fraction(restored->sizes()))));
+}
+
+void QtChartsCandlestickViewTest::
+    draggingProtectionSnapsAndEmitsOnlyAfterRelease() {
+  bte::frontend::QtChartsCandlestickView view;
+  const std::array bars{makeBar(2, 100.0, 102.0), makeBar(3, 102.0, 104.0)};
+  view.resize(1100, 700);
+  view.setBarWindow(bars);
+  view.setReachedBarCount(bars.size());
+  view.setProtectionPrices(99.0, 110.0);
+  view.setIndicatorSeries("macd", "MACD", "MACD",
+                          std::array{QPointF{0.0, 1.0}});
+  view.show();
+  QCoreApplication::processEvents();
+
+  auto *price = chartViewport(view);
+  auto *stop = price->chart()->findChild<QLineSeries *>("tradingStopLossLine");
+  QVERIFY(stop != nullptr);
+  QSignalSpy dragStarted{
+      &view, &bte::frontend::QtChartsCandlestickView::protectionDragStarted};
+  QSignalSpy dropped{
+      &view, &bte::frontend::QtChartsCandlestickView::protectionPriceDropped};
+  QTest::mouseClick(price->viewport(), Qt::LeftButton, {}, QPoint{1, 1});
+  QVERIFY(dragStarted.isEmpty());
+  const auto chartPosition =
+      price->chart()->mapToPosition({stop->points().front().x(), 99.0}, stop);
+  const auto viewportPosition =
+      price->mapFromScene(price->chart()->mapToScene(chartPosition));
+  const auto previewPosition = viewportPosition + QPoint{0, -20};
+  QTest::mousePress(price->viewport(), Qt::LeftButton, {}, viewportPosition);
+  QTest::mouseMove(price->viewport(), previewPosition);
+  QVERIFY(stop->points().front().y() > 99.0);
+  QTest::keyClick(price, Qt::Key_Escape);
+  QTest::mouseRelease(price->viewport(), Qt::LeftButton, {}, previewPosition);
+  QCOMPARE(stop->points().front().y(), 99.0);
+  QVERIFY(dropped.isEmpty());
+
+  QTest::mousePress(price->viewport(), Qt::LeftButton, {}, viewportPosition);
+  QTest::mouseMove(price->viewport(), previewPosition);
+  QTest::mouseMove(price->viewport(), QPoint{1, 1});
+  QTest::mouseRelease(price->viewport(), Qt::LeftButton, {}, QPoint{1, 1});
+  QCOMPARE(stop->points().front().y(), 99.0);
+  QVERIFY(dropped.isEmpty());
+
+  QTest::mousePress(price->viewport(), Qt::LeftButton, {}, viewportPosition);
+  QTest::mouseMove(price->viewport(), viewportPosition + QPoint{0, -20});
+  QVERIFY(dropped.isEmpty());
+  QTest::mouseRelease(price->viewport(), Qt::LeftButton, {},
+                      viewportPosition + QPoint{0, -20});
+  QCOMPARE(dragStarted.size(), 3);
+  QCOMPARE(dropped.size(), 1);
+  QCOMPARE(dropped.front().front().toBool(), true);
+  const auto priceAfterDrag = dropped.front().at(1).toDouble();
+  QVERIFY(priceAfterDrag > 99.0);
+  QVERIFY(std::abs(priceAfterDrag * 100.0 -
+                   std::nearbyint(priceAfterDrag * 100.0)) < 0.000001);
+}
 
 void QtChartsCandlestickViewTest::oneBarHourlyTicksIncludeUtcHour() {
   bte::frontend::QtChartsCandlestickView view;
@@ -408,6 +688,99 @@ void QtChartsCandlestickViewTest::emptyWindowRendersSafely() {
 
   QCOMPARE(view.candleCount(), 0U);
   QCOMPARE(view.volumePointCount(), 0U);
+}
+
+void QtChartsCandlestickViewTest::
+    chartLegendAndAxisTitleUseReadableTextColors() {
+  bte::frontend::QtChartsCandlestickView view;
+  auto *chart = chartViewport(view)->chart();
+  const auto *priceAxis =
+      qobject_cast<QValueAxis *>(chart->axes(Qt::Vertical).front());
+  const QColor expectedTextColor{198, 220, 239};
+
+  QVERIFY(priceAxis != nullptr);
+  QCOMPARE(chart->legend()->labelColor(), expectedTextColor);
+  QCOMPARE(priceAxis->titleBrush().color(), expectedTextColor);
+}
+
+void QtChartsCandlestickViewTest::
+    accessibleDescriptionTracksReachedBarAndMixedFills() {
+  bte::frontend::QtChartsCandlestickView view;
+  auto *summaryLabel = view.findChild<QLabel *>("replayChartSummaryLabel");
+  QVERIFY(summaryLabel != nullptr);
+  QVERIFY(summaryLabel->isHidden());
+  QVERIFY(view.accessibleDescription().contains("No candles are loaded"));
+  QVERIFY(view.accessibleDescription().contains("Show replay setup"));
+
+  const std::array bars{makeBar(1, 100.0, 102.0), makeBar(2, 102.0, 101.0),
+                        makeBar(3, 101.0, 104.0)};
+  view.setBarWindow(bars);
+  auto description = view.accessibleDescription();
+  QVERIFY(description.contains("Latest reached bar:"));
+  QVERIFY(description.contains("3 reached bars"));
+  QVERIFY(description.contains("2024-01-03 00:00 UTC"));
+  QVERIFY(description.contains("Open 101.00 USD"));
+  QVERIFY(description.contains("high 106.00 USD"));
+  QVERIFY(description.contains("low 99.00 USD"));
+  QVERIFY(description.contains("close 104.00 USD"));
+  QVERIFY(description.contains("volume 1000000 shares"));
+  QVERIFY(description.contains("Reached bars contain no buy or sell fills"));
+  QVERIFY(!summaryLabel->isHidden());
+  QCOMPARE(summaryLabel->text(), description);
+  QCOMPARE(summaryLabel->accessibleName(), QString{"Replay chart summary"});
+  auto *accessibleSummary = QAccessible::queryAccessibleInterface(summaryLabel);
+  QVERIFY(accessibleSummary != nullptr);
+  QCOMPARE(accessibleSummary->text(QAccessible::Name),
+           QString{"Replay chart summary"});
+  QCOMPARE(accessibleSummary->text(QAccessible::Description), description);
+
+  auto *chartViewport = view.findChild<QChartView *>("replayChartView");
+  QVERIFY(chartViewport != nullptr);
+  auto *accessibleChart = QAccessible::queryAccessibleInterface(chartViewport);
+  QVERIFY(accessibleChart != nullptr);
+  QCOMPARE(accessibleChart->text(QAccessible::Name),
+           QString{"K-line chart viewport"});
+  QCOMPARE(accessibleChart->text(QAccessible::Description), description);
+  QVERIFY(accessibleChart->role() != QAccessible::NoRole);
+  QVERIFY(accessibleChart->state().focusable);
+
+  const std::array markers{
+      bte::frontend::ChartMarker{
+          .timestamp = makeTimestamp(2), .price = 101.0, .isBuy = true},
+      bte::frontend::ChartMarker{
+          .timestamp = makeTimestamp(3), .price = 104.0, .isBuy = false},
+  };
+  view.setMarkers(markers);
+  description = view.accessibleDescription();
+  QVERIFY(description.contains("1 buy fill"));
+  QVERIFY(description.contains("1 sell fill"));
+  QVERIFY(
+      description.contains("Reached bars contain 1 buy fill and 1 sell fill."));
+  QCOMPARE(summaryLabel->text(), description);
+}
+
+void QtChartsCandlestickViewTest::
+    emptyChartGuidesTheUserUntilTheFirstReachedBar() {
+  bte::frontend::QtChartsCandlestickView view;
+  auto *chartCanvas = view.findChild<QWidget *>("replayChartCanvas");
+  auto *emptyState = view.findChild<QLabel *>("replayChartEmptyStateLabel");
+  auto *volumeView = view.findChild<QChartView *>("replayVolumeChartView");
+  QVERIFY(chartCanvas != nullptr);
+  QCOMPARE(chartCanvas->accessibleName(), QString{"Replay chart canvas"});
+  QVERIFY2(emptyState != nullptr, "The empty chart needs an actionable prompt");
+  QVERIFY(volumeView != nullptr);
+  QVERIFY(!emptyState->isHidden());
+  QVERIFY(volumeView->isHidden());
+  QVERIFY(emptyState->text().contains("Show replay setup"));
+  QVERIFY(emptyState->text().contains("preview"));
+  QVERIFY(view.accessibleDescription().contains("No candles are loaded"));
+
+  const std::array bars{makeBar(1, 100.0, 102.0)};
+  view.setBarWindow(bars);
+
+  QVERIFY(emptyState->isHidden());
+  QVERIFY(!volumeView->isHidden());
+  QVERIFY(view.accessibleDescription().contains("Latest reached bar:"));
 }
 
 void QtChartsCandlestickViewTest::
@@ -672,9 +1045,6 @@ void QtChartsCandlestickViewTest::longRangeDoesNotTruncateCandles() {
   qInfo("23,777-candle chart load: %lld ms", timer.elapsed());
   QCOMPARE(view.candleCount(), static_cast<std::size_t>(candleCount));
   QCOMPARE(view.volumePointCount(), static_cast<std::size_t>(candleCount));
-  const auto visible = view.visibleSlots();
-  QCOMPARE(visible.end, static_cast<std::size_t>(candleCount));
-  QVERIFY(visible.first > static_cast<std::size_t>(candleCount - 150));
   view.show();
   QVERIFY(QTest::qWaitForWindowExposed(&view));
   QCoreApplication::processEvents();
@@ -682,6 +1052,16 @@ void QtChartsCandlestickViewTest::longRangeDoesNotTruncateCandles() {
   auto *series =
       qobject_cast<QCandlestickSeries *>(price->chart()->series().front());
   QVERIFY(series != nullptr);
+  QVERIFY(bte::test::waitUntil([&] {
+    const auto current = view.visibleSlots();
+    return static_cast<std::size_t>(series->count()) ==
+           current.end - current.first;
+  }));
+  const auto visible = view.visibleSlots();
+  QCOMPARE(visible.end, static_cast<std::size_t>(candleCount));
+  QVERIFY(visible.first > static_cast<std::size_t>(candleCount - 150));
+  QCOMPARE(static_cast<std::size_t>(series->count()),
+           visible.end - visible.first);
   const auto sets = series->sets();
   QCOMPARE(sets.size(), static_cast<qsizetype>(visible.end - visible.first));
   const auto *penultimate = sets.at(sets.size() - 2);
@@ -716,6 +1096,85 @@ void QtChartsCandlestickViewTest::longRangeDoesNotTruncateCandles() {
   view.setMarkers(markers);
   qInfo("5,261-marker chart load: %lld ms", timer.elapsed());
   QCOMPARE(view.markerCount(), markers.size());
+}
+
+void QtChartsCandlestickViewTest::
+    largeChartRendersViewportAndKeepsEarlierHistoryReachable() {
+  constexpr auto candleCount = 5'000;
+  std::vector<bte::core::Bar> bars;
+  bars.reserve(candleCount);
+  const auto start = makeTimestamp(1);
+  for (auto index = 0; index < candleCount; ++index) {
+    const auto open = 100.0 + static_cast<double>(index % 17);
+    bars.push_back({.ts = start + std::chrono::hours{index},
+                    .open = open,
+                    .high = open + 2.0,
+                    .low = open - 1.0,
+                    .close = open + 1.0,
+                    .volume = 1'000'000.0 + index});
+  }
+  bte::frontend::QtChartsCandlestickView view;
+  view.resize(900, 600);
+  view.setBarWindow(bars);
+  view.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&view));
+  QCoreApplication::processEvents();
+
+  QCOMPARE(view.candleCount(), candleCount);
+  QCOMPARE(view.volumePointCount(), candleCount);
+  const auto tail = view.visibleSlots();
+  QCOMPARE(tail.end, candleCount);
+  auto *price = chartViewport(view);
+  auto *candles =
+      qobject_cast<QCandlestickSeries *>(price->chart()->series().front());
+  QVERIFY(candles != nullptr);
+  QVERIFY(static_cast<std::size_t>(candles->count()) < candleCount);
+  QCOMPARE(candles->sets().front()->timestamp(),
+           static_cast<qreal>(tail.first) * 3'600'000.0);
+  auto *volume = view.findChild<QChartView *>("replayVolumeChartView");
+  QVERIFY(volume != nullptr);
+  auto *shares = qobject_cast<QLineSeries *>(volume->chart()->series().front());
+  QVERIFY(shares != nullptr);
+  QCOMPARE(shares->count(), candles->count());
+
+  constexpr auto earlierIndex = candleCount - 80;
+  const auto earlier = bars.at(earlierIndex);
+  const auto latest = bars.back();
+  const std::array markers{
+      bte::frontend::ChartMarker{.timestamp = earlier.ts,
+                                 .price = earlier.close,
+                                 .isBuy = true,
+                                 .candleTimestamp = earlier.ts},
+      bte::frontend::ChartMarker{.timestamp = latest.ts,
+                                 .price = latest.close,
+                                 .isBuy = true,
+                                 .candleTimestamp = latest.ts},
+  };
+  view.setMarkers(markers);
+  QCOMPARE(view.markerCount(), markers.size());
+  auto *buyMarkers =
+      price->chart()->findChild<QScatterSeries *>("replayBuyMarkers");
+  QVERIFY(buyMarkers != nullptr);
+  QCOMPARE(buyMarkers->count(), 1);
+
+  const auto center = price->mapFromScene(price->chart()->plotArea().center());
+  auto reviewed = tail;
+  for (auto drag = 0; drag < 12 && reviewed.first > earlierIndex; ++drag) {
+    QTest::mousePress(price->viewport(), Qt::LeftButton, {}, center);
+    QTest::mouseMove(price->viewport(), center + QPoint{140, 0});
+    QTest::mouseRelease(price->viewport(), Qt::LeftButton, {},
+                        center + QPoint{140, 0});
+    QCoreApplication::processEvents();
+    reviewed = view.visibleSlots();
+  }
+  QVERIFY(reviewed.first <= earlierIndex);
+  QCOMPARE(view.candleCount(), candleCount);
+  QCOMPARE(view.volumePointCount(), candleCount);
+  QCOMPARE(candles->sets().front()->timestamp(),
+           static_cast<qreal>(reviewed.first) * 3'600'000.0);
+  QCOMPARE(buyMarkers->count(), 1);
+  QCOMPARE(buyMarkers->points().front().x(),
+           static_cast<qreal>(earlierIndex) * 3'600'000.0);
 }
 
 void QtChartsCandlestickViewTest::
@@ -881,8 +1340,10 @@ void QtChartsCandlestickViewTest::priceAndVolumeFormOneContinuousSurface() {
                             .arg(size.height())));
     QCOMPARE(price->frameShape(), QFrame::NoFrame);
     QCOMPARE(volume->frameShape(), QFrame::NoFrame);
-    QVERIFY(std::abs(price->geometry().bottom() + 1 -
-                     volume->geometry().top()) <= 1);
+    const auto priceBottom =
+        price->mapTo(&view, QPoint{0, price->height()}).y();
+    const auto volumeTop = volume->mapTo(&view, QPoint{0, 0}).y();
+    QVERIFY(std::abs(priceBottom - volumeTop) <= 1);
     QVERIFY(!price->chart()->axes(Qt::Horizontal).front()->isVisible() ||
             !qobject_cast<QDateTimeAxis *>(
                  price->chart()->axes(Qt::Horizontal).front())
@@ -1585,55 +2046,23 @@ void QtChartsCandlestickViewTest::
   QVERIFY(bte::test::waitUntil(
       [&] { return (clearAndVisible(/*requireExactClearance=*/true)); }));
 
-  const auto waitForPlotAreaToSettle = [&] {
-    auto previousHeight = viewport->chart()->plotArea().height();
-    auto stableSamples = 0;
+  // Qt's automatic layout can quantize plot heights differently across
+  // platforms. Set the plot boundary directly to exercise both sides exactly.
+  const auto setPlotHeight = [&](const qreal height) {
+    auto plot = viewport->chart()->plotArea();
+    plot.setHeight(height);
+    viewport->chart()->setPlotArea(plot);
     return bte::test::waitUntil([&] {
-      const auto currentHeight = viewport->chart()->plotArea().height();
-      stableSamples = std::abs(currentHeight - previousHeight) < 0.01
-                          ? stableSamples + 1
-                          : 0;
-      previousHeight = currentHeight;
-      return stableSamples >= 2;
+      return std::abs(viewport->chart()->plotArea().height() - height) < 0.01;
     });
   };
-  auto reachedBoundary = false;
-  for (auto widgetHeight = view.height() - 1; widgetHeight >= 150;
-       --widgetHeight) {
-    view.resize(900, widgetHeight);
-    QVERIFY(waitForPlotAreaToSettle());
-    const auto plotHeight = viewport->chart()->plotArea().height();
-    if (plotHeight < 132.0) {
-      view.resize(900, widgetHeight + 1);
-      QVERIFY(waitForPlotAreaToSettle());
-      reachedBoundary = true;
-      break;
-    }
-  }
-  QVERIFY(reachedBoundary);
-  QVERIFY2(viewport->chart()->plotArea().height() >= 132.0,
-           qPrintable(QString{"plot height=%1"}.arg(
-               viewport->chart()->plotArea().height())));
-  QVERIFY(viewport->chart()->plotArea().height() < 134.0);
+  QVERIFY(setPlotHeight(132.0));
   QVERIFY(bte::test::waitUntil(
-      [&] { return (clearAndVisible(/*requireExactClearance=*/true)); }));
-
-  auto reachedShortPlot = false;
-  for (auto widgetHeight = view.height() - 1; widgetHeight >= 150;
-       --widgetHeight) {
-    view.resize(900, widgetHeight);
-    QVERIFY(waitForPlotAreaToSettle());
-    if (viewport->chart()->plotArea().height() < 128.0) {
-      reachedShortPlot = true;
-      break;
-    }
-  }
-  QVERIFY(reachedShortPlot);
-  QVERIFY(viewport->chart()->plotArea().height() >= 126.0);
-  QVERIFY(viewport->chart()->plotArea().height() < 128.0);
+      [&] { return clearAndVisible(/*requireExactClearance=*/true); }));
+  QVERIFY(setPlotHeight(127.0));
   QVERIFY(bte::test::waitUntil([&] {
-    return (clearAndVisible(/*requireExactClearance=*/false,
-                            /*expectReducedClearance=*/true));
+    return clearAndVisible(/*requireExactClearance=*/false,
+                           /*expectReducedClearance=*/true);
   }));
   QCOMPARE(view.markerCount(), 2U);
   QCOMPARE(view.candleCount(), 1U);
