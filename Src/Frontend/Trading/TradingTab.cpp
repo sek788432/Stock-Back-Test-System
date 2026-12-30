@@ -1034,7 +1034,8 @@ void TradingTab::displaySessionReview(
   state_->data =
       std::make_unique<bte::bindings::TradingData>(bte::bindings::TradingData{
           .bars = std::move(reachedBars),
-          .identity = opened.result.descriptor.dataSelection});
+          .identity = opened.result.descriptor.dataSelection,
+          .researchWarning = {}});
   state_->execution.reset();
   state_->indicators.reset();
   state_->reviewResultId = resultId;
