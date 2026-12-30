@@ -83,7 +83,7 @@ struct BacktestConfiguration {
   std::optional<strategy::SelectableStrategyPlan> selectableStrategy =
       std::nullopt;
   std::optional<PythonStrategyConfiguration> pythonStrategy = std::nullopt;
-  std::string snapshotId{};
+  std::string snapshotId = "";
 };
 
 struct PersistedBacktestStorage {
