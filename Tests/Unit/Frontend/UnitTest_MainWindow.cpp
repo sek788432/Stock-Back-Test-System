@@ -5,6 +5,7 @@
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Frontend/BacktestTab.h"
 #include "Bte/Frontend/ExecutionSlot.h"
+#include "Bte/Frontend/MarketMonitorTab.h"
 #include "Bte/Frontend/QtChartsCandlestickView.h"
 #include "Bte/Frontend/ReplayTab.h"
 #include "Bte/Frontend/ResultsTab.h"
@@ -92,6 +93,7 @@ private slots:
   void unrecoverableDraftDoesNotSilentlyCloseWithNewEdits();
   void resultNavigationSelectsReplayAndPassesExactId();
   void buildInformationShowsLauncherIdentity();
+  void marketMonitorTabMountsIdleAndStopsOnClose();
 
 private:
   std::unique_ptr<QTemporaryDir> settingsDirectory_;
@@ -379,9 +381,9 @@ void MainWindowTest::exposesOnlyApprovedApplicationPages() {
 
   const auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
   QVERIFY(tabs != nullptr);
-  const auto expectedTabs =
-      std::array{QString{"Script"}, QString{"Backtest"}, QString{"Trading"},
-                 QString{"Results"}, QString{"Replay"}};
+  const auto expectedTabs = std::array{
+      QString{"Script"},  QString{"Backtest"}, QString{"Trading"},
+      QString{"Results"}, QString{"Replay"},   QString{"Market Monitor"}};
 
   QCOMPARE(tabs->count(), static_cast<int>(expectedTabs.size()));
   for (auto index = 0; index < tabs->count(); ++index) {
@@ -2121,6 +2123,21 @@ void MainWindowTest::buildInformationShowsLauncherIdentity() {
   qunsetenv("BTE_LAUNCH_DIRTY");
   qunsetenv("BTE_LAUNCH_APP_SHA256");
   qunsetenv("BTE_DATA_SNAPSHOT_ID");
+}
+
+void MainWindowTest::marketMonitorTabMountsIdleAndStopsOnClose() {
+  bte::app::MainWindow window;
+  auto *monitor =
+      window.findChild<bte::frontend::MarketMonitorTab *>("marketMonitorTab");
+  QVERIFY(monitor != nullptr);
+  const auto *stop =
+      monitor->findChild<QPushButton *>("marketMonitorStopButton");
+  const auto *status = monitor->findChild<QLabel *>("marketMonitorStatusLabel");
+  QVERIFY(stop != nullptr && status != nullptr);
+  QVERIFY(!stop->isEnabled());
+  QVERIFY(status->text().contains("Idle") ||
+          status->text().contains("Windows"));
+  QVERIFY(window.close());
 }
 
 } // namespace

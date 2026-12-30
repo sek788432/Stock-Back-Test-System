@@ -156,3 +156,22 @@ class PlatformTestReportTest(unittest.TestCase):
         errors = self.validate(self.inventory, self.report, "Linux")
         self.assertIn("CTest inventory is empty or contains duplicate names", errors)
         self.assertIn("Failed test: bte_canonical_exchange", errors)
+
+    def test_market_monitor_windows_posix_skips_are_explicit(self):
+        log = self.log_directory / report_tool.QT_LOGS["bte_market_monitor_frontend_tests"]
+        log.write_text(
+            "Start testing of MarketMonitorTabTest\n"
+            "SKIP   : MarketMonitorTabTest::stopsTrappedAndIgnoredTermChildrenWithinBound() POSIX signals required\n"
+            "Totals: 11 passed, 0 failed, 1 skipped, 0 blacklisted\n"
+            "Finished testing of MarketMonitorTabTest\n",
+            encoding="utf-8",
+        )
+        python = self.report.find("./testcase[@name='bte_project_standards_tests']")
+        python.find("system-out").text += (
+            "test_cli (...) ... skipped 'POSIX subprocess and signal tests require POSIX'\n"
+        )
+        self.assertEqual(self.validate(self.inventory, self.report, "Windows"), [])
+        self.assertIn(
+            "Unexpected Python test skip: POSIX subprocess and signal tests require POSIX",
+            self.validate(self.inventory, self.report, "Linux"),
+        )
