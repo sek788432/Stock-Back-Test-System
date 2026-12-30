@@ -503,6 +503,70 @@ bool validOhlcv(const SnapshotBar &bar) {
                        bar.highNanodollars});
 }
 
+core::Result<SnapshotBarSource>
+parseSourceIdentity(const std::span<const std::string> fields,
+                    const SourceLayout &layout, const std::string &timeframe,
+                    const SnapshotProfileDefinition &profile) {
+  if (layout.hasSchemaColumn && fields[layout.schemaColumnIndex] != timeframe) {
+    return core::makeError(core::ErrorCode::schemaMismatch,
+                           "Snapshot row identity does not match request");
+  }
+  const auto providerIndex = layout.sourceColumnIndex;
+  const auto sessionIndex = layout.sessionColumnIndex;
+  const auto basisIndex = layout.adjustmentBasisColumnIndex;
+  if (profile.requiresCompleteIdentity &&
+      (!providerIndex.has_value() || !sessionIndex.has_value() ||
+       !basisIndex.has_value())) {
+    return core::makeError(
+        core::ErrorCode::schemaMismatch,
+        "Snapshot profile requires complete source identity metadata");
+  }
+  if (!providerIndex.has_value()) {
+    return SnapshotBarSource::unspecified;
+  }
+  const auto &provider = fields[providerIndex.value()];
+  if (profile.profile == SnapshotProfile::vendorExtendedHours &&
+      provider == "yahoo") {
+    return core::makeError(core::ErrorCode::schemaMismatch,
+                           "Yahoo regular-session bars cannot feed the "
+                           "vendorExtendedHours snapshot profile");
+  }
+  if (profile.profile == SnapshotProfile::mixedAlignedHourly) {
+    if (!sessionIndex.has_value() || !basisIndex.has_value()) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Mixed hourly source identity is incomplete");
+    }
+    const auto &session = fields[sessionIndex.value()];
+    const auto &basis = fields[basisIndex.value()];
+    if (session != "all" || !((provider == "databento" && basis == "raw") ||
+                              (provider == "yahoo" && basis == "unknown"))) {
+      return core::makeError(core::ErrorCode::schemaMismatch,
+                             "Mixed hourly source identity is invalid");
+    }
+    return provider == "yahoo" ? SnapshotBarSource::yahoo
+                               : SnapshotBarSource::databento;
+  }
+  if (provider != profile.provider) {
+    return core::makeError(core::ErrorCode::schemaMismatch,
+                           "Snapshot source provider is not supported by " +
+                               std::string{profile.name} + ": " + provider);
+  }
+  if (sessionIndex.has_value() &&
+      fields[sessionIndex.value()] != profile.session) {
+    return core::makeError(core::ErrorCode::schemaMismatch,
+                           "Snapshot source session is not supported by " +
+                               std::string{profile.name});
+  }
+  if (basisIndex.has_value() &&
+      fields[basisIndex.value()] != profile.adjustmentBasis) {
+    return core::makeError(
+        core::ErrorCode::schemaMismatch,
+        "Snapshot source adjustment basis is not supported by " +
+            std::string{profile.name});
+  }
+  return SnapshotBarSource::unspecified;
+}
+
 core::Result<SnapshotBar>
 parseSourceRow(const std::span<const std::string> fields,
                const std::string &symbol, const SourceLayout &layout,
@@ -512,56 +576,9 @@ parseSourceRow(const std::span<const std::string> fields,
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Snapshot row identity does not match request");
   }
-  if (layout.hasSchemaColumn && fields[layout.schemaColumnIndex] != timeframe) {
-    return core::makeError(core::ErrorCode::schemaMismatch,
-                           "Snapshot row identity does not match request");
-  }
-  if (profile.requiresCompleteIdentity &&
-      (!layout.sourceColumnIndex.has_value() ||
-       !layout.sessionColumnIndex.has_value() ||
-       !layout.adjustmentBasisColumnIndex.has_value())) {
-    return core::makeError(
-        core::ErrorCode::schemaMismatch,
-        "Yahoo regular-session snapshot profile requires complete source "
-        "identity metadata");
-  }
-  if (layout.sourceColumnIndex.has_value()) {
-    const auto &provider = fields[layout.sourceColumnIndex.value()];
-    if (profile.profile == SnapshotProfile::vendorExtendedHours &&
-        provider == "yahoo") {
-      return core::makeError(core::ErrorCode::schemaMismatch,
-                             "Yahoo regular-session bars cannot feed the "
-                             "vendorExtendedHours snapshot profile");
-    }
-    if (profile.profile == SnapshotProfile::mixedAlignedHourly) {
-      const auto &session = fields[layout.sessionColumnIndex.value()];
-      const auto &basis = fields[layout.adjustmentBasisColumnIndex.value()];
-      if (session != "all" || !((provider == "databento" && basis == "raw") ||
-                                (provider == "yahoo" && basis == "unknown"))) {
-        return core::makeError(core::ErrorCode::schemaMismatch,
-                               "Mixed hourly source identity is invalid");
-      }
-    } else if (provider != profile.provider) {
-      return core::makeError(core::ErrorCode::schemaMismatch,
-                             "Snapshot source provider is not supported by " +
-                                 std::string{profile.name} + ": " + provider);
-    }
-    if (profile.profile != SnapshotProfile::mixedAlignedHourly &&
-        layout.sessionColumnIndex.has_value() &&
-        fields[layout.sessionColumnIndex.value()] != profile.session) {
-      return core::makeError(core::ErrorCode::schemaMismatch,
-                             "Snapshot source session is not supported by " +
-                                 std::string{profile.name});
-    }
-    if (profile.profile != SnapshotProfile::mixedAlignedHourly &&
-        layout.adjustmentBasisColumnIndex.has_value() &&
-        fields[layout.adjustmentBasisColumnIndex.value()] !=
-            profile.adjustmentBasis) {
-      return core::makeError(
-          core::ErrorCode::schemaMismatch,
-          "Snapshot source adjustment basis is not supported by " +
-              std::string{profile.name});
-    }
+  auto identity = parseSourceIdentity(fields, layout, timeframe, profile);
+  if (!identity.ok()) {
+    return identity.error();
   }
 
   auto parsedTimestamp = core::time::parseIso8601(fields[1]);
@@ -586,11 +603,7 @@ parseSourceRow(const std::span<const std::string> fields,
       .lowNanodollars = low.value(),
       .closeNanodollars = close.value(),
       .volumeMicroshares = volume.value(),
-      .source = profile.profile == SnapshotProfile::mixedAlignedHourly
-                    ? (fields[layout.sourceColumnIndex.value()] == "yahoo"
-                           ? SnapshotBarSource::yahoo
-                           : SnapshotBarSource::databento)
-                    : SnapshotBarSource::unspecified,
+      .source = identity.value(),
   };
   if (profile.profile == SnapshotProfile::mixedAlignedHourly &&
       core::time::toUnixMillis(bar.timestamp) % 3'600'000 != 0) {
@@ -1049,6 +1062,71 @@ core::Result<std::string> parseManifestObservation(const std::string &line) {
   return observation;
 }
 
+core::Result<void> validateMixedManifestFields(std::istream &input) {
+  std::string line;
+  if (!std::getline(input, line) || !line.starts_with("inputManifestHash=") ||
+      !validHash(line.substr(std::string{"inputManifestHash="}.size()))) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Mixed source manifest hash is missing or invalid");
+  }
+  if (!std::getline(input, line) || !line.starts_with("rowsPerSegment=")) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Mixed segment size is missing");
+  }
+  auto segmentSize = parseInteger(
+      line.substr(std::string{"rowsPerSegment="}.size()), "rows per segment");
+  if (!segmentSize.ok() || segmentSize.value() <= 0 ||
+      segmentSize.value() > 65'536) {
+    return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                           "Mixed segment size is invalid");
+  }
+  return {};
+}
+
+core::Result<void> parseManifestRecords(std::istream &input,
+                                        ParsedManifest &parsed) {
+  std::string line;
+  while (std::getline(input, line)) {
+    if (parsed.profile == SnapshotProfile::yahooRegularSession &&
+        line.starts_with("splitObservation=") && parsed.segments.empty()) {
+      auto observation = parseManifestObservation(line);
+      if (!observation.ok()) {
+        return observation.error();
+      }
+      parsed.observations.push_back(std::move(observation).value());
+      continue;
+    }
+    if (!line.starts_with("segment=")) {
+      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                             "Snapshot manifest record is invalid");
+    }
+    const auto fields = split(line.substr(std::string{"segment="}.size()), '|');
+    if (fields.size() != 6) {
+      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                             "Snapshot segment metadata is invalid");
+    }
+    auto ordinal = parseInteger(fields[0], "segment ordinal");
+    auto rowCount = parseInteger(fields[3], "segment row count");
+    auto first = parseInteger(fields[4], "segment first timestamp");
+    auto last = parseInteger(fields[5], "segment last timestamp");
+    if (!ordinal.ok() || !rowCount.ok() || !first.ok() || !last.ok() ||
+        ordinal.value() != static_cast<std::int64_t>(parsed.segments.size()) ||
+        rowCount.value() <= 0 || fields[1].empty() || fields[2].size() != 64) {
+      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
+                             "Snapshot segment metadata is invalid");
+    }
+    parsed.segments.push_back(SegmentMetadata{
+        .ordinal = static_cast<std::size_t>(ordinal.value()),
+        .symbol = fields[1],
+        .id = fields[2],
+        .rowCount = static_cast<std::size_t>(rowCount.value()),
+        .firstTimestamp = core::time::fromUnixMillis(first.value()),
+        .lastTimestamp = core::time::fromUnixMillis(last.value()),
+    });
+  }
+  return {};
+}
+
 core::Result<ParsedManifest> parseManifest(const std::string &manifest) {
   std::istringstream input{manifest};
   std::string line;
@@ -1098,61 +1176,14 @@ core::Result<ParsedManifest> parseManifest(const std::string &manifest) {
         "Yahoo split-event research warning is missing or invalid");
   }
   if (parsed.profile == SnapshotProfile::mixedAlignedHourly) {
-    if (!std::getline(input, line) || !line.starts_with("inputManifestHash=") ||
-        !validHash(line.substr(std::string{"inputManifestHash="}.size()))) {
-      return core::makeError(
-          core::ErrorCode::dataSnapshotUnavailable,
-          "Mixed source manifest hash is missing or invalid");
-    }
-    if (!std::getline(input, line) || !line.starts_with("rowsPerSegment=")) {
-      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                             "Mixed segment size is missing");
-    }
-    auto segmentSize = parseInteger(
-        line.substr(std::string{"rowsPerSegment="}.size()), "rows per segment");
-    if (!segmentSize.ok() || segmentSize.value() <= 0 ||
-        segmentSize.value() > 65'536) {
-      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                             "Mixed segment size is invalid");
+    auto checked = validateMixedManifestFields(input);
+    if (!checked.ok()) {
+      return checked.error();
     }
   }
-  while (std::getline(input, line)) {
-    if (parsed.profile == SnapshotProfile::yahooRegularSession &&
-        line.starts_with("splitObservation=") && parsed.segments.empty()) {
-      auto observation = parseManifestObservation(line);
-      if (!observation.ok()) {
-        return observation.error();
-      }
-      parsed.observations.push_back(std::move(observation).value());
-      continue;
-    }
-    if (!line.starts_with("segment=")) {
-      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                             "Snapshot manifest record is invalid");
-    }
-    const auto fields = split(line.substr(std::string{"segment="}.size()), '|');
-    if (fields.size() != 6) {
-      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                             "Snapshot segment metadata is invalid");
-    }
-    auto ordinal = parseInteger(fields[0], "segment ordinal");
-    auto rowCount = parseInteger(fields[3], "segment row count");
-    auto first = parseInteger(fields[4], "segment first timestamp");
-    auto last = parseInteger(fields[5], "segment last timestamp");
-    if (!ordinal.ok() || !rowCount.ok() || !first.ok() || !last.ok() ||
-        ordinal.value() != static_cast<std::int64_t>(parsed.segments.size()) ||
-        rowCount.value() <= 0 || fields[1].empty() || fields[2].size() != 64) {
-      return core::makeError(core::ErrorCode::dataSnapshotUnavailable,
-                             "Snapshot segment metadata is invalid");
-    }
-    parsed.segments.push_back(SegmentMetadata{
-        .ordinal = static_cast<std::size_t>(ordinal.value()),
-        .symbol = fields[1],
-        .id = fields[2],
-        .rowCount = static_cast<std::size_t>(rowCount.value()),
-        .firstTimestamp = core::time::fromUnixMillis(first.value()),
-        .lastTimestamp = core::time::fromUnixMillis(last.value()),
-    });
+  auto records = parseManifestRecords(input, parsed);
+  if (!records.ok()) {
+    return records.error();
   }
   return parsed;
 }
@@ -1769,6 +1800,20 @@ struct ReleaseSnapshotReader::Impl {
   std::vector<LoadedSegment> segments;
   bool exactOnly = false;
   std::optional<std::unordered_set<std::string>> allowedSymbols;
+
+  void restrictTo(const std::vector<std::string> *symbols) {
+    if (symbols != nullptr) {
+      allowedSymbols.emplace(symbols->begin(), symbols->end());
+    }
+  }
+
+  [[nodiscard]] bool permitsSymbol(const std::string &symbol) const {
+    const auto &allowed = allowedSymbols;
+    if (!allowed.has_value()) {
+      return true;
+    }
+    return allowed.value().contains(symbol);
+  }
 };
 
 const std::string &ReleaseSnapshotReader::researchWarning() const noexcept {
@@ -1984,9 +2029,7 @@ ReleaseSnapshotReader::openImpl(const std::filesystem::path &storeDirectory,
   auto impl = std::make_unique<Impl>();
   impl->snapshotId = snapshotId;
   impl->exactOnly = identity != nullptr;
-  if (symbols != nullptr) {
-    impl->allowedSymbols.emplace(symbols->begin(), symbols->end());
-  }
+  impl->restrictTo(symbols);
   auto metadata = parseManifest(manifest);
   if (!metadata.ok()) {
     return metadata.error();
@@ -2003,8 +2046,7 @@ ReleaseSnapshotReader::openImpl(const std::filesystem::path &storeDirectory,
       return core::makeError(core::ErrorCode::cancelled,
                              "Snapshot open was cancelled");
     }
-    if (impl->allowedSymbols.has_value() &&
-        !impl->allowedSymbols->contains(segment.symbol)) {
+    if (!impl->permitsSymbol(segment.symbol)) {
       impl->segments.push_back(LoadedSegment{.metadata = segment, .bars = {}});
       continue;
     }
@@ -2066,9 +2108,8 @@ core::Result<SnapshotSelection> ReleaseSnapshotReader::select(
     return core::makeError(core::ErrorCode::schemaMismatch,
                            "Only ohlcv-1h snapshot selection is supported");
   }
-  if (impl_->allowedSymbols.has_value() &&
-      std::ranges::any_of(request.symbols, [this](const auto &symbol) {
-        return !impl_->allowedSymbols->contains(symbol);
+  if (std::ranges::any_of(request.symbols, [this](const auto &symbol) {
+        return !impl_->permitsSymbol(symbol);
       })) {
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Snapshot symbol was not opened");
@@ -2132,8 +2173,7 @@ ReleaseSnapshotReader::lastCloseBeforeUtcDate(
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Exact snapshot reader does not support history");
   }
-  if (impl_->allowedSymbols.has_value() &&
-      !impl_->allowedSymbols->contains(std::string{symbol})) {
+  if (!impl_->permitsSymbol(std::string{symbol})) {
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Snapshot symbol was not opened");
   }
@@ -2184,8 +2224,7 @@ ReleaseSnapshotReader::lastDataDaysBeforeUtcDate(
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Exact snapshot reader does not support history");
   }
-  if (impl_->allowedSymbols.has_value() &&
-      !impl_->allowedSymbols->contains(std::string{symbol})) {
+  if (!impl_->permitsSymbol(std::string{symbol})) {
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Snapshot symbol was not opened");
   }

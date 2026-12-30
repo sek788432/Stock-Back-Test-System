@@ -1515,11 +1515,12 @@ BacktestTab::createApplicationConfigured(QWidget *parent) {
 }
 
 void BacktestTab::setDataSnapshot(const QString &snapshotId) {
-  if (!runState_->applicationStorage.has_value()) {
+  const auto configuredStorage = runState_->applicationStorage;
+  if (!configuredStorage.has_value()) {
     emit dataSnapshotApplied(snapshotId, false);
     return;
   }
-  auto storage = *runState_->applicationStorage;
+  auto storage = configuredStorage.value();
   storage.snapshotId = snapshotId.toStdString();
   const auto generation = ++runState_->snapshotGeneration;
   using SnapshotSummaryResult =

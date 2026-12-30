@@ -11,6 +11,21 @@
 #include <utility>
 
 namespace bte::app {
+namespace {
+QString formatRange(const QJsonValue &value) {
+  const auto array = value.toArray();
+  if (array.size() != 2 || !array[0].isString() || !array[1].isString()) {
+    return {};
+  }
+  const auto first = array[0].toString();
+  const auto last = array[1].toString();
+  if (first.size() > 80 || last.size() > 80 || first.contains('\n') ||
+      last.contains('\n')) {
+    return {};
+  }
+  return first + " to " + last;
+}
+} // namespace
 
 MarketUpdateController::MarketUpdateController(QString python, QString root,
                                                QString database, QString store,
@@ -110,10 +125,10 @@ void MarketUpdateController::consumeLine(const QByteArray &line) {
   const auto object = document.object();
   const auto type = object.value("type").toString();
   if (type == "snapshot") {
-    const auto id = object.value("snapshot_id").toString();
+    const auto snapshotId = object.value("snapshot_id").toString();
     static const QRegularExpression validId{"^[0-9a-f]{64}$"};
-    if (validId.match(id).hasMatch()) {
-      emit snapshotReady(id);
+    if (validId.match(snapshotId).hasMatch()) {
+      emit snapshotReady(snapshotId);
     }
   } else if (type == "progress") {
     const auto symbol = object.value("symbol").toString();
@@ -122,19 +137,6 @@ void MarketUpdateController::consumeLine(const QByteArray &line) {
     if (!validSymbol.match(symbol).hasMatch()) {
       return;
     }
-    const auto formatRange = [](const QJsonValue &value) {
-      const auto array = value.toArray();
-      if (array.size() != 2 || !array[0].isString() || !array[1].isString()) {
-        return QString{};
-      }
-      const auto first = array[0].toString();
-      const auto last = array[1].toString();
-      if (first.size() > 80 || last.size() > 80 || first.contains('\n') ||
-          last.contains('\n')) {
-        return QString{};
-      }
-      return first + " to " + last;
-    };
     const auto history = formatRange(object.value("historical_unverified"));
     const auto outside = formatRange(object.value("outside_recent_window"));
     auto historicalText =

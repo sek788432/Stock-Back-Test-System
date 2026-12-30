@@ -70,7 +70,7 @@ void restoreMarketUpdateConfiguration() {
     }
     return;
   }
-  QSettings settings;
+  const QSettings settings;
   const auto savedPython = settings.value("MarketDataUpdate/python").toString();
   const auto savedRoot = settings.value("MarketDataUpdate/root").toString();
   const auto savedDatabase =
@@ -95,12 +95,12 @@ void restoreMarketUpdateConfiguration() {
     qputenv("BTE_DATA_STORE", savedStore.toUtf8());
     QFile pointer{QDir{savedStore}.filePath("CurrentMixedSnapshot")};
     if (pointer.open(QIODevice::ReadOnly)) {
-      const auto id = QString::fromLatin1(pointer.read(128)).trimmed();
+      const auto snapshotId = QString::fromLatin1(pointer.read(128)).trimmed();
       static const QRegularExpression validId{"^[0-9a-f]{64}$"};
-      if (validId.match(id).hasMatch() &&
+      if (validId.match(snapshotId).hasMatch() &&
           QFileInfo::exists(QDir{savedStore}.filePath(
-              "Snapshots/" + id + "/Manifest.btesnapshot"))) {
-        qputenv("BTE_DATA_SNAPSHOT_ID", id.toLatin1());
+              "Snapshots/" + snapshotId + "/Manifest.btesnapshot"))) {
+        qputenv("BTE_DATA_SNAPSHOT_ID", snapshotId.toLatin1());
       }
     }
   }
@@ -325,142 +325,162 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   tabs_->setCurrentIndex(1);
   setCentralWidget(tabs_);
 
+  configureMarketUpdates(marketMonitor, backtest, trading, backtestSymbol,
+                         executionSlot);
+}
+
+void MainWindow::configureGapView() {
+  auto *gapDialog = std::make_unique<QDialog>(this).release();
+  gapDialog->setWindowTitle(tr("Market Data Coverage"));
+  gapDialog->resize(1100, 600);
+  auto *gapLayout = std::make_unique<QVBoxLayout>(gapDialog).release();
+  auto *gapExplanation =
+      std::make_unique<QLabel>(
+          tr("Unverified intervals can include closed markets or periods "
+             "without trades. "
+             "Yahoo availability and adjustment basis are not verified."),
+          gapDialog)
+          .release();
+  gapExplanation->setWordWrap(true);
+  gapLayout->addWidget(gapExplanation);
+  auto *gapTable = std::make_unique<QTableWidget>(0, 3, gapDialog).release();
+  gapTable->setObjectName("marketDataGapsTable");
+  gapTable->setHorizontalHeaderLabels(
+      {tr("Symbol"), tr("Historical coverage"), tr("Unverified intervals")});
+  gapTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  gapTable->horizontalHeader()->setStretchLastSection(true);
+  gapTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+  gapLayout->addWidget(gapTable);
+  auto *gapButton =
+      std::make_unique<QPushButton>(tr("Data Gaps"), this).release();
+  gapButton->setObjectName("marketDataGapsButton");
+  statusBar()->addPermanentWidget(gapButton);
+  QObject::connect(gapButton, &QPushButton::clicked, gapDialog, &QDialog::show);
+  const auto gapRows = std::make_shared<QHash<QString, int>>();
+  QObject::connect(
+      marketUpdater_, &MarketUpdateController::symbolProgress, gapDialog,
+      [gapTable, gapRows](const QString &symbol, const QString &history,
+                          const QString &recent) {
+        auto row = gapRows->value(symbol, -1);
+        if (row < 0) {
+          row = gapTable->rowCount();
+          gapTable->insertRow(row);
+          gapRows->insert(symbol, row);
+          for (int column = 0; column < 3; ++column) {
+            gapTable->setItem(row, column,
+                              std::make_unique<QTableWidgetItem>().release());
+          }
+        }
+        gapTable->item(row, 0)->setText(symbol);
+        gapTable->item(row, 1)->setText(history);
+        gapTable->item(row, 1)->setToolTip(history);
+        gapTable->item(row, 2)->setText(recent);
+        gapTable->item(row, 2)->setToolTip(recent);
+      });
+}
+
+void MainWindow::configureSnapshotAdoption(
+    const std::shared_ptr<frontend::ExecutionSlot> &executionSlot,
+    frontend::BacktestTab *backtest, frontend::TradingTab *trading,
+    QComboBox *backtestSymbol, QLabel *status) {
+  struct PendingSnapshot final {
+    QString pending;
+    QString inFlight;
+  };
+  const auto pending = std::make_shared<PendingSnapshot>();
+  auto *adoptionTimer = std::make_unique<QTimer>(this).release();
+  adoptionTimer->setInterval(250);
+  QObject::connect(marketUpdater_, &MarketUpdateController::snapshotReady, this,
+                   [pending, adoptionTimer](const QString &snapshotId) {
+                     pending->pending = snapshotId;
+                     if (!adoptionTimer->isActive()) {
+                       adoptionTimer->start();
+                     }
+                   });
+  QObject::connect(
+      adoptionTimer, &QTimer::timeout, this,
+      [pending, adoptionTimer, executionSlot, backtest] {
+        if (pending->pending.isEmpty() || !pending->inFlight.isEmpty()) {
+          if (pending->pending.isEmpty() && pending->inFlight.isEmpty()) {
+            adoptionTimer->stop();
+          }
+          return;
+        }
+        if (!executionSlot->tryAcquire(pending.get())) {
+          return;
+        }
+        pending->inFlight = std::exchange(pending->pending, QString{});
+        backtest->setDataSnapshot(pending->inFlight);
+      });
+  QObject::connect(
+      backtest, &frontend::BacktestTab::dataSnapshotApplied, this,
+      [pending, executionSlot, trading, backtestSymbol,
+       status](const QString &snapshotId, bool success) {
+        if (pending->inFlight != snapshotId) {
+          return;
+        }
+        if (success) {
+          trading->setDataSnapshot(snapshotId);
+          trading->setSelectedSymbol(backtestSymbol->currentText());
+        } else {
+          status->setText(
+              QObject::tr("Updated data snapshot could not be opened; "
+                          "previous data remains available."));
+        }
+        pending->inFlight.clear();
+        executionSlot->release(pending.get());
+      });
+}
+
+void MainWindow::configureMarketUpdates(
+    frontend::MarketMonitorTab *marketMonitor, frontend::BacktestTab *backtest,
+    frontend::TradingTab *trading, QComboBox *backtestSymbol,
+    const std::shared_ptr<frontend::ExecutionSlot> &executionSlot) {
   const auto updatePython = qEnvironmentVariable("BTE_MARKET_UPDATE_PYTHON");
   const auto updateRoot = qEnvironmentVariable("BTE_MARKET_UPDATE_ROOT");
   const auto updateDatabase = qEnvironmentVariable("BTE_MARKET_UPDATE_DB");
   const auto updateBuilder = qEnvironmentVariable("BTE_MARKET_UPDATE_BUILDER");
   const auto updateStore = qEnvironmentVariable("BTE_DATA_STORE");
-  if (!updatePython.isEmpty() && !updateRoot.isEmpty() &&
-      !updateDatabase.isEmpty() && !updateBuilder.isEmpty() &&
-      !updateStore.isEmpty()) {
-    marketMonitor->setPythonExecutablePath(updatePython);
-    marketMonitor->setScriptPath(
-        QDir{updateRoot}.filePath("DataFetcher/YahooDualTrackMonitor.py"));
-    auto *monitorSymbols =
-        marketMonitor->findChild<QLineEdit *>("marketMonitorSymbolsEdit");
-    if (monitorSymbols != nullptr) {
-      QObject::connect(backtestSymbol, &QComboBox::currentTextChanged,
-                       monitorSymbols, [monitorSymbols](const QString &symbol) {
-                         if (monitorSymbols->text().isEmpty()) {
-                           monitorSymbols->setText(symbol);
-                         }
-                       });
-      if (!backtestSymbol->currentText().isEmpty()) {
-        monitorSymbols->setText(backtestSymbol->currentText());
-      }
-    }
-    auto *status = std::make_unique<QLabel>(this).release();
-    status->setObjectName("marketUpdateStatusLabel");
-    statusBar()->addWidget(status, 1);
-    marketUpdater_ = std::make_unique<MarketUpdateController>(
-                         updatePython, updateRoot, updateDatabase, updateStore,
-                         updateBuilder, this)
-                         .release();
-    QObject::connect(marketUpdater_, &MarketUpdateController::statusChanged,
-                     status, &QLabel::setText);
-    auto *gapDialog = std::make_unique<QDialog>(this).release();
-    gapDialog->setWindowTitle(tr("Market Data Coverage"));
-    gapDialog->resize(1100, 600);
-    auto *gapLayout = std::make_unique<QVBoxLayout>(gapDialog).release();
-    auto *gapExplanation =
-        std::make_unique<QLabel>(
-            tr("Unverified intervals can include closed markets or periods "
-               "without trades. "
-               "Yahoo availability and adjustment basis are not verified."),
-            gapDialog)
-            .release();
-    gapExplanation->setWordWrap(true);
-    gapLayout->addWidget(gapExplanation);
-    auto *gapTable = std::make_unique<QTableWidget>(0, 3, gapDialog).release();
-    gapTable->setObjectName("marketDataGapsTable");
-    gapTable->setHorizontalHeaderLabels(
-        {tr("Symbol"), tr("Historical coverage"), tr("Unverified intervals")});
-    gapTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    gapTable->horizontalHeader()->setStretchLastSection(true);
-    gapTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    gapLayout->addWidget(gapTable);
-    auto *gapButton =
-        std::make_unique<QPushButton>(tr("Data Gaps"), this).release();
-    gapButton->setObjectName("marketDataGapsButton");
-    statusBar()->addPermanentWidget(gapButton);
-    QObject::connect(gapButton, &QPushButton::clicked, gapDialog,
-                     &QDialog::show);
-    const auto gapRows = std::make_shared<QHash<QString, int>>();
-    QObject::connect(
-        marketUpdater_, &MarketUpdateController::symbolProgress, gapDialog,
-        [gapTable, gapRows](const QString &symbol, const QString &history,
-                            const QString &recent) {
-          auto row = gapRows->value(symbol, -1);
-          if (row < 0) {
-            row = gapTable->rowCount();
-            gapTable->insertRow(row);
-            gapRows->insert(symbol, row);
-            for (int column = 0; column < 3; ++column) {
-              gapTable->setItem(row, column,
-                                std::make_unique<QTableWidgetItem>().release());
-            }
-          }
-          gapTable->item(row, 0)->setText(symbol);
-          gapTable->item(row, 1)->setText(history);
-          gapTable->item(row, 1)->setToolTip(history);
-          gapTable->item(row, 2)->setText(recent);
-          gapTable->item(row, 2)->setToolTip(recent);
-        });
-    struct PendingSnapshot final {
-      QString pending;
-      QString inFlight;
-    };
-    const auto pending = std::make_shared<PendingSnapshot>();
-    auto *adoptionTimer = std::make_unique<QTimer>(this).release();
-    adoptionTimer->setInterval(250);
-    QObject::connect(marketUpdater_, &MarketUpdateController::snapshotReady,
-                     this, [pending, adoptionTimer](const QString &snapshotId) {
-                       pending->pending = snapshotId;
-                       if (!adoptionTimer->isActive()) {
-                         adoptionTimer->start();
+  if (updatePython.isEmpty() || updateRoot.isEmpty() ||
+      updateDatabase.isEmpty() || updateBuilder.isEmpty() ||
+      updateStore.isEmpty()) {
+    return;
+  }
+  marketMonitor->setPythonExecutablePath(updatePython);
+  marketMonitor->setScriptPath(
+      QDir{updateRoot}.filePath("DataFetcher/YahooDualTrackMonitor.py"));
+  auto *monitorSymbols =
+      marketMonitor->findChild<QLineEdit *>("marketMonitorSymbolsEdit");
+  if (monitorSymbols != nullptr) {
+    QObject::connect(backtestSymbol, &QComboBox::currentTextChanged,
+                     monitorSymbols, [monitorSymbols](const QString &symbol) {
+                       if (monitorSymbols->text().isEmpty()) {
+                         monitorSymbols->setText(symbol);
                        }
                      });
-    QObject::connect(
-        adoptionTimer, &QTimer::timeout, this,
-        [pending, adoptionTimer, executionSlot, backtest] {
-          if (pending->pending.isEmpty() || !pending->inFlight.isEmpty()) {
-            if (pending->pending.isEmpty() && pending->inFlight.isEmpty()) {
-              adoptionTimer->stop();
-            }
-            return;
-          }
-          if (!executionSlot->tryAcquire(pending.get())) {
-            return;
-          }
-          pending->inFlight = std::exchange(pending->pending, QString{});
-          backtest->setDataSnapshot(pending->inFlight);
-        });
-    QObject::connect(
-        backtest, &frontend::BacktestTab::dataSnapshotApplied, this,
-        [pending, executionSlot, trading, backtestSymbol,
-         status](const QString &snapshotId, bool success) {
-          if (pending->inFlight != snapshotId) {
-            return;
-          }
-          if (success) {
-            trading->setDataSnapshot(snapshotId);
-            trading->setSelectedSymbol(backtestSymbol->currentText());
-          } else {
-            status->setText(
-                QObject::tr("Updated data snapshot could not be opened; "
-                            "previous data remains available."));
-          }
-          pending->inFlight.clear();
-          executionSlot->release(pending.get());
-        });
-    if (QFileInfo(updatePython).isExecutable() &&
-        QFileInfo(updateRoot).isDir() && QFileInfo(updateDatabase).isFile() &&
-        QFileInfo(updateBuilder).isExecutable()) {
-      marketUpdater_->start();
-    } else {
-      status->setText(tr("Market update runtime or database is unavailable; "
-                         "existing data remains available."));
+    if (!backtestSymbol->currentText().isEmpty()) {
+      monitorSymbols->setText(backtestSymbol->currentText());
     }
+  }
+  auto *status = std::make_unique<QLabel>(this).release();
+  status->setObjectName("marketUpdateStatusLabel");
+  statusBar()->addWidget(status, 1);
+  marketUpdater_ = std::make_unique<MarketUpdateController>(
+                       updatePython, updateRoot, updateDatabase, updateStore,
+                       updateBuilder, this)
+                       .release();
+  QObject::connect(marketUpdater_, &MarketUpdateController::statusChanged,
+                   status, &QLabel::setText);
+  configureGapView();
+  configureSnapshotAdoption(executionSlot, backtest, trading, backtestSymbol,
+                            status);
+  if (QFileInfo(updatePython).isExecutable() && QFileInfo(updateRoot).isDir() &&
+      QFileInfo(updateDatabase).isFile() &&
+      QFileInfo(updateBuilder).isExecutable()) {
+    marketUpdater_->start();
+  } else {
+    status->setText(tr("Market update runtime or database is unavailable; "
+                       "existing data remains available."));
   }
 }
 

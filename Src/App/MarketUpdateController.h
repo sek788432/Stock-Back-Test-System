@@ -16,6 +16,10 @@ public:
                          QString store, QString builder,
                          QObject *parent = nullptr);
   ~MarketUpdateController() override;
+  MarketUpdateController(const MarketUpdateController &) = delete;
+  MarketUpdateController &operator=(const MarketUpdateController &) = delete;
+  MarketUpdateController(MarketUpdateController &&) = delete;
+  MarketUpdateController &operator=(MarketUpdateController &&) = delete;
   void start();
   void stop();
 
