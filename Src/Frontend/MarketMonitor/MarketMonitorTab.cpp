@@ -28,15 +28,15 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTableWidget>
-#include <QTableWidgetItem>
 #include <QTimer>
 #include <QToolButton>
-#include <QVBoxLayout>
 #include <QVariant>
 #include <QtCore/Qt>
 #include <QtCore/qchar.h>
 #include <QtCore/qcontainerfwd.h>
+#include <QtCore/qflags.h>
 #include <QtCore/qtenvironmentvariables.h>
+#include <QtCore/qtypeinfo.h>
 #include <QtGlobal>
 
 #include <algorithm>

@@ -9,6 +9,8 @@
 #include <QSet>
 #include <QtCore/Qt>
 #include <QtCore/qchar.h>
+#include <QtCore/qcontainerfwd.h>
+#include <QtCore/qtypeinfo.h>
 
 #include <cmath>
 #include <limits>

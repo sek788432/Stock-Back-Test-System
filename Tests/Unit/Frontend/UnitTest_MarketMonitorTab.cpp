@@ -21,15 +21,14 @@
 #include <QtCore/Qt>
 
 #include <chrono>
-#include <cmath>
-#include <csignal>
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <sys/types.h>
 #include <variant>
 
 #if !defined(Q_OS_WIN)
+#include <csignal>
+#include <sys/types.h>
 #include <unistd.h>
 #endif
 

@@ -381,29 +381,46 @@ class DualTrackIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async def connect():
             return QuietSocket()
 
+        stale_emitted = asyncio.Event()
         events: list[dict] = []
 
         async def emit(payload: dict) -> None:
             events.append(payload)
             if payload['event_type'] == 'track_status' and payload['status'] == 'stale' and payload['track'] == 'wss':
-                raise asyncio.CancelledError
+                stale_emitted.set()
 
-        with self.assertRaises(asyncio.CancelledError):
-            await asyncio.wait_for(
-                dual.run_dual_track(
-                    ['AAPL'],
-                    emit,
-                    provider=FIXTURES + 'ok_yahoo_hourly_provider',
-                    connector=connect,
-                    decoder=lambda raw: raw,
-                    interval=60.0,
-                    timeout=5.0,
-                    max_retries=0,
-                    wss_max_retries=0,
-                    stale_seconds=0.05,
-                ),
+        task = asyncio.create_task(
+            dual.run_dual_track(
+                ['AAPL'],
+                emit,
+                provider=FIXTURES + 'ok_yahoo_hourly_provider',
+                connector=connect,
+                decoder=lambda raw: raw,
+                interval=60.0,
                 timeout=5.0,
+                max_retries=0,
+                wss_max_retries=0,
+                stale_seconds=0.05,
             )
+        )
+        try:
+            await asyncio.wait_for(stale_emitted.wait(), timeout=5.0)
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        self.assertEqual(
+            sum(
+                1
+                for e in events
+                if e['event_type'] == 'track_status'
+                and e['status'] == 'stale'
+                and e['track'] == 'wss'
+            ),
+            1,
+        )
 
     def test_cli_sigterm_returns_143_and_reaps_children(self) -> None:
         with socket.socket() as listener:
