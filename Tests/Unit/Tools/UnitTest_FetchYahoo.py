@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -7,20 +9,26 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import duckdb
-import pandas as pd
+HAS_DEPENDENCIES = all(importlib.util.find_spec(name) for name in ("duckdb", "pandas", "yfinance"))
+REQUIRE_DEPENDENCIES = os.environ.get("BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES") == "1"
+if REQUIRE_DEPENDENCIES and not HAS_DEPENDENCIES:
+    raise RuntimeError(
+        "DataFetcher test dependencies are required; install DataFetcher/requirements.txt"
+    )
+if HAS_DEPENDENCIES:
+    import duckdb
+    import pandas as pd
+
+    REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+    DATA_FETCHER_ROOT = REPOSITORY_ROOT / "DataFetcher"
+    sys.path.insert(0, str(DATA_FETCHER_ROOT))
+    import FetchYahoo  # noqa: E402
+    from MarketDataStore import YAHOO_IDENTITY, saveBarsToDuckdb  # noqa: E402
+
+    FETCHER_PATH = REPOSITORY_ROOT / "DataFetcher" / "FetchYahoo.py"
 
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
-DATA_FETCHER_ROOT = REPOSITORY_ROOT / "DataFetcher"
-sys.path.insert(0, str(DATA_FETCHER_ROOT))
-import FetchYahoo  # noqa: E402
-from MarketDataStore import YAHOO_IDENTITY, saveBarsToDuckdb  # noqa: E402
-
-
-FETCHER_PATH = REPOSITORY_ROOT / "DataFetcher" / "FetchYahoo.py"
-
-
+@unittest.skipUnless(HAS_DEPENDENCIES, "DataFetcher dependencies are not installed")
 class FetchYahooCliTest(unittest.TestCase):
     def test_help_exposes_explicit_historical_window_and_store_path(self) -> None:
         result = subprocess.run(

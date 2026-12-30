@@ -1,24 +1,34 @@
 from __future__ import annotations
 
+import importlib.util
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 
-import duckdb
-import pandas as pd
+HAS_DEPENDENCIES = all(importlib.util.find_spec(name) for name in ("duckdb", "pandas"))
+REQUIRE_DEPENDENCIES = os.environ.get("BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES") == "1"
+if REQUIRE_DEPENDENCIES and not HAS_DEPENDENCIES:
+    raise RuntimeError(
+        "DataFetcher test dependencies are required; install DataFetcher/requirements.txt"
+    )
+if HAS_DEPENDENCIES:
+    import duckdb
+    import pandas as pd
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
-DATA_FETCHER_ROOT = REPOSITORY_ROOT / "DataFetcher"
-sys.path.insert(0, str(DATA_FETCHER_ROOT))
+    REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+    DATA_FETCHER_ROOT = REPOSITORY_ROOT / "DataFetcher"
+    sys.path.insert(0, str(DATA_FETCHER_ROOT))
 
-from MarketDataStore import (  # noqa: E402
-    BarIdentity,
-    YAHOO_IDENTITY,
-    saveBarsToDuckdb,
-)
+    from MarketDataStore import (  # noqa: E402
+        BarIdentity,
+        YAHOO_IDENTITY,
+        saveBarsToDuckdb,
+    )
 
 
+@unittest.skipUnless(HAS_DEPENDENCIES, "DataFetcher dependencies are not installed")
 class MarketDataStoreTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="bte-market-data-store-")

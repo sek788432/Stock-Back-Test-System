@@ -171,7 +171,7 @@ public:
   select(const SnapshotSelectRequest &request,
          const core::CancellationToken &cancellation = {}) const;
 
-  [[nodiscard]] std::string researchWarning() const;
+  [[nodiscard]] const std::string &researchWarning() const noexcept;
 
   /// Returns the latest source close before a UTC date boundary. The boundary
   /// must be midnight UTC; no earlier row is represented by an empty value.

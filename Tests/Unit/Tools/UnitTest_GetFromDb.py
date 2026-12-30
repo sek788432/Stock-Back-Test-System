@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -8,23 +10,31 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import duckdb
-import pandas as pd
+HAS_DEPENDENCIES = all(importlib.util.find_spec(name) for name in ("duckdb", "pandas"))
+REQUIRE_DEPENDENCIES = os.environ.get("BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES") == "1"
+if REQUIRE_DEPENDENCIES and not HAS_DEPENDENCIES:
+    raise RuntimeError(
+        "DataFetcher test dependencies are required; install DataFetcher/requirements.txt"
+    )
+if HAS_DEPENDENCIES:
+    import duckdb
+    import pandas as pd
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
-DATA_FETCHER_ROOT = REPOSITORY_ROOT / "DataFetcher"
-sys.path.insert(0, str(DATA_FETCHER_ROOT))
+    REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+    DATA_FETCHER_ROOT = REPOSITORY_ROOT / "DataFetcher"
+    sys.path.insert(0, str(DATA_FETCHER_ROOT))
 
-import GetFromDb  # noqa: E402
-from MarketDataStore import BarIdentity, YAHOO_IDENTITY, saveBarsToDuckdb  # noqa: E402
-from SourceManifest import (  # noqa: E402
-    SOURCE_MANIFEST_NAME,
-    loadSourceManifest,
-    sourceFileDeclaration,
-    writeSourceManifest,
-)
+    import GetFromDb  # noqa: E402
+    from MarketDataStore import BarIdentity, YAHOO_IDENTITY, saveBarsToDuckdb  # noqa: E402
+    from SourceManifest import (  # noqa: E402
+        SOURCE_MANIFEST_NAME,
+        loadSourceManifest,
+        sourceFileDeclaration,
+        writeSourceManifest,
+    )
 
 
+@unittest.skipUnless(HAS_DEPENDENCIES, "DataFetcher dependencies are not installed")
 class GetFromDbIdentityTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="bte-export-identity-")
@@ -122,6 +132,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
         )
         return csvPath, csvBytes, manifestPath, manifestPath.read_bytes()
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_retained_missing_or_stale_declaration_cannot_overwrite_aapl(self) -> None:
         for stale in (False, True):
             with self.subTest(stale=stale):
@@ -155,6 +166,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
                     {path.name: path.read_bytes() for path in output.iterdir()}, before
                 )
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_stage_write_and_publish_failures_preserve_generation(self) -> None:
         database = self.createMixedDatabase()
         for failure in ("export", "manifest", "publish"):
@@ -182,6 +194,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
                     {path.name: path.read_bytes() for path in output.iterdir()}, before
                 )
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_unsupported_atomic_exchange_preserves_yahoo_generation(self) -> None:
         database = self.createMixedDatabase()
         output = self.root / "unsupported-exchange"
@@ -197,6 +210,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
             {path.name: path.read_bytes() for path in output.iterdir()}, before
         )
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_filename_collisions_fail_before_creating_or_changing_outputs(self) -> None:
         database = self.root / "collision.duckdb"
         for symbol in ("BRK.B", "BRK_B"):
@@ -220,6 +234,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
                 {path.name: path.read_bytes() for path in output.iterdir()}, before
             )
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_case_insensitive_alias_rejected_without_changes(self) -> None:
         database = self.root / "case.duckdb"
         for symbol in ("AAPL", "aapl"):
@@ -265,6 +280,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
         )
         return database
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_export_without_source_selector_rejects_mixed_providers_before_writing(
         self,
     ) -> None:
@@ -276,6 +292,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
 
         self.assertFalse(outputDirectory.exists())
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_provider_filter_exports_only_that_identity_with_provenance(self) -> None:
         database = self.createMixedDatabase()
         outputDirectory = self.root / "yahoo-export"
@@ -296,6 +313,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
         self.assertEqual(declarations[0].timeframe, "ohlcv-1h")
         self.assertNotIn("yahoo", (outputDirectory / SOURCE_MANIFEST_NAME).read_text())
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_yahoo_export_requires_provenance_before_writing(self) -> None:
         database = self.root / "yahoo-only.duckdb"
         saveBarsToDuckdb(self.barFrame(), str(database), YAHOO_IDENTITY)
@@ -308,6 +326,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
 
         self.assertFalse(outputDirectory.exists())
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_yahoo_export_rejects_legacy_output_before_overwrite(self) -> None:
         database = self.root / "yahoo-existing.duckdb"
         saveBarsToDuckdb(self.barFrame(), str(database), YAHOO_IDENTITY)
@@ -322,6 +341,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
 
         self.assertEqual(csvPath.read_bytes(), original)
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_yahoo_export_cannot_write_to_snapshot_input_directory(self) -> None:
         database = self.root / "yahoo-snapshot.duckdb"
         saveBarsToDuckdb(self.barFrame(), str(database), YAHOO_IDENTITY)
@@ -335,6 +355,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
 
         self.assertFalse(outputDirectory.exists())
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_export_rejects_switching_provider_in_an_annotated_directory(self) -> None:
         database = self.createMixedDatabase()
         outputDirectory = self.root / "provider-switch"
@@ -347,6 +368,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
 
         self.assertEqual(yahooCsv.read_bytes(), original)
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_empty_database_preserves_existing_outputs_and_schema(self) -> None:
         database = self.root / "empty.duckdb"
         connection = duckdb.connect(str(database))
@@ -368,6 +390,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
         connection.close()
         self.assertEqual(tableCount, 0)
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_empty_symbol_selection_preserves_existing_outputs(self) -> None:
         database = self.root / "no-matching-symbol.duckdb"
         saveBarsToDuckdb(
@@ -386,6 +409,7 @@ class GetFromDbIdentityTest(unittest.TestCase):
         self.assertEqual(csvPath.read_bytes(), csvBytes)
         self.assertEqual(manifestPath.read_bytes(), manifestBytes)
 
+    @unittest.skipUnless(os.name == "posix", "Atomic directory exchange requires POSIX")
     def test_missing_symbol_preserves_entire_previous_generation(self) -> None:
         database = self.root / "partial-symbols.duckdb"
         saveBarsToDuckdb(

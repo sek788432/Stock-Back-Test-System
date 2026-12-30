@@ -786,9 +786,8 @@ TEST(TradingStartTest,
     std::filesystem::create_directories(resultStore / name);
   }
   const auto rejected = bte::bindings::TradingSession::startRecorded(
-      bars, 0U, 100'000'000, resultStore, dataStore,
-      selection.value().identity, "SYN",
-      bte::results::TradingStartMode::selectedDate);
+      bars, 0U, 100'000'000, resultStore, dataStore, selection.value().identity,
+      "SYN", bte::results::TradingStartMode::selectedDate);
   ASSERT_FALSE(rejected.ok());
   EXPECT_EQ(rejected.error().code, bte::core::ErrorCode::invalidArgument);
   EXPECT_NE(rejected.error().message.find("yahooRegularSession"),

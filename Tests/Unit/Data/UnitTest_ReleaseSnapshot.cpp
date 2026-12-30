@@ -4267,3 +4267,34 @@ TEST(SegmentRetentionTest,
   ASSERT_TRUE(retriedRelease.ok()) << retriedRelease.error().message;
   EXPECT_EQ(retriedRelease.value().size(), commitBuilt.value().segments.size());
 }
+
+TEST(ReleaseSnapshotTest, rejectsUnsupportedAndIncompleteIdentityHeaders) {
+  {
+    ScopedSnapshotFixture fixture{"dup-schema-col"};
+    writeFile(fixture.source() / "SYN.csv",
+              "symbol,ts,open,high,low,close,volume,schemaName,schemaName\n"
+              "SYN,2024-06-07 19:30:00+00:00,100,101,99,100,100,ohlcv-1h,"
+              "ohlcv-1h\n");
+    const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+    EXPECT_FALSE(built.ok());
+  }
+  {
+    ScopedSnapshotFixture fixture{"missing-adjustment-col"};
+    writeFile(fixture.source() / "SYN.csv",
+              "symbol,ts,open,high,low,close,volume,source,schemaName,session\n"
+              "SYN,2024-06-07 19:30:00+00:00,100,101,99,100,100,yahoo,"
+              "ohlcv-1h,regular\n");
+    const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+    EXPECT_FALSE(built.ok());
+  }
+  {
+    ScopedSnapshotFixture fixture{"missing-source-col"};
+    writeFile(fixture.source() / "SYN.csv",
+              "symbol,ts,open,high,low,close,volume,schemaName,session,"
+              "adjustmentBasis\n"
+              "SYN,2024-06-07 19:30:00+00:00,100,101,99,100,100,ohlcv-1h,"
+              "regular,unknown\n");
+    const auto built = bte::data::buildReleaseSnapshot(fixture.buildRequest());
+    EXPECT_FALSE(built.ok());
+  }
+}

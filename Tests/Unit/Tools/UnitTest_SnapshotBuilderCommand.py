@@ -1,10 +1,22 @@
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+HAS_DATAFETCHER_DEPENDENCIES = all(
+    importlib.util.find_spec(name) for name in ("duckdb", "pandas")
+)
+if (
+    os.environ.get("BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES") == "1"
+    and not HAS_DATAFETCHER_DEPENDENCIES
+):
+    raise RuntimeError(
+        "DataFetcher test dependencies are required; install DataFetcher/requirements.txt"
+    )
 
 
 class SnapshotBuilderCommandTest(unittest.TestCase):
@@ -49,6 +61,9 @@ class SnapshotBuilderCommandTest(unittest.TestCase):
             timeout=30,
         )
 
+    @unittest.skipUnless(
+        HAS_DATAFETCHER_DEPENDENCIES, "DataFetcher dependencies are not installed"
+    )
     def test_multiple_yahoo_fetch_observations_reach_snapshot(self) -> None:
         import sys
         from unittest.mock import Mock, patch

@@ -3173,6 +3173,7 @@ TEST_F(ResultStoreFixture, schemaFourRecoveryAddsInterruptedTerminalRecord) {
     auto writer = store.value()->begin(tradingDescriptor());
     ASSERT_TRUE(writer.ok()) << writer.error().message;
     resultId = writer.value()->resultId();
+    EXPECT_EQ(writer.value()->dataProfile(), "vendorExtendedHours");
     ASSERT_TRUE(
         writer.value()
             ->appendTradingRecords("checkpoint", {tradingRecords().front()})
@@ -3429,6 +3430,7 @@ TEST_F(ResultStoreFixture, schemaFourInterruptedRecoveryRetriesSqlFailures) {
         const auto writer = store.value()->begin(tradingDescriptor());
         ASSERT_TRUE(writer.ok()) << writer.error().message;
         resultId = writer.value()->resultId();
+        EXPECT_EQ(writer.value()->dataProfile(), "vendorExtendedHours");
         ASSERT_TRUE(
             writer.value()->appendTradingRecords("ledger", records).ok());
       }
@@ -3464,6 +3466,7 @@ TEST_F(ResultStoreFixture,
     auto writer = store.value()->begin(tradingDescriptor());
     ASSERT_TRUE(writer.ok()) << writer.error().message;
     resultId = writer.value()->resultId();
+    EXPECT_EQ(writer.value()->dataProfile(), "vendorExtendedHours");
     auto records = tradingRecords();
     ASSERT_TRUE(writer.value()
                     ->appendTradingRecords("checkpoint", {records.front()})
@@ -3679,6 +3682,7 @@ TEST_F(ResultStoreFixture,
     auto writer = store.value()->begin(schemaThreeDescriptor());
     ASSERT_TRUE(writer.ok()) << writer.error().message;
     resultId = writer.value()->resultId();
+    EXPECT_EQ(writer.value()->dataProfile(), "vendorExtendedHours");
     ASSERT_TRUE(writer.value()->append(records()).ok());
   }
 
@@ -6285,6 +6289,7 @@ TEST_F(ResultStoreFixture,
       auto writer = store.value()->begin(descriptor());
       ASSERT_TRUE(writer.ok()) << writer.error().message;
       resultId = writer.value()->resultId();
+      EXPECT_EQ(writer.value()->dataProfile(), "vendorExtendedHours");
       ASSERT_TRUE(writer.value()->append(records()).ok());
       bte::results::testing::failNext(point);
       const auto failed = writer.value()->finalizeAndPromote(
@@ -7114,6 +7119,7 @@ TEST_F(ResultStoreFixture,
       auto writer = store.value()->begin(descriptor());
       EXPECT_TRUE(writer.ok());
       resultId = writer.value()->resultId();
+      EXPECT_EQ(writer.value()->dataProfile(), "vendorExtendedHours");
       if (withRecords) {
         EXPECT_TRUE(writer.value()->append(records()).ok());
       }

@@ -157,12 +157,12 @@ constexpr std::string_view manifestMagic = "BTE-SNAPSHOT-MANIFEST-V1";
 constexpr std::string_view hourlyTimeframe = "ohlcv-1h";
 
 struct SnapshotProfileDefinition final {
-  SnapshotProfile profile;
+  SnapshotProfile profile = SnapshotProfile::vendorExtendedHours;
   std::string_view name;
   std::string_view provider;
   std::string_view session;
   std::string_view adjustmentBasis;
-  bool requiresCompleteIdentity;
+  bool requiresCompleteIdentity = false;
 };
 
 constexpr std::array snapshotProfiles{
@@ -1683,7 +1683,7 @@ struct ReleaseSnapshotReader::Impl {
   bool exactOnly = false;
 };
 
-std::string ReleaseSnapshotReader::researchWarning() const {
+const std::string &ReleaseSnapshotReader::researchWarning() const noexcept {
   return impl_->researchWarning;
 }
 

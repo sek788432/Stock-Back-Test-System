@@ -1,19 +1,29 @@
 from __future__ import annotations
 
+import importlib.util
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import pandas as pd
+HAS_DEPENDENCIES = all(importlib.util.find_spec(name) for name in ("pandas", "yfinance"))
+REQUIRE_DEPENDENCIES = os.environ.get("BTE_REQUIRE_DATAFETCHER_TEST_DEPENDENCIES") == "1"
+if REQUIRE_DEPENDENCIES and not HAS_DEPENDENCIES:
+    raise RuntimeError(
+        "DataFetcher test dependencies are required; install DataFetcher/requirements.txt"
+    )
+if HAS_DEPENDENCIES:
+    import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "DataFetcher"))
-import FetchYahoo
-import GetFromDb
-from MarketDataStore import YAHOO_IDENTITY
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "DataFetcher"))
+    import FetchYahoo
+    import GetFromDb
+    from MarketDataStore import YAHOO_IDENTITY
 
 
+@unittest.skipUnless(HAS_DEPENDENCIES, "DataFetcher dependencies are not installed")
 class YahooSplitEventsTest(unittest.TestCase):
     def raw(self):
         return pd.DataFrame(
