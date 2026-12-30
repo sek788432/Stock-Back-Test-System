@@ -76,6 +76,19 @@ if mode == 'log_flood':
         'status': 'degraded',
         'detail': 'ws_down',
     }), flush=True)
+    print(json.dumps({
+        'schema_version': 1,
+        'event_type': 'track_status',
+        'track': 'wss',
+        'status': 'ok',
+    }), flush=True)
+    print(json.dumps({
+        'schema_version': 1,
+        'event_type': 'track_status',
+        'track': 'http_bar',
+        'status': 'received',
+        'bar_interval': '1m',
+    }), flush=True)
     for st in ('timeout', 'exhausted', 'degraded', 'stale', 'ok'):
         print(json.dumps({
             'schema_version': 1,
@@ -176,14 +189,6 @@ if mode == 'all_exhausted':
 if mode == 'msft_clean':
     print(json.dumps({
         'schema_version': 1,
-        'event_type': 'track_status',
-        'track': 'http_1m',
-        'symbol': 'MSFT',
-        'status': 'received',
-        'bar_interval': '1m',
-    }), flush=True)
-    print(json.dumps({
-        'schema_version': 1,
         'event_type': 'http_bar',
         'track': 'http_bar',
         'symbol': 'MSFT',
@@ -200,10 +205,20 @@ if mode == 'msft_clean':
     }), flush=True)
     print(json.dumps({
         'schema_version': 1,
+        'event_type': 'track_status',
+        'track': 'http_1m',
+        'symbol': 'MSFT',
+        'status': 'received',
+        'bar_interval': '1m',
+    }), flush=True)
+    print(json.dumps({
+        'schema_version': 1,
         'event_type': 'wss_tick_preview',
         'track': 'wss',
         'symbol': 'MSFT',
         'price': 461.5,
+        'change': 0.0,
+        'change_percent': 0.0,
         'received_at': '2026-12-29T16:52:05+00:00',
         'is_final_ohlcv': False,
     }), flush=True)
@@ -420,9 +435,30 @@ void MarketMonitorTabTest::
       R"({"event_type":"http_1m_bar","symbol":"AAPL","provider_timestamp":"t","volume":-1.0})")));
 
   // track_status validation and valid payload branches
+  QVERIFY(std::holds_alternative<
+          MarketMonitorParseError>(parseMarketMonitorJsonLine(
+      R"({"event_type":"wss_tick_preview","symbol":"AAPL","price":null})")));
+  QVERIFY(std::holds_alternative<
+          MarketMonitorParseError>(parseMarketMonitorJsonLine(
+      R"({"event_type":"wss_tick_preview","symbol":"AAPL","price":10.0,"day_volume":-5})")));
+  QVERIFY(std::holds_alternative<
+          MarketMonitorParseError>(parseMarketMonitorJsonLine(
+      R"({"event_type":"wss_tick_preview","symbol":"AAPL","price":10.0,"change":null,"day_volume":null,"is_final_ohlcv":true})")));
+  QVERIFY(std::holds_alternative<
+          MarketMonitorParseError>(parseMarketMonitorJsonLine(
+      R"({"event_type":"http_1m_bar","symbol":"AAPL","provider_timestamp":"t","bar_interval":"5m"})")));
+  const auto barFallback = parseMarketMonitorJsonLine(
+      R"({"event_type":"http_1m_bar","symbol":"AAPL","provider_timestamp":"t","requested_interval":"1h","is_final_ohlcv":false})");
+  QVERIFY(std::holds_alternative<MarketMonitorMinuteBar>(barFallback));
+  QCOMPARE(std::get<MarketMonitorMinuteBar>(barFallback).barInterval,
+           QStringLiteral("1h"));
+  QVERIFY(!std::get<MarketMonitorMinuteBar>(barFallback).isFinalOhlcv);
   QVERIFY(std::holds_alternative<MarketMonitorParseError>(
       parseMarketMonitorJsonLine(
           R"({"event_type":"track_status","track":"wss"})")));
+  QVERIFY(std::holds_alternative<
+          MarketMonitorParseError>(parseMarketMonitorJsonLine(
+      R"({"event_type":"track_status","track":"http_1m","status":"ok","bar_interval":"5m"})")));
   QVERIFY(std::holds_alternative<
           MarketMonitorParseError>(parseMarketMonitorJsonLine(
       R"({"event_type":"track_status","track":"wss","status":"ok","attempt":"bad"})")));
@@ -570,6 +606,11 @@ void MarketMonitorTabTest::
   QVERIFY(httpState->text().contains("1m HTTP: Idle"));
   tab.setBarInterval(QStringLiteral("invalid"));
   QVERIFY(httpState->text().contains("1m HTTP: Idle"));
+  auto *intervalCombo =
+      tab.findChild<QComboBox *>("marketMonitorBarIntervalCombo");
+  QVERIFY(intervalCombo != nullptr);
+  intervalCombo->setCurrentIndex(0);
+  QCOMPARE(table->horizontalHeaderItem(6)->text(), QStringLiteral("1h O"));
 
   qunsetenv("BTE_MARKET_MONITOR_PYTHON");
   qunsetenv("BTE_MARKET_MONITOR_SCRIPT");
@@ -746,6 +787,8 @@ void MarketMonitorTabTest::
   }));
   QVERIFY(!logView->toPlainText().contains("INVALIDSYM9999"));
   QCOMPARE(table->horizontalHeaderItem(6)->text(), QStringLiteral("1m O"));
+  QCOMPARE(table->item(0, 2)->foreground().color(),
+           QColor(QStringLiteral("#dce9f5")));
   QCOMPARE(table->item(0, 13)->text(), QStringLiteral("WSS ok · 1m new"));
   stop->click();
 
