@@ -18,6 +18,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace bte::bindings {
@@ -83,7 +84,7 @@ struct BacktestConfiguration {
   std::optional<strategy::SelectableStrategyPlan> selectableStrategy =
       std::nullopt;
   std::optional<PythonStrategyConfiguration> pythonStrategy = std::nullopt;
-  std::string snapshotId = "";
+  std::string snapshotId = std::string{std::string_view{}};
 };
 
 struct PersistedBacktestStorage {
