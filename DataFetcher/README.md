@@ -252,4 +252,62 @@ From the repository root with `.venv` activated (and **`DATABENTO_API_KEY`** exp
 python3 DataFetcher/FetchDatabento.py --help
 python3 DataFetcher/FetchYahoo.py --help
 python3 DataFetcher/GetFromDb.py --help
+python3 DataFetcher/YahooDualTrackMonitor.py --help
 ```
+
+---
+
+## Dual-track Yahoo research monitor (WSS preview + 1h/1m HTTP OHLCV)
+
+**Developer-only research tooling; not V1 release runtime data, no DuckDB writes,
+and no trading/backtest authority.**
+
+> **Authorization warning:** Do **not** connect to live Yahoo Finance HTTP or
+> WebSocket endpoints until applicable authorization is established. The
+> [Yahoo US Terms of Service](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html)
+> prohibit automated collection without express prior permission. A successful
+> connection is not authorization, and redistribution rights are not established.
+
+The monitor splits into four focused modules:
+
+| Module | Role |
+|---|---|
+| `DataFetcher/YahooDualTrackMonitor.py` | Unified dual-track JSONL CLI (`schema_version: 1`) combining WSS preview ticks and HTTP OHLCV polling (`--bar-interval 1h` default; `1m` optional) with fault isolation, degradation, stale watchdog, sanitized allowlisted error codes, isolated output worker, and POSIX `SIGTERM`/`SIGINT` cleanup (returns exit code `143` on `SIGTERM`). |
+| `DataFetcher/YahooStream.py` | Unofficial Yahoo WebSocket client (`wss://streamer.finance.yahoo.com/?version=2`) using pinned `yfinance 1.8.0` `PricingData` protobuf decoding for live preview ticks (`price`, `change`, `change_percent`, `timestamp_ms`, `day_volume`, `session`). |
+| `DataFetcher/YahooMinuteBars.py` | POSIX-only HTTP bar polling runner (`Ticker.history(period='5d' for 1h | '1d' for 1m, interval=..., auto_adjust=False, back_adjust=False, repair=False, prepost=False)`) with isolated worker/output subprocesses, closed-allowlist error code replies, and `SIGTERM`/zombie reaping (including Darwin `EPERM` fallback on exited session leaders). Standalone CLI stays backwards-compatible at `--bar-interval 1m`. |
+| `DataFetcher/YahooMinuteBarsParser.py` | Cross-platform pure validation, OHLCV normalization (`1h`/`60m` or `1m` granularity check), closed-allowlist error classification, protocol codec, and bounded LRU `BarDeduplicationCache` (`new` / `revised` / unchanged suppression). |
+
+### JSONL event contract (`schema_version: 1`)
+
+Each line emitted by `YahooDualTrackMonitor.py` declares `event_type` and `track`:
+
+- `event_type: "wss_tick_preview"`, `track: "wss"`, `is_final_ohlcv: false` —
+  live preview tick from Yahoo WebSocket. Not authoritative OHLCV and not a
+  verified exchange-wide trade feed; `provider_timestamp_unit` remains
+  `"unknown"`.
+- `event_type: "http_1m_bar"` (also accepted as `"http_bar"`), `track: "http_1m"`, `bar_interval: "1h" | "1m"`, `is_final_ohlcv: true` —
+  `yfinance`-normalized HTTP OHLCV bar snapshot (`1h` default to align with the
+  hourly research pipeline and avoid Yahoo's ~16-minute `1m` chart gap; `1m`
+  selectable via `--bar-interval 1m`). `yfinance 1.8.0` imputes missing volume
+  as `0`, so normalized `0` is emitted as `null`; upstream duplicate drops are
+  unobservable. `interval_provenance` and `status` remain `"unknown"`; `change`
+  is `"new"` or `"revised"` from local LRU comparison, not provider finality.
+- `event_type: "track_status"`, `track: "wss" | "http_1m" | "monitor"` —
+  lifecycle, retry, `stale`, `degraded`, and `exhausted` states (carrying
+  `bar_interval` and sanitized allowlisted `detail` codes on HTTP errors, never
+  raw tracebacks or secrets). If one track exhausts retries, it emits
+  `status: "degraded"` while the surviving track continues. Exit code `1` occurs
+  only when both tracks exhaust.
+
+If authorized, run from the repository root with an isolated Python 3.12+
+environment containing `DataFetcher/requirements.txt` (and `websockets` for the
+loopback tests):
+
+```bash
+Output/DataFetcherTestVenv/bin/python -B DataFetcher/YahooDualTrackMonitor.py \
+  AAPL MSFT --bar-interval 1h --interval 60 --timeout 10 --stale-seconds 90
+```
+
+Latency, feed delay, exchange completeness, split/volume adjustment basis, and
+redistribution rights remain unverified. Do not feed this monitor's output into
+`StockData/Extracted`, DuckDB, Backtest, or Simulated Trading.

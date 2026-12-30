@@ -435,6 +435,44 @@ Revealing a terminal blind session requires confirmation; reveal preference is
 presentation metadata outside the canonical Result hash. Generic Replay rejects
 Simulated Trading results and routes them to the read-only Sessions review.
 
+### 2.6 Market Monitor tab — developer-only dual-track research monitor
+
+The **Market Monitor** tab (`MarketMonitorTab`) is a standalone macOS/POSIX
+developer research page mounted after **Replay**. It supervises an explicitly
+configured external Python interpreter running
+`DataFetcher/YahooDualTrackMonitor.py` over a single UI-thread `QProcess` and
+parses bounded JSON lines (`schema_version: 1`, 64 KiB line limit, 512 KiB
+buffer limit, 200-line diagnostics log).
+
+- **Strict manual start:** the tab starts idle and never connects to Yahoo on
+  startup or tab switch. It displays a concise warning banner covering the
+  unofficial dual-track source (WebSocket tick preview plus HTTP OHLCV polling
+  with `1h` default and optional `1m`), unknown latency/finality/adjustment
+  basis, and Yahoo Terms of Service authorization requirements. Advanced path
+  and polling options (`Bar Interval`, `Poll Interval`, `Timeout`, `Stale
+  Threshold`, `Python Executable`, `Monitor Script`) sit inside a collapsible
+  **Developer Settings** group that defaults to collapsed when valid paths are
+  configured and auto-expands when missing or invalid.
+- **Complete isolation:** it does not reuse the bundled strategy Python
+  runtime, never falls back to system Python or auto-installs packages, writes
+  no DuckDB or Result files, and does not interact with Backtest or Simulated
+  Trading.
+- **Distinct dual-track presentation:** WSS preview ticks (`is_final_ohlcv:
+  false`) populate price, colorized signed change/percent, session, day volume,
+  and compact UTC receipt time separately from HTTP OHLCV bars (`is_final_ohlcv:
+  true`, `bar_interval: "1h" | "1m"`), which adapt column headers (`1h` / `1m`),
+  render missing volume/OHLC as `N/A`, and show symbol identity plus local
+  `new`/`revised` change markers. Full ISO-8601 timestamps stay in cell
+  tooltips. Per-symbol HTTP failures aggregate cleanly across requested symbols
+  (`Active`, `Partial (X/Y failed)`, `Failing (X/Y)`, `Exhausted`) so one
+  invalid ticker does not mask healthy symbols as globally exhausted; row
+  status cells combine WSS and HTTP states, sanitized allowlisted error `detail`
+  codes appear in the diagnostics log and tooltips, and the log auto-clears on
+  restart with a manual **Clear Log** button and auto-scroll.
+- **Bounded shutdown and platform scope:** stopping or closing the window sends
+  `SIGTERM`, waits up to the bounded termination timeout, and escalates to
+  `SIGKILL` if needed. Windows is visibly disabled as unsupported.
+
 ## 3. View-model seam
 
 Catalog requests carry value-owned entries and typed recovery notices from

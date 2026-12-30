@@ -287,6 +287,20 @@ cd Output && ctest --output-on-failure
 | `BTE_PYTHON_RUNTIME_ARTIFACTS_DIR` | `Output/PythonRuntimeArtifacts` | Offline cache of the exact CPython archive and package wheels |
 | `BTE_COVERAGE`     | `OFF`   | Add gcov-compatible test coverage instrumentation |
 
+### Developer-only Market Monitor configuration
+
+The **Market Monitor** tab (`MarketMonitorTab`) is manual-start only and
+accepts two optional environment variables (it never falls back to system
+Python or the bundled strategy runtime):
+
+- `BTE_MARKET_MONITOR_PYTHON`: absolute path to an external Python 3.12+
+  interpreter with `DataFetcher/requirements.txt` (and `websockets` for
+  loopback tests) installed, e.g. `Output/DataFetcherTestVenv/bin/python`.
+- `BTE_MARKET_MONITOR_SCRIPT`: path to `DataFetcher/YahooDualTrackMonitor.py`
+  (defaults to `<cwd>/DataFetcher/YahooDualTrackMonitor.py` when present).
+  Developer Settings default to collapsed when both paths resolve to valid
+  files; HTTP bars default to `1h` (`--bar-interval 1h`), with `1m` optional.
+
 The `analysis` and `coverage` presets back the merge-blocking quality jobs.
 Analyzer and changed-code coverage commands are documented in
 [`Specs/CiDevFlow.md`](Specs/CiDevFlow.md) §7.

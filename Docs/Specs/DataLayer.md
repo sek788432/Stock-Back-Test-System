@@ -127,7 +127,7 @@ requested symbols that resolve to one CSV and rejects row-symbol mismatches.
 | Source | Role | Release runtime authority |
 |---|---|---|
 | Databento | Upstream developer acquisition source | No |
-| Yahoo Finance via `yfinance` | Developer-only regular-session hourly history source | No |
+| Yahoo Finance via `yfinance` | Developer-only regular-session hourly history source and standalone dual-track research monitor (WSS preview + 1h default / optional 1m HTTP poll, never written to DuckDB or snapshots) | No |
 | `DataFetcher/` | Developer-only ingestion, validation, and extraction pipeline | No |
 | `StockData/MarketData.duckdb` | Mutable developer store owned by Python | No |
 | `StockData/Extracted` | Tracked input to the release snapshot build | Build input only |
