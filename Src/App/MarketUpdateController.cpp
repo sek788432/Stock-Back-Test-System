@@ -1,11 +1,17 @@
 #include "MarketUpdateController.h"
 
+#include <QChar>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
+#include <QJsonValue>
+#include <QList>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QTimer>
+#include <QtGlobal>
+#include <qcontainerfwd.h>
 
 #include <memory>
 #include <utility>

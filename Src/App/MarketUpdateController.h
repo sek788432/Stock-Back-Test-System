@@ -3,9 +3,9 @@
 #include <QByteArray>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 
 class QProcess;
-class QTimer;
 
 namespace bte::app {
 

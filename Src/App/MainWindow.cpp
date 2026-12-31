@@ -10,7 +10,10 @@
 #include "Bte/Frontend/StrategyTab.h"
 #include "Bte/Frontend/TradingTab.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
+#include <QByteArray>
+#include <QByteArrayView>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateEdit>
@@ -20,8 +23,10 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QHeaderView>
+#include <QIODevice>
 #include <QLabel>
 #include <QLineEdit>
+#include <QList>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QObject>
@@ -34,6 +39,7 @@
 #include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QVariant>
 #include <QtCore/Qt>
 #include <QtCore/qtenvironmentvariables.h>
 #include <QtGui/qaction.h>
