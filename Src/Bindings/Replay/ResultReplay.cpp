@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <ranges> // IWYU pragma: keep
+#include <ratio>
 #include <span>
 #include <string>
 #include <string_view>
