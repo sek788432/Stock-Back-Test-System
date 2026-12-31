@@ -585,11 +585,15 @@ class SnapshotUpdateIntegrationTest(unittest.TestCase):
             builder.chmod(0o700)
             process = subprocess.Popen([sys.executable, '-m', 'DataFetcher.YahooMarketUpdate',
                 '--db-path', database, '--snapshot-store', str(root / 'store'),
-                '--snapshot-builder', str(builder)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                '--snapshot-builder', str(builder)], cwd=Path(__file__).resolve().parents[3],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 deadline = time.monotonic() + 10
-                while not pidfile.exists() and time.monotonic() < deadline:
+                while not pidfile.exists() and process.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.02)
+                if process.poll() is not None:
+                    _, stderr = process.communicate()
+                    self.fail(f'updater exited before builder started: {stderr.decode(errors="replace")}')
                 self.assertTrue(pidfile.exists(), 'builder did not start')
                 child_pid = int(pidfile.read_text())
                 process.send_signal(signal.SIGTERM)
