@@ -22,7 +22,7 @@
 #include <memory>
 #include <optional>
 #include <ranges> // IWYU pragma: keep
-#include <ratio> // IWYU pragma: keep (required by the ARM64 standard library)
+#include <ratio>  // IWYU pragma: keep (required by the ARM64 standard library)
 #include <span>
 #include <string>
 #include <string_view>
