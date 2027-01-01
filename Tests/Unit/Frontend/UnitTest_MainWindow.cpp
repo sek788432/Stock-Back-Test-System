@@ -308,6 +308,9 @@ void MainWindowTest::marketUpdateAdoptsPublishedSnapshot() {
   auto *updater = window.findChild<bte::app::MarketUpdateController *>();
   auto *updateStatus = window.findChild<QLabel *>("marketUpdateStatusLabel");
   QVERIFY(updater && updateStatus);
+  updater->symbolProgress("NEW", "updated history", "updated gap");
+  QCOMPARE(gaps->rowCount(), 1);
+  QCOMPARE(gaps->item(0, 1)->text(), QString{"updated history"});
   updater->snapshotReady(QString(64, 'f'));
   QVERIFY(bte::test::waitUntil(
       [updateStatus] {
@@ -516,6 +519,39 @@ void MainWindowTest::restoresMarketUpdateConfigurationForDirectAppLaunch() {
       [symbol] { return symbol->currentText() == "RESTORED"; }));
   QVERIFY(window.findChild<QLabel *>("marketUpdateStatusLabel"));
   window.close();
+  const auto clearUpdaterEnvironment = [] {
+    for (const auto *name :
+         {"BTE_MARKET_UPDATE_PYTHON", "BTE_MARKET_UPDATE_ROOT",
+          "BTE_MARKET_UPDATE_DB", "BTE_MARKET_UPDATE_BUILDER"})
+      qunsetenv(name);
+  };
+  clearUpdaterEnvironment();
+  QVERIFY(qputenv("BTE_DATA_STORE",
+                  QString::fromStdString(store.string()).toUtf8()));
+  {
+    bte::app::MainWindow suppliedStore;
+    QCOMPARE(qEnvironmentVariable("BTE_MARKET_UPDATE_DB"), database);
+    suppliedStore.close();
+  }
+  clearUpdaterEnvironment();
+  qunsetenv("BTE_DATA_STORE");
+  qunsetenv("BTE_DATA_SNAPSHOT_ID");
+  std::filesystem::remove(store / "CurrentMixedSnapshot");
+  {
+    bte::app::MainWindow missingPointer;
+    QVERIFY(qEnvironmentVariable("BTE_DATA_SNAPSHOT_ID").isEmpty());
+    missingPointer.close();
+  }
+  clearUpdaterEnvironment();
+  qunsetenv("BTE_DATA_STORE");
+  std::ofstream invalidPointer{store / "CurrentMixedSnapshot"};
+  invalidPointer << "invalid\n";
+  invalidPointer.close();
+  {
+    bte::app::MainWindow invalidSnapshot;
+    QVERIFY(qEnvironmentVariable("BTE_DATA_SNAPSHOT_ID").isEmpty());
+    invalidSnapshot.close();
+  }
   QVERIFY(qputenv("BTE_MARKET_UPDATE_PYTHON", executable.toUtf8()));
   QVERIFY(qputenv("BTE_MARKET_UPDATE_ROOT", temporary.path().toUtf8()));
   QVERIFY(qputenv("BTE_MARKET_UPDATE_DB", database.toUtf8()));
@@ -529,6 +565,13 @@ void MainWindowTest::restoresMarketUpdateConfigurationForDirectAppLaunch() {
     QCOMPARE(QSettings{}.value("MarketDataUpdate/database").toString(),
              database);
     configured.close();
+  }
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_PERSIST", "0"));
+  QSettings{}.remove("MarketDataUpdate");
+  {
+    bte::app::MainWindow notPersisted;
+    QVERIFY(!QSettings{}.contains("MarketDataUpdate/database"));
+    notPersisted.close();
   }
   QVERIFY(qputenv("BTE_MARKET_UPDATE_MODE", "disabled"));
   QSettings{}.remove("MarketDataUpdate");
