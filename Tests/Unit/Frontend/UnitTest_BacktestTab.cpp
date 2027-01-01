@@ -2527,10 +2527,14 @@ void BacktestTabTest::backtestDiagnosticsIncludeTerminalEvidence() {
       tab.findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
   auto *diagnosticsBox = tab.findChild<QGroupBox *>("backtestDiagnosticsBox");
   auto *drafts = tab.findChild<QComboBox *>("backtestUnsavedRunsCombo");
+  auto *refresh =
+      tab.findChild<QPushButton *>("backtestRefreshUnsavedRunsButton");
   QVERIFY(run != nullptr);
   QVERIFY(diagnostics != nullptr);
   QVERIFY(diagnosticsBox != nullptr);
   QVERIFY(drafts != nullptr);
+  QVERIFY(refresh != nullptr);
+  QVERIFY(bte::test::waitUntil([refresh] { return refresh->isEnabled(); }));
 
   QTest::mouseClick(run, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil(
