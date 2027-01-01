@@ -119,6 +119,7 @@ private slots:
   void marketUpdaterRejectsMalformedEventsAndReportsFailures();
   void marketUpdaterStopsAnUnresponsiveProcess();
   void marketUpdaterRejectsOversizedOutput();
+  void marketUpdaterRejectsUnterminatedOversizedOutput();
   void marketUpdaterReportsMissingExecutable();
   void restoresMarketUpdateConfigurationForDirectAppLaunch();
 
@@ -314,6 +315,7 @@ void MainWindowTest::marketUpdateAdoptsPublishedSnapshot() {
       },
       std::chrono::milliseconds{10000}));
   QCOMPARE(symbol->currentText(), QString{"NEW"});
+  QTest::qWait(350);
   window.close();
 }
 
@@ -425,6 +427,27 @@ void MainWindowTest::marketUpdaterReportsMissingExecutable() {
       if (event.at(0).toString().contains("process failed"))
         return true;
     }
+    return false;
+  }));
+}
+
+void MainWindowTest::marketUpdaterRejectsUnterminatedOversizedOutput() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  QVERIFY(writeFakeMarketUpdater(temporary.path(),
+                                 "import sys, "
+                                 "time\nsys.stdout.write('x'*262145)\nsys."
+                                 "stdout.flush()\ntime.sleep(30)\n"));
+  bte::app::MarketUpdateController controller{
+      QString::fromUtf8(BTE_TEST_PYTHON_EXECUTABLE), temporary.path(), "db",
+      "store", "builder"};
+  QSignalSpy status(&controller,
+                    &bte::app::MarketUpdateController::statusChanged);
+  controller.start();
+  QVERIFY(bte::test::waitUntil([&status] {
+    for (const auto &event : status)
+      if (event.at(0).toString().contains("output exceeded its limit"))
+        return true;
     return false;
   }));
 }
