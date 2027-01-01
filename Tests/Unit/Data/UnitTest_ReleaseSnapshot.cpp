@@ -4470,6 +4470,10 @@ TEST(ReleaseSnapshotTest, symbolRestrictedOpenValidatesOnlyRequestedSegments) {
                    ->lastCloseBeforeUtcDate(
                        "BBB", timestamp("2024-01-03 00:00:00+00:00"))
                    .ok());
+  EXPECT_FALSE(reader.value()
+                   ->lastDataDaysBeforeUtcDate(
+                       "BBB", timestamp("2024-01-03 00:00:00+00:00"), 1)
+                   .ok());
 }
 
 TEST(ReleaseSnapshotTest, mixedSourceIdentityChangesHashEvenWhenPricesMatch) {

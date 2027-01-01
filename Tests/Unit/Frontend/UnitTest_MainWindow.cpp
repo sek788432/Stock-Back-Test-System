@@ -304,6 +304,16 @@ void MainWindowTest::marketUpdateAdoptsPublishedSnapshot() {
   QCOMPARE(gaps->item(0, 0)->text(), QString{"NEW"});
   QVERIFY(gaps->item(0, 1)->text().contains("old"));
   QVERIFY(gaps->item(0, 2)->text().contains("begin"));
+  auto *updater = window.findChild<bte::app::MarketUpdateController *>();
+  auto *updateStatus = window.findChild<QLabel *>("marketUpdateStatusLabel");
+  QVERIFY(updater && updateStatus);
+  updater->snapshotReady(QString(64, 'f'));
+  QVERIFY(bte::test::waitUntil(
+      [updateStatus] {
+        return updateStatus->text().contains("could not be opened");
+      },
+      std::chrono::milliseconds{10000}));
+  QCOMPARE(symbol->currentText(), QString{"NEW"});
   window.close();
 }
 
@@ -483,6 +493,36 @@ void MainWindowTest::restoresMarketUpdateConfigurationForDirectAppLaunch() {
       [symbol] { return symbol->currentText() == "RESTORED"; }));
   QVERIFY(window.findChild<QLabel *>("marketUpdateStatusLabel"));
   window.close();
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_PYTHON", executable.toUtf8()));
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_ROOT", temporary.path().toUtf8()));
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_DB", database.toUtf8()));
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_BUILDER", executable.toUtf8()));
+  QVERIFY(qputenv("BTE_DATA_STORE",
+                  QString::fromStdString(store.string()).toUtf8()));
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_PERSIST", "1"));
+  QSettings{}.remove("MarketDataUpdate");
+  {
+    bte::app::MainWindow configured;
+    QCOMPARE(QSettings{}.value("MarketDataUpdate/database").toString(),
+             database);
+    configured.close();
+  }
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_MODE", "disabled"));
+  QSettings{}.remove("MarketDataUpdate");
+  {
+    bte::app::MainWindow disabled;
+    QVERIFY(!QSettings{}.contains("MarketDataUpdate/database"));
+    disabled.close();
+  }
+  QVERIFY(qunsetenv("BTE_MARKET_UPDATE_MODE"));
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_PYTHON", "/missing/python"));
+  {
+    bte::app::MainWindow unavailable;
+    auto *status = unavailable.findChild<QLabel *>("marketUpdateStatusLabel");
+    QVERIFY(status);
+    QVERIFY(status->text().contains("unavailable"));
+    unavailable.close();
+  }
 }
 
 void MainWindowTest::initTestCase() {
