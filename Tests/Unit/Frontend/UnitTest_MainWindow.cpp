@@ -116,6 +116,10 @@ private slots:
   void marketUpdateControllerPublishesOnlyValidSnapshotEvents();
   void marketUpdateAdoptsPublishedSnapshot();
   void stoppingMarketUpdaterBeforeEventLoopPreventsStart();
+  void marketUpdaterRejectsMalformedEventsAndReportsFailures();
+  void marketUpdaterStopsAnUnresponsiveProcess();
+  void marketUpdaterRejectsOversizedOutput();
+  void marketUpdaterReportsMissingExecutable();
   void restoresMarketUpdateConfigurationForDirectAppLaunch();
 
 private:
@@ -320,6 +324,99 @@ void MainWindowTest::stoppingMarketUpdaterBeforeEventLoopPreventsStart() {
   QTest::qWait(150);
   QCOMPARE(status.count(), 0);
   QVERIFY(!QFile::exists(markerPath));
+}
+
+void MainWindowTest::marketUpdaterRejectsMalformedEventsAndReportsFailures() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  QVERIFY(writeFakeMarketUpdater(
+      temporary.path(),
+      "import json, sys\n"
+      "print('not json', flush=True)\n"
+      "for event in [{'type':'progress','symbol':'bad symbol'}, "
+      "{'type':'progress','symbol':'AAPL','historical_unverified':['x'*81,'y'],"
+      "'unresolved_ranges':[['a'],['b','c']]}, {'type':'error'}]:\n"
+      " print(json.dumps(event), flush=True)\n"
+      "sys.exit(1)\n"));
+  bte::app::MarketUpdateController controller{
+      QString::fromUtf8(BTE_TEST_PYTHON_EXECUTABLE), temporary.path(), "db",
+      "store", "builder"};
+  QSignalSpy progress(&controller,
+                      &bte::app::MarketUpdateController::symbolProgress);
+  QSignalSpy status(&controller,
+                    &bte::app::MarketUpdateController::statusChanged);
+  controller.start();
+  controller.start();
+  QVERIFY(bte::test::waitUntil([&status] {
+    for (const auto &event : status) {
+      if (event.at(0).toString().contains("stopped before completion"))
+        return true;
+    }
+    return false;
+  }));
+  QCOMPARE(progress.count(), 1);
+  QCOMPARE(progress.first().at(0).toString(), QString{"AAPL"});
+  QVERIFY(progress.first().at(1).toString().isEmpty());
+  QCOMPARE(progress.first().at(2).toString(), QString{"b to c"});
+}
+
+void MainWindowTest::marketUpdaterStopsAnUnresponsiveProcess() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  QVERIFY(writeFakeMarketUpdater(
+      temporary.path(), "import signal, time\n"
+                        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                        "print('{\"type\":\"snapshot\",\"snapshot_id\":\"' + "
+                        "'a'*64 + '\"}', flush=True)\n"
+                        "time.sleep(30)\n"));
+  bte::app::MarketUpdateController controller{
+      QString::fromUtf8(BTE_TEST_PYTHON_EXECUTABLE), temporary.path(), "db",
+      "store", "builder"};
+  QSignalSpy snapshots(&controller,
+                       &bte::app::MarketUpdateController::snapshotReady);
+  controller.start();
+  QVERIFY(
+      bte::test::waitUntil([&snapshots] { return snapshots.count() == 1; }));
+  controller.stop();
+  QCOMPARE(snapshots.count(), 1);
+}
+
+void MainWindowTest::marketUpdaterRejectsOversizedOutput() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  QVERIFY(writeFakeMarketUpdater(temporary.path(),
+                                 "print('x'*262145, flush=True)\n"));
+  bte::app::MarketUpdateController controller{
+      QString::fromUtf8(BTE_TEST_PYTHON_EXECUTABLE), temporary.path(), "db",
+      "store", "builder"};
+  QSignalSpy status(&controller,
+                    &bte::app::MarketUpdateController::statusChanged);
+  controller.start();
+  QVERIFY(bte::test::waitUntil([&status] {
+    for (const auto &event : status) {
+      if (event.at(0).toString().contains("output exceeded its limit"))
+        return true;
+    }
+    return false;
+  }));
+}
+
+void MainWindowTest::marketUpdaterReportsMissingExecutable() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  bte::app::MarketUpdateController controller{
+      temporary.filePath("missing-executable"), temporary.path(), "db", "store",
+      "builder"};
+  QSignalSpy status(&controller,
+                    &bte::app::MarketUpdateController::statusChanged);
+  controller.start();
+  QVERIFY(bte::test::waitUntil([&status] {
+    for (const auto &event : status) {
+      if (event.at(0).toString().contains("process failed"))
+        return true;
+    }
+    return false;
+  }));
 }
 
 void MainWindowTest::restoresMarketUpdateConfigurationForDirectAppLaunch() {
