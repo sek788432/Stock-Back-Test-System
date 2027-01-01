@@ -4395,6 +4395,16 @@ TEST(ReleaseSnapshotTest, mixedManifestRejectsMissingAndInvalidMetadata) {
                       "file=SYN.csv|ohlcv-1h|" + bte::core::sha256(csv) + "\n");
   const auto built = bte::data::buildReleaseSnapshot(request);
   ASSERT_TRUE(built.ok()) << built.error().message;
+  auto segmentBytes = readFile(fixture.store() / "Segments" /
+                               (built.value().segments.front() + ".btedata"));
+  constexpr std::size_t firstSourceOffset = 8 + 8 + 8 + 3 + 8 + 48;
+  ASSERT_GT(segmentBytes.size(), firstSourceOffset + 7);
+  segmentBytes.replace(firstSourceOffset, 8, "\x00\x00\x00\x00\x00\x00\x00\x03",
+                       8);
+  const auto corruptId =
+      publishSegmentMutation(fixture, built.value(), segmentBytes);
+  EXPECT_FALSE(
+      bte::data::ReleaseSnapshotReader::open(fixture.store(), corruptId).ok());
   EXPECT_FALSE(bte::data::ReleaseSnapshotReader::openForSymbols(
                    fixture.store(), built.value().snapshotId, {"SYN", "SYN"})
                    .ok());

@@ -328,6 +328,19 @@ class SnapshotBuilderCommandTest(unittest.TestCase):
             self.assertEqual(rejected.returncode, 2)
             self.assertFalse((store / "Snapshots").exists())
 
+    def test_unknown_option_is_rejected_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bte-snapshot-command-") as temporary:
+            root = Path(temporary)
+            store = root / "Store"
+            result = subprocess.run(
+                [str(self.executable), "--unknown", "value", str(root / "Source"),
+                 str(store), "a" * 64, "b" * 64, "SYN"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Usage:", result.stderr)
+            self.assertFalse(store.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
