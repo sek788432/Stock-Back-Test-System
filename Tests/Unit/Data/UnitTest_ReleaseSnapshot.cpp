@@ -4380,6 +4380,61 @@ TEST(ReleaseSnapshotTest, mixedHourlyRejectsMisalignedAndUnverifiedIdentities) {
   }
 }
 
+TEST(ReleaseSnapshotTest, mixedManifestRejectsMissingAndInvalidMetadata) {
+  ScopedSnapshotFixture fixture{"mixed-invalid-manifest"};
+  const std::string csv =
+      "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+      "adjustmentBasis\n"
+      "SYN,2024-01-02 "
+      "14:00:00+00:00,100,102,99,101,1200,yahoo,ohlcv-1h,all,unknown\n";
+  writeFile(fixture.source() / "SYN.csv", csv);
+  auto request = fixture.buildRequest();
+  request.profile = bte::data::SnapshotProfile::mixedAlignedHourly;
+  EXPECT_FALSE(bte::data::buildReleaseSnapshot(request).ok());
+  writeSourceManifest(fixture.source(),
+                      "file=SYN.csv|ohlcv-1h|" + bte::core::sha256(csv) + "\n");
+  const auto built = bte::data::buildReleaseSnapshot(request);
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  EXPECT_FALSE(bte::data::ReleaseSnapshotReader::openForSymbols(
+                   fixture.store(), built.value().snapshotId, {"SYN", "SYN"})
+                   .ok());
+  EXPECT_FALSE(bte::data::ReleaseSnapshotReader::openForSymbols(
+                   fixture.store(), built.value().snapshotId, {""})
+                   .ok());
+  const auto manifest =
+      readFile(fixture.store() / "Snapshots" / built.value().snapshotId /
+               "Manifest.btesnapshot");
+  for (const auto &prefix :
+       {std::string{"researchWarning="}, std::string{"inputManifestHash="},
+        std::string{"rowsPerSegment="}}) {
+    auto invalid = manifest;
+    const auto start = invalid.find(prefix);
+    ASSERT_NE(start, std::string::npos);
+    const auto end = invalid.find('\n', start);
+    ASSERT_NE(end, std::string::npos);
+    invalid.erase(start, end - start + 1);
+    const auto snapshotId = publishManifest(fixture.store(), invalid);
+    EXPECT_FALSE(
+        bte::data::ReleaseSnapshotReader::open(fixture.store(), snapshotId)
+            .ok())
+        << prefix;
+  }
+  for (const auto &value :
+       {std::string{"0"}, std::string{"65537"}, std::string{"invalid"}}) {
+    auto invalid = manifest;
+    const auto start = invalid.find("rowsPerSegment=");
+    ASSERT_NE(start, std::string::npos);
+    const auto end = invalid.find('\n', start);
+    ASSERT_NE(end, std::string::npos);
+    invalid.replace(start, end - start, "rowsPerSegment=" + value);
+    const auto snapshotId = publishManifest(fixture.store(), invalid);
+    EXPECT_FALSE(
+        bte::data::ReleaseSnapshotReader::open(fixture.store(), snapshotId)
+            .ok())
+        << value;
+  }
+}
+
 TEST(ReleaseSnapshotTest, symbolRestrictedOpenValidatesOnlyRequestedSegments) {
   ScopedSnapshotFixture fixture{"restricted-open"};
   fixture.writeSymbol(

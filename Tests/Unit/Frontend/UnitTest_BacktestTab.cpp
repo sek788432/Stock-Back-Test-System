@@ -2773,6 +2773,12 @@ void BacktestTabTest::
 }
 
 void BacktestTabTest::applicationConfiguredRunnerAdoptsNewSnapshot() {
+  bte::frontend::BacktestTab unconfigured;
+  QSignalSpy rejected(&unconfigured,
+                      &bte::frontend::BacktestTab::dataSnapshotApplied);
+  unconfigured.setDataSnapshot(QString(64, 'a'));
+  QCOMPARE(rejected.count(), 1);
+  QCOMPARE(rejected.first().at(1).toBool(), false);
   QTemporaryDir directory;
   QVERIFY(directory.isValid());
   const ScopedEnvironmentRestore resultStoreRestore{"BTE_RESULT_STORE"};
@@ -2795,8 +2801,13 @@ void BacktestTabTest::applicationConfiguredRunnerAdoptsNewSnapshot() {
   QVERIFY(bte::test::waitUntil([&applied] { return applied.count() == 1; }));
   QCOMPARE(applied.first().at(1).toBool(), true);
   QCOMPARE(symbol->currentText(), QString{"NEXT"});
+  tab->setDataSnapshot(QString::fromStdString(second.value().snapshotId));
+  tab->setDataSnapshot(QString::fromStdString(second.value().snapshotId));
+  QVERIFY(bte::test::waitUntil([&applied] { return applied.count() == 3; }));
+  QVERIFY(applied.at(1).at(1).toBool() != applied.at(2).at(1).toBool());
+  QCOMPARE(symbol->currentText(), QString{"NEXT"});
   tab->setDataSnapshot(QString(64, 'f'));
-  QVERIFY(bte::test::waitUntil([&applied] { return applied.count() == 2; }));
+  QVERIFY(bte::test::waitUntil([&applied] { return applied.count() == 4; }));
   QCOMPARE(applied.last().at(1).toBool(), false);
   QCOMPARE(symbol->currentText(), QString{"NEXT"});
 }
