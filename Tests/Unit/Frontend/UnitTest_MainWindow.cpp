@@ -1,10 +1,12 @@
 #include "MainWindow.h"
+#include "MarketUpdateController.h"
 
 #include "Bte/Bindings/ResultReplay.h"
 #include "Bte/Bindings/TradingStart.h"
 #include "Bte/Data/ReleaseSnapshot.h"
 #include "Bte/Frontend/BacktestTab.h"
 #include "Bte/Frontend/ExecutionSlot.h"
+#include "Bte/Frontend/MarketMonitorTab.h"
 #include "Bte/Frontend/QtChartsCandlestickView.h"
 #include "Bte/Frontend/ReplayTab.h"
 #include "Bte/Frontend/ResultsTab.h"
@@ -23,6 +25,7 @@
 #include <QCoreApplication>
 #include <QDateEdit>
 #include <QDialog>
+#include <QDir>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QGroupBox>
@@ -66,6 +69,23 @@
 
 namespace {
 
+bool writeFakeMarketUpdater(const QString &root, const QByteArray &body) {
+  QDir directory{root};
+  if (!directory.mkpath("DataFetcher")) {
+    return false;
+  }
+  QFile package{directory.filePath("DataFetcher/__init__.py")};
+  if (!package.open(QIODevice::WriteOnly)) {
+    return false;
+  }
+  package.close();
+  QFile module{directory.filePath("DataFetcher/YahooMarketUpdate.py")};
+  if (!module.open(QIODevice::WriteOnly)) {
+    return false;
+  }
+  return module.write(body) == body.size();
+}
+
 class MainWindowTest final : public QObject {
   Q_OBJECT
 
@@ -92,6 +112,16 @@ private slots:
   void unrecoverableDraftDoesNotSilentlyCloseWithNewEdits();
   void resultNavigationSelectsReplayAndPassesExactId();
   void buildInformationShowsLauncherIdentity();
+  void marketMonitorTabMountsIdleAndStopsOnClose();
+  void marketUpdateControllerPublishesOnlyValidSnapshotEvents();
+  void marketUpdateAdoptsPublishedSnapshot();
+  void stoppingMarketUpdaterBeforeEventLoopPreventsStart();
+  void marketUpdaterRejectsMalformedEventsAndReportsFailures();
+  void marketUpdaterStopsAnUnresponsiveProcess();
+  void marketUpdaterRejectsOversizedOutput();
+  void marketUpdaterRejectsUnterminatedOversizedOutput();
+  void marketUpdaterReportsMissingExecutable();
+  void restoresMarketUpdateConfigurationForDirectAppLaunch();
 
 private:
   std::unique_ptr<QTemporaryDir> settingsDirectory_;
@@ -162,6 +192,403 @@ void MainWindowTest::strategyRunStaysOnPageAndReportsExecutionState() {
   QTest::mouseClick(run, Qt::LeftButton);
   QCOMPARE(tabs->currentWidget(), strategy);
   QVERIFY(status->text() != previous);
+}
+
+void MainWindowTest::marketUpdateControllerPublishesOnlyValidSnapshotEvents() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  const QByteArray script =
+      "import json\n"
+      "print(json.dumps({'type':'snapshot','snapshot_id':'bad'}), flush=True)\n"
+      "print(json.dumps({'type':'snapshot','snapshot_id':'a'*64}), "
+      "flush=True)\n"
+      "print(json.dumps({'type':'progress','symbol':'AAPL','historical_"
+      "unverified':['old','last'],"
+      "'outside_recent_window':['last','cutoff'],'unresolved_ranges':[['begin',"
+      "'end']]}), flush=True)\n"
+      "print(json.dumps({'type':'finished','symbols':1,'inserted':0,'"
+      "unresolved_symbols':0}), flush=True)\n";
+  QVERIFY(writeFakeMarketUpdater(temporary.path(), script));
+  bte::app::MarketUpdateController controller{
+      QString::fromUtf8(BTE_TEST_PYTHON_EXECUTABLE), temporary.path(),
+      "unused-db", "unused-store", "unused-builder"};
+  QSignalSpy snapshots(&controller,
+                       &bte::app::MarketUpdateController::snapshotReady);
+  QSignalSpy progress(&controller,
+                      &bte::app::MarketUpdateController::symbolProgress);
+  controller.start();
+  QVERIFY(bte::test::waitUntil([&snapshots, &progress] {
+    return snapshots.count() == 1 && progress.count() == 1;
+  }));
+  QCOMPARE(snapshots.first().at(0).toString(), QString(64, 'a'));
+  QCOMPARE(progress.first().at(0).toString(), QString{"AAPL"});
+  QVERIFY(progress.first().at(1).toString().contains("old"));
+  QVERIFY(progress.first().at(2).toString().contains("begin"));
+  controller.stop();
+}
+
+void MainWindowTest::marketUpdateAdoptsPublishedSnapshot() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  const auto root = std::filesystem::path{temporary.path().toStdString()};
+  const auto source = root / "Source";
+  const auto store = root / "Data";
+  std::filesystem::create_directories(source);
+  const auto make = [&](const char *symbol) {
+    std::ofstream output{source / (std::string{symbol} + ".csv")};
+    output << "symbol,ts,open,high,low,close,volume,schemaName\n"
+           << symbol << ",2024-01-02 14:00:00+00:00,10,12,9,11,100,ohlcv-1h\n";
+    output.close();
+    return bte::data::buildReleaseSnapshot(
+        {.sourceDirectory = source,
+         .storeDirectory = store,
+         .symbols = {symbol},
+         .rowsPerSegment = 2,
+         .calendarHash = std::string(64, 'a'),
+         .splitManifestHash = std::string(64, 'b')});
+  };
+  const auto first = make("OLD");
+  const auto second = make("NEW");
+  QVERIFY(first.ok() && second.ok());
+  const auto executable = QString::fromUtf8(BTE_TEST_PYTHON_EXECUTABLE);
+  const auto script =
+      QByteArray{
+          "import json\nprint(json.dumps({'type':'snapshot','snapshot_id':'"} +
+      QByteArray::fromStdString(second.value().snapshotId) +
+      "'}), flush=True)\nprint(json.dumps({'type':'progress','symbol':'NEW',"
+      "'historical_unverified':['old','last'],'unresolved_ranges':[['begin','"
+      "end']]}), flush=True)\n";
+  QVERIFY(writeFakeMarketUpdater(temporary.path(), script));
+  const auto database = temporary.filePath("market.duckdb");
+  QFile dummyDatabase{database};
+  QVERIFY(dummyDatabase.open(QIODevice::WriteOnly));
+  dummyDatabase.close();
+  const std::array names{"BTE_RESULT_STORE",         "BTE_DATA_STORE",
+                         "BTE_DATA_SNAPSHOT_ID",     "BTE_MARKET_UPDATE_PYTHON",
+                         "BTE_MARKET_UPDATE_ROOT",   "BTE_MARKET_UPDATE_DB",
+                         "BTE_MARKET_UPDATE_BUILDER"};
+  std::array<QByteArray, 7> values{};
+  std::array<bool, 7> had{};
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    had[i] = qEnvironmentVariableIsSet(names[i]);
+    values[i] = qgetenv(names[i]);
+  }
+  const auto restore = qScopeGuard([&] {
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      if (had[i])
+        qputenv(names[i], values[i]);
+      else
+        qunsetenv(names[i]);
+    }
+  });
+  qputenv("BTE_RESULT_STORE",
+          QByteArray::fromStdString((root / "Results").string()));
+  qputenv("BTE_DATA_STORE", QByteArray::fromStdString(store.string()));
+  qputenv("BTE_DATA_SNAPSHOT_ID",
+          QByteArray::fromStdString(first.value().snapshotId));
+  qputenv("BTE_MARKET_UPDATE_PYTHON", executable.toUtf8());
+  qputenv("BTE_MARKET_UPDATE_ROOT", temporary.path().toUtf8());
+  qputenv("BTE_MARKET_UPDATE_DB", database.toUtf8());
+  qputenv("BTE_MARKET_UPDATE_BUILDER", executable.toUtf8());
+  bte::app::MainWindow window;
+  auto *symbol = window.findChild<QComboBox *>("backtestSymbolCombo");
+  QVERIFY(symbol);
+  QVERIFY(
+      bte::test::waitUntil([symbol] { return symbol->currentText() == "NEW"; },
+                           std::chrono::milliseconds{10000}));
+  auto *trading = window.findChild<bte::frontend::TradingTab *>("tradingTab");
+  QVERIFY(trading);
+  auto *gaps = window.findChild<QTableWidget *>("marketDataGapsTable");
+  auto *showGaps = window.findChild<QPushButton *>("marketDataGapsButton");
+  QVERIFY(gaps && showGaps);
+  QVERIFY(bte::test::waitUntil([gaps] { return gaps->rowCount() == 1; }));
+  QCOMPARE(gaps->item(0, 0)->text(), QString{"NEW"});
+  QVERIFY(gaps->item(0, 1)->text().contains("old"));
+  QVERIFY(gaps->item(0, 2)->text().contains("begin"));
+  auto *updater = window.findChild<bte::app::MarketUpdateController *>();
+  auto *updateStatus = window.findChild<QLabel *>("marketUpdateStatusLabel");
+  QVERIFY(updater && updateStatus);
+  updater->symbolProgress("NEW", "updated history", "updated gap");
+  QCOMPARE(gaps->rowCount(), 1);
+  QCOMPARE(gaps->item(0, 1)->text(), QString{"updated history"});
+  updater->snapshotReady(QString(64, 'f'));
+  QVERIFY(bte::test::waitUntil(
+      [updateStatus] {
+        return updateStatus->text().contains("could not be opened");
+      },
+      std::chrono::milliseconds{10000}));
+  QCOMPARE(symbol->currentText(), QString{"NEW"});
+  QTest::qWait(350);
+  window.close();
+}
+
+void MainWindowTest::stoppingMarketUpdaterBeforeEventLoopPreventsStart() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  const auto markerPath = temporary.filePath("DataFetcher/started");
+  QVERIFY(writeFakeMarketUpdater(
+      temporary.path(), "from pathlib import "
+                        "Path\nPath(__file__).with_name('started').touch()\n"));
+  bte::app::MarketUpdateController controller{
+      QString::fromUtf8(BTE_TEST_PYTHON_EXECUTABLE), temporary.path(), "db",
+      "store", "builder"};
+  QSignalSpy status(&controller,
+                    &bte::app::MarketUpdateController::statusChanged);
+  controller.start();
+  controller.stop();
+  QTest::qWait(150);
+  QCOMPARE(status.count(), 0);
+  QVERIFY(!QFile::exists(markerPath));
+}
+
+void MainWindowTest::marketUpdaterRejectsMalformedEventsAndReportsFailures() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  QVERIFY(writeFakeMarketUpdater(
+      temporary.path(),
+      "import json, sys\n"
+      "print('not json', flush=True)\n"
+      "for event in [{'type':'progress','symbol':'bad symbol'}, "
+      "{'type':'progress','symbol':'AAPL','historical_unverified':['x'*81,'y'],"
+      "'unresolved_ranges':[['a'],['b','c']]}, {'type':'error'}]:\n"
+      " print(json.dumps(event), flush=True)\n"
+      "sys.exit(1)\n"));
+  bte::app::MarketUpdateController controller{
+      QString::fromUtf8(BTE_TEST_PYTHON_EXECUTABLE), temporary.path(), "db",
+      "store", "builder"};
+  QSignalSpy progress(&controller,
+                      &bte::app::MarketUpdateController::symbolProgress);
+  QSignalSpy status(&controller,
+                    &bte::app::MarketUpdateController::statusChanged);
+  controller.start();
+  controller.start();
+  QVERIFY(bte::test::waitUntil([&status] {
+    for (const auto &event : status) {
+      if (event.at(0).toString().contains("stopped before completion"))
+        return true;
+    }
+    return false;
+  }));
+  QCOMPARE(progress.count(), 1);
+  QCOMPARE(progress.first().at(0).toString(), QString{"AAPL"});
+  QVERIFY(progress.first().at(1).toString().isEmpty());
+  QCOMPARE(progress.first().at(2).toString(), QString{"b to c"});
+}
+
+void MainWindowTest::marketUpdaterStopsAnUnresponsiveProcess() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  QVERIFY(writeFakeMarketUpdater(
+      temporary.path(), "import signal, time\n"
+                        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                        "print('{\"type\":\"snapshot\",\"snapshot_id\":\"' + "
+                        "'a'*64 + '\"}', flush=True)\n"
+                        "time.sleep(30)\n"));
+  bte::app::MarketUpdateController controller{
+      QString::fromUtf8(BTE_TEST_PYTHON_EXECUTABLE), temporary.path(), "db",
+      "store", "builder"};
+  QSignalSpy snapshots(&controller,
+                       &bte::app::MarketUpdateController::snapshotReady);
+  controller.start();
+  QVERIFY(
+      bte::test::waitUntil([&snapshots] { return snapshots.count() == 1; }));
+  controller.stop();
+  QCOMPARE(snapshots.count(), 1);
+}
+
+void MainWindowTest::marketUpdaterRejectsOversizedOutput() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  QVERIFY(writeFakeMarketUpdater(temporary.path(),
+                                 "print('x'*262145, flush=True)\n"));
+  bte::app::MarketUpdateController controller{
+      QString::fromUtf8(BTE_TEST_PYTHON_EXECUTABLE), temporary.path(), "db",
+      "store", "builder"};
+  QSignalSpy status(&controller,
+                    &bte::app::MarketUpdateController::statusChanged);
+  controller.start();
+  QVERIFY(bte::test::waitUntil([&status] {
+    for (const auto &event : status) {
+      if (event.at(0).toString().contains("output exceeded its limit"))
+        return true;
+    }
+    return false;
+  }));
+}
+
+void MainWindowTest::marketUpdaterReportsMissingExecutable() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  bte::app::MarketUpdateController controller{
+      temporary.filePath("missing-executable"), temporary.path(), "db", "store",
+      "builder"};
+  QSignalSpy status(&controller,
+                    &bte::app::MarketUpdateController::statusChanged);
+  controller.start();
+  QVERIFY(bte::test::waitUntil([&status] {
+    for (const auto &event : status) {
+      if (event.at(0).toString().contains("process failed"))
+        return true;
+    }
+    return false;
+  }));
+}
+
+void MainWindowTest::marketUpdaterRejectsUnterminatedOversizedOutput() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  QVERIFY(writeFakeMarketUpdater(temporary.path(),
+                                 "import sys, "
+                                 "time\nsys.stdout.write('x'*262145)\nsys."
+                                 "stdout.flush()\ntime.sleep(30)\n"));
+  bte::app::MarketUpdateController controller{
+      QString::fromUtf8(BTE_TEST_PYTHON_EXECUTABLE), temporary.path(), "db",
+      "store", "builder"};
+  QSignalSpy status(&controller,
+                    &bte::app::MarketUpdateController::statusChanged);
+  controller.start();
+  QVERIFY(bte::test::waitUntil([&status] {
+    for (const auto &event : status)
+      if (event.at(0).toString().contains("output exceeded its limit"))
+        return true;
+    return false;
+  }));
+}
+
+void MainWindowTest::restoresMarketUpdateConfigurationForDirectAppLaunch() {
+  QTemporaryDir temporary;
+  QVERIFY(temporary.isValid());
+  const auto root = std::filesystem::path{temporary.path().toStdString()};
+  const auto source = root / "Source";
+  const auto store = root / "Data";
+  std::filesystem::create_directories(source);
+  std::ofstream file{source / "RESTORED.csv"};
+  file << "symbol,ts,open,high,low,close,volume,schemaName\n"
+          "RESTORED,2024-01-02 14:00:00+00:00,10,12,9,11,100,ohlcv-1h\n";
+  file.close();
+  const auto built = bte::data::buildReleaseSnapshot(
+      {.sourceDirectory = source,
+       .storeDirectory = store,
+       .symbols = {"RESTORED"},
+       .rowsPerSegment = 2,
+       .calendarHash = std::string(64, 'a'),
+       .splitManifestHash = std::string(64, 'b')});
+  QVERIFY(built.ok());
+  std::ofstream pointer{store / "CurrentMixedSnapshot"};
+  pointer << built.value().snapshotId << '\n';
+  pointer.close();
+  const auto executable = QString::fromUtf8(BTE_TEST_PYTHON_EXECUTABLE);
+  QVERIFY(writeFakeMarketUpdater(temporary.path(), "pass\n"));
+  const auto database = temporary.filePath("market.duckdb");
+  QFile dummyDatabase{database};
+  QVERIFY(dummyDatabase.open(QIODevice::WriteOnly));
+  dummyDatabase.close();
+  const std::array names{
+      "BTE_RESULT_STORE",          "BTE_DATA_STORE",
+      "BTE_DATA_SNAPSHOT_ID",      "BTE_MARKET_UPDATE_PYTHON",
+      "BTE_MARKET_UPDATE_ROOT",    "BTE_MARKET_UPDATE_DB",
+      "BTE_MARKET_UPDATE_BUILDER", "BTE_MARKET_UPDATE_MODE",
+      "BTE_MARKET_UPDATE_PERSIST"};
+  std::array<QByteArray, 9> values{};
+  std::array<bool, 9> had{};
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    had[i] = qEnvironmentVariableIsSet(names[i]);
+    values[i] = qgetenv(names[i]);
+    qunsetenv(names[i]);
+  }
+  const auto restore = qScopeGuard([&] {
+    QSettings{}.remove("MarketDataUpdate");
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      if (had[i])
+        qputenv(names[i], values[i]);
+      else
+        qunsetenv(names[i]);
+    }
+  });
+  QSettings settings;
+  settings.setValue("MarketDataUpdate/python", executable);
+  settings.setValue("MarketDataUpdate/root", temporary.path());
+  settings.setValue("MarketDataUpdate/database", database);
+  settings.setValue("MarketDataUpdate/builder", executable);
+  settings.setValue("MarketDataUpdate/store",
+                    QString::fromStdString(store.string()));
+  bte::app::MainWindow window;
+  auto *symbol = window.findChild<QComboBox *>("backtestSymbolCombo");
+  QVERIFY(symbol);
+  QVERIFY(bte::test::waitUntil(
+      [symbol] { return symbol->currentText() == "RESTORED"; }));
+  QVERIFY(window.findChild<QLabel *>("marketUpdateStatusLabel"));
+  window.close();
+  const auto clearUpdaterEnvironment = [] {
+    for (const auto *name :
+         {"BTE_MARKET_UPDATE_PYTHON", "BTE_MARKET_UPDATE_ROOT",
+          "BTE_MARKET_UPDATE_DB", "BTE_MARKET_UPDATE_BUILDER"})
+      qunsetenv(name);
+  };
+  clearUpdaterEnvironment();
+  QVERIFY(qputenv("BTE_DATA_STORE",
+                  QString::fromStdString(store.string()).toUtf8()));
+  {
+    bte::app::MainWindow suppliedStore;
+    QCOMPARE(qEnvironmentVariable("BTE_MARKET_UPDATE_DB"), database);
+    suppliedStore.close();
+  }
+  clearUpdaterEnvironment();
+  qunsetenv("BTE_DATA_STORE");
+  qunsetenv("BTE_DATA_SNAPSHOT_ID");
+  std::filesystem::remove(store / "CurrentMixedSnapshot");
+  {
+    bte::app::MainWindow missingPointer;
+    QVERIFY(qEnvironmentVariable("BTE_DATA_SNAPSHOT_ID").isEmpty());
+    missingPointer.close();
+  }
+  clearUpdaterEnvironment();
+  qunsetenv("BTE_DATA_STORE");
+  std::ofstream invalidPointer{store / "CurrentMixedSnapshot"};
+  invalidPointer << "invalid\n";
+  invalidPointer.close();
+  {
+    bte::app::MainWindow invalidSnapshot;
+    QVERIFY(qEnvironmentVariable("BTE_DATA_SNAPSHOT_ID").isEmpty());
+    invalidSnapshot.close();
+  }
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_PYTHON", executable.toUtf8()));
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_ROOT", temporary.path().toUtf8()));
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_DB", database.toUtf8()));
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_BUILDER", executable.toUtf8()));
+  QVERIFY(qputenv("BTE_DATA_STORE",
+                  QString::fromStdString(store.string()).toUtf8()));
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_PERSIST", "1"));
+  QSettings{}.remove("MarketDataUpdate");
+  {
+    bte::app::MainWindow configured;
+    QCOMPARE(QSettings{}.value("MarketDataUpdate/database").toString(),
+             database);
+    configured.close();
+  }
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_PERSIST", "0"));
+  QSettings{}.remove("MarketDataUpdate");
+  {
+    bte::app::MainWindow notPersisted;
+    QVERIFY(!QSettings{}.contains("MarketDataUpdate/database"));
+    notPersisted.close();
+  }
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_MODE", "disabled"));
+  QSettings{}.remove("MarketDataUpdate");
+  {
+    bte::app::MainWindow disabled;
+    QVERIFY(!QSettings{}.contains("MarketDataUpdate/database"));
+    disabled.close();
+  }
+  QVERIFY(qunsetenv("BTE_MARKET_UPDATE_MODE"));
+  QVERIFY(qputenv("BTE_MARKET_UPDATE_PYTHON", "/missing/python"));
+  {
+    bte::app::MainWindow unavailable;
+    auto *status = unavailable.findChild<QLabel *>("marketUpdateStatusLabel");
+    QVERIFY(status);
+    QVERIFY(status->text().contains("unavailable"));
+    unavailable.close();
+  }
 }
 
 void MainWindowTest::initTestCase() {
@@ -379,9 +806,9 @@ void MainWindowTest::exposesOnlyApprovedApplicationPages() {
 
   const auto *tabs = window.findChild<QTabWidget *>("mainTabWidget");
   QVERIFY(tabs != nullptr);
-  const auto expectedTabs =
-      std::array{QString{"Script"}, QString{"Backtest"}, QString{"Trading"},
-                 QString{"Results"}, QString{"Replay"}};
+  const auto expectedTabs = std::array{
+      QString{"Script"},  QString{"Backtest"}, QString{"Trading"},
+      QString{"Results"}, QString{"Replay"},   QString{"Market Monitor"}};
 
   QCOMPARE(tabs->count(), static_cast<int>(expectedTabs.size()));
   for (auto index = 0; index < tabs->count(); ++index) {
@@ -2121,6 +2548,21 @@ void MainWindowTest::buildInformationShowsLauncherIdentity() {
   qunsetenv("BTE_LAUNCH_DIRTY");
   qunsetenv("BTE_LAUNCH_APP_SHA256");
   qunsetenv("BTE_DATA_SNAPSHOT_ID");
+}
+
+void MainWindowTest::marketMonitorTabMountsIdleAndStopsOnClose() {
+  bte::app::MainWindow window;
+  auto *monitor =
+      window.findChild<bte::frontend::MarketMonitorTab *>("marketMonitorTab");
+  QVERIFY(monitor != nullptr);
+  const auto *stop =
+      monitor->findChild<QPushButton *>("marketMonitorStopButton");
+  const auto *status = monitor->findChild<QLabel *>("marketMonitorStatusLabel");
+  QVERIFY(stop != nullptr && status != nullptr);
+  QVERIFY(!stop->isEnabled());
+  QVERIFY(status->text().contains("Idle") ||
+          status->text().contains("Windows"));
+  QVERIFY(window.close());
 }
 
 } // namespace

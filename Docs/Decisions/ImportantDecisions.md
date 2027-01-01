@@ -139,14 +139,15 @@ release artifacts was rejected because those require product-release evidence.
 Omitting owner rights attestation or source hashes was rejected because the
 public data still requires traceable rights and bytes.
 
-**Consequences.** DuckDB and DataFetcher remain developer ingestion tools.
+**Consequences.** DuckDB and DataFetcher serve local user-owned research data;
+release execution still uses separately prepared immutable data.
 Python isolation protects application stability but is not a security sandbox.
 Existing floating-point bars remain an incremental baseline. The former legacy
 JSON replay summaries were removed rather than retained as a competing result
 contract. A public product release stays blocked until rights, a verified
 redistribution-cleared split manifest, and snapshot hashes are recorded. The
 narrow raw CSV refresh exception follows the owner-attestation and source-hash
-evidence described above. A separate updater is not a V1 dependency.
+evidence described above. The local user-owned updater is separate from the public release-data pipeline.
 
 Seven-column extracted CSVs use a hash-bound `SourceManifest.btesource` sidecar
 to state each file's source timeframe. `GetFromDb.py` writes a sorted V1
@@ -657,6 +658,84 @@ review settings must enforce the maintainer-review requirement.
 
 **Owning specification.** [`CiDevFlow.md`](../Specs/CiDevFlow.md) and
 [`Docs/Governance/AGENTS.md`](../Governance/AGENTS.md).
+
+## Developer-only dual-track Yahoo Market Monitor boundary
+
+**Current decision.** Keep the hybrid Yahoo market monitor (WebSocket tick
+preview plus HTTP OHLCV polling defaulting to `1h` with optional `1m` via
+`DataFetcher/YahooDualTrackMonitor.py`) strictly isolated as a macOS/POSIX
+developer research tool surfaced through the standalone **Market Monitor** Qt
+tab. The tab launches only an explicitly configured external Python
+executable over a single UI-thread `QProcess` after manual user action, parses
+bounded `schema_version: 1` JSON lines (carrying `bar_interval` and sanitized
+allowlisted error codes), never uses the bundled strategy Python
+runtime, never falls back to system Python, and never writes DuckDB,
+`StockData/Extracted`, Backtest, or Simulated Trading state.
+
+**Why.** Dual-track WSS preview plus hourly (`1h`) HTTP polling aligns with the
+`ohlcv-1h` research pipeline, avoids Yahoo's ~16-minute `1m` chart gap (while
+keeping `1m` selectable under collapsible Developer Settings), and lets
+developers inspect provider observations without conflating unofficial Yahoo
+WebSocket ticks with authoritative OHLCV or introducing network access,
+provider credentials, or unverified Yahoo data into the Engine or release
+runtime.
+
+**Important rejected alternatives.** Writing WebSocket preview quotes directly
+into `TradingTab`, DuckDB, or the bundled strategy runtime was rejected because
+quotes do not supply verified OHLCV. The separately owned local updater below
+uses conservative minute aggregation and explicit source identity instead. Using `YahooMinuteBars.py` polling alone without WSS preview was
+rejected after maintainer review selected the hybrid preview-plus-HTTP pattern.
+
+**Consequences.** **Market Monitor** stays visibly warning-labeled, manual-only,
+and disabled on Windows. WSS events declare `is_final_ohlcv: false` and HTTP
+bars keep `interval_provenance: "unknown"` and `null` for `yfinance`-imputed
+zero volumes. Per-symbol HTTP failures report partial health instead of
+overwriting the global status badge as exhausted. Live Yahoo probing remains
+gated on established authorization.
+
+**Owning specification.** [`FrontendQt.md`](../Specs/FrontendQt.md) §2.6,
+[`DataLayer.md`](../Specs/DataLayer.md) §2, and
+[`Architecture.md`](../Specs/Architecture.md) §2.
+
+## Local market updates and mixed research snapshots
+
+**Current decision.** The local desktop app starts a single background updater
+for the user-owned DuckDB and schedules another attempt hourly while it runs.
+It preserves existing Databento rows and requests only absent UTC-hour windows.
+Yahoo minute observations are aggregated only when all 60 distinct minutes have
+valid prices and nonzero, known volume; open or incomplete hours remain
+unverified. The local updater records unverified intervals and historical
+coverage, including periods outside Yahoo's recent-minute window. WebSocket
+quotes remain preview-only. Backtest and Simulated Trading use immutable mixed
+snapshots, with each row's provider encoded in its content-addressed segment;
+active sessions retain their original selection. Yahoo adjustment and volume
+basis, market closure and split coverage remain unverified and are displayed.
+Existing provider data is never silently replaced by the fallback.
+
+**Why.** A mutable local store enables incremental acquisition without repeated
+retrieval of stored bars. Immutable per-run versions preserve reproducibility
+while background updates continue. A provider tag and explicit uncertainty keep
+fallback data from masquerading as Databento or verified exchange data.
+
+**Important rejected alternatives.** Directly reading a changing database while
+a run executes would allow its inputs to change. Re-labeling Yahoo's native
+half-hour-aligned bars as UTC-hour bars would overlap Databento windows. Inferring
+missing minutes, closing prices, volume, market calendars or split adjustment
+would manufacture data. Treating a latest timestamp as proof of complete
+historical coverage would hide old gaps.
+
+**Consequences.** The local Python updater and its dependencies are separately
+configured from the managed Strategy runtime. Historical ranges outside the
+provider's minute window remain unverified; users must not infer that absent
+hours are trading gaps. The single-writer process records failures and can be
+stopped without changing existing bars. Snapshot adoption waits for the active
+execution slot. This local research path does not relax public redistribution,
+corporate-action, or release-snapshot requirements.
+
+**Owning specification.** [`DataLayer.md`](../Specs/DataLayer.md),
+[`Architecture.md`](../Specs/Architecture.md),
+[`FrontendQt.md`](../Specs/FrontendQt.md), and
+[`BacktestReplayProduct.md`](../Specs/BacktestReplayProduct.md).
 
 ## Maintenance rules
 

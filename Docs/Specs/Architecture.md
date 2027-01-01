@@ -55,9 +55,18 @@ SnapshotBuilder ──► Data + Core
 - **Metrics** derives values from canonical engine records.
 - **Results** owns transactional `.bteresult` persistence and snapshot references.
 - **Bindings** translates backend values to queued Qt-facing values; Frontend never reaches into engine internals.
+- **MarketMonitorTab** (developer-only Frontend view) runs an explicitly
+  configured external Python `QProcess` for `DataFetcher/YahooDualTrackMonitor.py`
+  on the Qt UI thread using bounded JSONL parsing. It has no dependency on
+  Engine, Data, Results, DuckDB, or `ManagedWorkerProcess`, and never writes
+  persisted market or result artifacts.
 
-An updater, launcher, repair service, native plugin host, AI action router, and
-advanced multi-run scheduler are not V1 modules.
+The local app also supervises a single market-update process, separate from the
+Strategy worker. It writes the configured user-owned DuckDB and publishes
+immutable mixed research snapshots. The Qt shell defers snapshot adoption until
+the shared execution slot is free. This updater does not change the V1 public
+release-data pipeline. A repair service, native plugin host, AI action router,
+and advanced multi-run scheduler are not V1 modules.
 
 ## 3. Engine and strategy seam
 
@@ -106,7 +115,7 @@ Rules:
 ## 5. Data and result seam
 
 - Release execution reads an immutable snapshot produced from tracked `StockData/Extracted`.
-- DuckDB is a developer ingestion/verification store owned by `DataFetcher/`; it is not a user-selectable release data source.
+- Local DuckDB is a user-owned ingestion store updated by `DataFetcher/`; the app selects immutable snapshots derived from it. It is not a public-release data source.
 - Results reference content-addressed Data Segments. When Python ran, they
   retain Runtime Profile identity and hash metadata for provenance, but replay
   does not require that profile to be installed and does not pin it.

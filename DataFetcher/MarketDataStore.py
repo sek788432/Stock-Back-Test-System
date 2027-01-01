@@ -73,11 +73,11 @@ class BarIdentity:
             return
         if (
             self.schemaName != "ohlcv-1h"
-            or self.session != "regular"
+            or self.session not in {"regular", "all"}
             or self.adjustmentBasis != "unknown"
         ):
             raise ValueError(
-                "Yahoo identity must be ohlcv-1h, regular session, and unknown adjustment basis"
+                "Yahoo identity must be ohlcv-1h, regular or all session, and unknown adjustment basis"
             )
 
 

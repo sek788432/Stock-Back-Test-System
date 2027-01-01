@@ -56,6 +56,7 @@ public:
   void setVerificationRunner(VerificationRunner runner);
   void setConsentProvider(ConsentProvider provider);
   void setExecutionSlot(std::shared_ptr<class ExecutionSlot> slot);
+  void setDataSnapshot(const QString &snapshotId);
   ~BacktestTab() override;
   BacktestTab(const BacktestTab &) = delete;
   BacktestTab &operator=(const BacktestTab &) = delete;
@@ -67,6 +68,7 @@ signals:
                         const QString &diagnostics);
   void openResultInReplay(const QString &resultId);
   void verificationProgressUpdated(QString statusText);
+  void dataSnapshotApplied(const QString &snapshotId, bool success);
 
 private:
   void connectConditionControls();

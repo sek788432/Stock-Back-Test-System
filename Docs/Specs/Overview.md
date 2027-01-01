@@ -37,6 +37,15 @@ multi-run concurrency are outside the accepted product scope.
   execution; fixed slippage; affordability rejection; final-close
   open-position marking; and a multi-fill trade log.
 - `DataFetcher/` developer pipeline for Databento ingestion into DuckDB and tracked CSV extraction.
+- Local background hourly market updates for the configured user-owned DuckDB,
+  including conservative Yahoo minute-to-hour fallback, visible unverified
+  intervals, and immutable source-tagged mixed snapshots. This is research data.
+- Standalone macOS/POSIX developer dual-track Yahoo research monitor
+  (`DataFetcher/YahooDualTrackMonitor.py`, `YahooStream.py`,
+  `YahooMinuteBars.py`, `YahooMinuteBarsParser.py`) and an isolated Qt
+  **Market Monitor** tab (`QProcess` JSONL consumer, manual start only, no DB
+  or Engine coupling, no bundled runtime changes). Live Yahoo access requires
+  separate Terms of Service authorization.
 - Internal Python backend: bounded canonical protocol, owned POSIX process,
   bootstrap, runtime-manifest verification, typed Strategy adapter, C++ SMA
   scheduling, bounded actual-bar history, schema-3 provenance, and bounded
@@ -106,7 +115,7 @@ product-release requirements.
 
 - C++ owns market data presented to executable strategies, chronology, execution, portfolio state, and persistence.
 - Python may propose commands but cannot mutate engine state or replace bars.
-- Runtime downloads, provider credentials, user market-data imports, and arbitrary `pip install` are out of V1 scope.
+- Runtime Strategy package installation, provider credentials, and arbitrary `pip install` are out of V1 scope. The separately configured local research updater fetches market data without modifying tracked release inputs.
 - Backtests use actual rows from the selected profile. `vendorExtendedHours`
   includes extended-hours bars. Explicit `yahooRegularSession` snapshots and
   recorded backtests support local research with unknown basis and durable

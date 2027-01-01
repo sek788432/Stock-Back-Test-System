@@ -25,6 +25,13 @@ A cross-platform C++ desktop application for backtesting and replaying stock tra
 > protection, session P&L, and saved session review. Multi-symbol, short-sale,
 > non-hourly execution, and public market-data distribution are not supported.
 
+> **Local market data:** when the user-owned DuckDB and updater environment are
+> configured, the desktop app updates existing symbols in the background and
+> builds immutable mixed-source research snapshots. Existing Databento rows are
+> preserved; Yahoo fallback coverage and adjustment basis are unverified. The
+> **Data Gaps** view distinguishes unverified intervals from confirmed trading.
+> Public-release data requirements are unchanged.
+
 > **Engine authority:** the accepted trading engine is project-owned C++.
 > Selectable Conditions and the managed Python worker may submit commands to it;
 > neither Python nor K-line Replay is a second execution engine.

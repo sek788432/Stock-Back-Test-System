@@ -1,6 +1,6 @@
 # DataFetcher
 
-Python tooling that fetches Databento and Yahoo Finance OHLCV history into an identity-separated DuckDB store and exports CSV snapshots. This module is the **only writer** to `StockData/MarketData.duckdb`. The database is a developer ingestion/verification store; the V1 release design builds an immutable snapshot from approved extracted CSV inputs. Yahoo data is developer-only, regular-session, hourly, and has unknown split-adjustment provenance. Yahoo output is eligible only for explicitly warned local research snapshots and backtests; it is not cleared for redistribution.
+Python tooling that fetches Databento and Yahoo Finance OHLCV history into an identity-separated DuckDB store and exports CSV snapshots. This module is the **only writer** to `StockData/MarketData.duckdb`. The database is a developer ingestion/verification store; the V1 release design builds an immutable snapshot from approved extracted CSV inputs. Yahoo data is developer-only and has unknown split-adjustment provenance. Native Yahoo hourly downloads cover the regular session; the local gap updater separately aggregates complete minute data to aligned UTC hours. Yahoo output is eligible only for explicitly warned local research snapshots and backtests; it is not cleared for redistribution.
 
 For the system architecture, see [`Docs/Specs/`](../Docs/Specs/README.md) (in
 particular [`DataLayer.md`](../Docs/Specs/DataLayer.md)).
@@ -18,7 +18,7 @@ particular [`DataLayer.md`](../Docs/Specs/DataLayer.md)).
 
 The fetch scripts locate the **project root** by walking upward from `DataFetcher/` until they find **`StockData/Symbols.txt`**, or use **`STOCK_REPO_ROOT`** (see below).
 
-Bar interval for **Databento** must be a **native Databento schema** (`ohlcv-1s`, **`ohlcv-1m`**, **`ohlcv-1h`**, `ohlcv-1d`, `ohlcv-eod`; there is no **`ohlcv-30min`**). Configure its schema and time range via CLI flags or env vars (**`--schema-name` / `SCHEMA_NAME`**, **`--start-ts` / `START_TS`**, **`--end-ts` / `END_TS`**). The default end timestamp is fixed (see `DEFAULT_END_TS` in **`FetchDatabento.py`**); bump it or pass **`--end-ts`** to extend the window. For 30-minute bars, fetch finer data (e.g. `ohlcv-1m`) and resample in pandas. Yahoo acquisition is hourly only. The DuckDB table **`hourlyBars`** keeps a legacy name; each stored row is keyed by symbol, UTC timestamp, provider, timeframe, session, and adjustment basis.
+Bar interval for **Databento** must be a **native Databento schema** (`ohlcv-1s`, **`ohlcv-1m`**, **`ohlcv-1h`**, `ohlcv-1d`, `ohlcv-eod`; there is no **`ohlcv-30min`**). Configure its schema and time range via CLI flags or env vars (**`--schema-name` / `SCHEMA_NAME`**, **`--start-ts` / `START_TS`**, **`--end-ts` / `END_TS`**). The default end timestamp is fixed (see `DEFAULT_END_TS` in **`FetchDatabento.py`**); bump it or pass **`--end-ts`** to extend the window. For 30-minute bars, fetch finer data (e.g. `ohlcv-1m`) and resample in pandas. The DuckDB table **`hourlyBars`** keeps a legacy name; each stored row is keyed by symbol, UTC timestamp, provider, timeframe, session, and adjustment basis.
 
 ---
 
@@ -252,4 +252,107 @@ From the repository root with `.venv` activated (and **`DATABENTO_API_KEY`** exp
 python3 DataFetcher/FetchDatabento.py --help
 python3 DataFetcher/FetchYahoo.py --help
 python3 DataFetcher/GetFromDb.py --help
+python3 DataFetcher/YahooDualTrackMonitor.py --help
 ```
+
+---
+
+## Local DuckDB update and mixed snapshots
+
+The desktop app invokes `python -m DataFetcher.YahooMarketUpdate` in a separate
+configured Python environment. It uses an OS-owned per-database updater lock,
+publishes a baseline snapshot, and processes the existing Databento hourly symbol
+universe. Absent closed UTC-hour windows are requested in at most seven-day
+chunks within a recent 29-day window. Requests are paced and a Yahoo rate-limit
+response stops further network requests for that cycle. The most recent two
+closed hours are processed for all symbols and published before older gaps.
+Existing Databento and Yahoo bars are never overwritten by the gap-fill path.
+Recent unresolved hours are deferred for one hour; older provider errors are
+retried after six hours and older unverified hours after seven days.
+Each update phase keeps a shared DuckDB connection open while committing
+individual windows, avoiding a checkpoint and small storage blocks for every
+symbol. The connection closes before snapshot export and on failure.
+
+Only a complete set of 60 unique validated minutes with positive known volume
+is aggregated. Missing minutes, provider errors, unknown volume, and open hours
+are not fabricated. `yahooUnresolvedHours` records unverified hours and
+`yahooHistoricalCoverage` retains initial historic bounds; these can include
+market closures or no-trade periods. Old data outside the recent window is not
+claimed complete. **Data Gaps** displays these bounds and intervals.
+
+The mixed exporter reads the selected DuckDB rows in one transaction, prefers
+Databento at overlapping UTC-hour timestamps, and writes hash-bound source
+files to a temporary directory. The snapshot builder validates complete source
+identity and uses version-2 segments containing each bar's provider. The app
+adopts new snapshots only between execution sessions. A verified unchanged
+source manifest and segment hashes allow an existing snapshot to be reused;
+`CurrentMixedSnapshot` changes atomically after successful publication.
+
+For isolated testing, pass explicit paths to a **copy** of a database and a
+scratch store. This command changes the database named by `--db-path`:
+
+```sh
+Output/MarketDataVenv/bin/python -m DataFetcher.YahooMarketUpdate \
+  --db-path /path/to/database-copy.duckdb \
+  --snapshot-store /path/to/scratch-data \
+  --snapshot-builder /path/to/bte_snapshot_builder
+```
+
+Yahoo adjustment and volume basis, provider finality, calendar completeness,
+and redistribution rights are not verified. The WebSocket preview is not
+persisted as bar data. Public-release requirements remain separate.
+
+## Dual-track Yahoo research monitor (WSS preview + 1h/1m HTTP OHLCV)
+
+**Developer-only research tooling; not V1 release runtime data, no DuckDB writes,
+and no trading/backtest authority.**
+
+> **Authorization warning:** Do **not** connect to live Yahoo Finance HTTP or
+> WebSocket endpoints until applicable authorization is established. The
+> [Yahoo US Terms of Service](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html)
+> prohibit automated collection without express prior permission. A successful
+> connection is not authorization, and redistribution rights are not established.
+
+The monitor splits into four focused modules:
+
+| Module | Role |
+|---|---|
+| `DataFetcher/YahooDualTrackMonitor.py` | Unified dual-track JSONL CLI (`schema_version: 1`) combining WSS preview ticks and HTTP OHLCV polling (`--bar-interval 1h` default; `1m` optional) with fault isolation, degradation, stale watchdog, sanitized allowlisted error codes, isolated output worker, and POSIX `SIGTERM`/`SIGINT` cleanup (returns exit code `143` on `SIGTERM`). |
+| `DataFetcher/YahooStream.py` | Unofficial Yahoo WebSocket client (`wss://streamer.finance.yahoo.com/?version=2`) using pinned `yfinance 1.8.0` `PricingData` protobuf decoding for live preview ticks (`price`, `change`, `change_percent`, `timestamp_ms`, `day_volume`, `session`). |
+| `DataFetcher/YahooMinuteBars.py` | POSIX-only HTTP bar polling runner (`Ticker.history(period='5d' for 1h | '1d' for 1m, interval=..., auto_adjust=False, back_adjust=False, repair=False, prepost=False)`) with isolated worker/output subprocesses, closed-allowlist error code replies, and `SIGTERM`/zombie reaping (including Darwin `EPERM` fallback on exited session leaders). Standalone CLI stays backwards-compatible at `--bar-interval 1m`. |
+| `DataFetcher/YahooMinuteBarsParser.py` | Cross-platform pure validation, OHLCV normalization (`1h`/`60m` or `1m` granularity check), closed-allowlist error classification, protocol codec, and bounded LRU `BarDeduplicationCache` (`new` / `revised` / unchanged suppression). |
+
+### JSONL event contract (`schema_version: 1`)
+
+Each line emitted by `YahooDualTrackMonitor.py` declares `event_type` and `track`:
+
+- `event_type: "wss_tick_preview"`, `track: "wss"`, `is_final_ohlcv: false` —
+  live preview tick from Yahoo WebSocket. Not authoritative OHLCV and not a
+  verified exchange-wide trade feed; `provider_timestamp_unit` remains
+  `"unknown"`.
+- `event_type: "http_1m_bar"` (also accepted as `"http_bar"`), `track: "http_1m"`, `bar_interval: "1h" | "1m"`, `is_final_ohlcv: false` —
+  `yfinance`-normalized HTTP OHLCV bar snapshot (`1h` default to align with the
+  hourly research pipeline and avoid Yahoo's ~16-minute `1m` chart gap; `1m`
+  selectable via `--bar-interval 1m`). `yfinance 1.8.0` imputes missing volume
+  as `0`, so normalized `0` is emitted as `null`; upstream duplicate drops are
+  unobservable. Finality is unverified, including for the current interval. `interval_provenance` and `status` remain `"unknown"`; `change`
+  is `"new"` or `"revised"` from local LRU comparison, not provider finality.
+- `event_type: "track_status"`, `track: "wss" | "http_1m" | "monitor"` —
+  lifecycle, retry, `stale`, `degraded`, and `exhausted` states (carrying
+  `bar_interval` and sanitized allowlisted `detail` codes on HTTP errors, never
+  raw tracebacks or secrets). If one track exhausts retries, it emits
+  `status: "degraded"` while the surviving track continues. Exit code `1` occurs
+  only when both tracks exhaust.
+
+If authorized, run from the repository root with an isolated Python 3.12+
+environment containing `DataFetcher/requirements.txt` (and `websockets` for the
+loopback tests):
+
+```bash
+Output/DataFetcherTestVenv/bin/python -B DataFetcher/YahooDualTrackMonitor.py \
+  AAPL MSFT --bar-interval 1h --interval 60 --timeout 10 --stale-seconds 90
+```
+
+Latency, feed delay, exchange completeness, split/volume adjustment basis, and
+redistribution rights remain unverified. Do not feed this monitor's output into
+`StockData/Extracted`, DuckDB, Backtest, or Simulated Trading.

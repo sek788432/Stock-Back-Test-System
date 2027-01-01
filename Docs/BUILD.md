@@ -124,8 +124,8 @@ Rebuild the warning-clean Qt application and launch its frontend window:
 ```
 
 `Launch.sh` also prepares the limited immutable developer snapshot used by the
-implemented Backtest path. With no data environment configured, it runs the
-separate `bte_snapshot_builder` process over 19 tracked hourly symbols. Set
+implemented Backtest path. With no data environment configured and no local
+DuckDB, it runs the separate `bte_snapshot_builder` process over 19 tracked hourly symbols. Set
 `BTE_DEV_SYMBOLS` to a space-separated list of tracked hourly symbols to
 choose a different set. The builder publishes content-addressed artifacts under
 `Output/DevData`, then
@@ -140,6 +140,32 @@ or point `BTE_PYTHON_RUNTIME_ARTIFACTS_DIR` at an existing verified cache. If
 the cache is missing or invalid, CMake stops before the app launches. Other
 platforms keep the unbundled developer app because the locked runtime profile is
 currently supported only on Apple Silicon.
+
+### Local automatic market-data updates
+
+For the local user-owned DuckDB update process, prepare a separate Python 3.12
+environment once (it is not the managed Strategy runtime):
+
+```sh
+python3.12 -m venv Output/MarketDataVenv
+Output/MarketDataVenv/bin/python -m pip install -r DataFetcher/requirements.txt
+```
+
+When `StockData/MarketData.duckdb` exists, `Launch.sh` configures the updater
+with this environment, the database, the snapshot builder, and `Output/DevData`.
+It starts the UI without building a CSV snapshot and reuses a published mixed
+snapshot pointer when available. The app publishes a baseline from the DuckDB,
+then updates in the background and schedules another attempt hourly. If the
+runtime or database is unavailable, the status bar reports that failure.
+The launcher stores the local updater paths in user settings so a subsequent
+direct app launch can restore them; no credentials are stored. An explicitly
+configured `BTE_MARKET_UPDATE_PYTHON`, `BTE_MARKET_UPDATE_ROOT`,
+`BTE_MARKET_UPDATE_DB`, or `BTE_MARKET_UPDATE_BUILDER` overrides its default.
+
+The updater is a local research workflow. It never overwrites existing provider
+rows, and it marks missing or unverified minutes and historical coverage. Yahoo
+adjustment basis, source completeness, and redistribution rights are not
+verified. The Market Monitor's WebSocket quote preview remains manual.
 
 Seven-column CSVs do not carry a timeframe in each row. `GetFromDb.py` therefore
 writes a hash-bound `SourceManifest.btesource` declaration for each exported
@@ -286,6 +312,20 @@ cd Output && ctest --output-on-failure
 | `BTE_BUNDLE_MANAGED_PYTHON_RUNTIME` | `OFF` | Build the locked macOS Apple Silicon Python profile into the app bundle; requires `BTE_BUILD_QT_APP=ON` |
 | `BTE_PYTHON_RUNTIME_ARTIFACTS_DIR` | `Output/PythonRuntimeArtifacts` | Offline cache of the exact CPython archive and package wheels |
 | `BTE_COVERAGE`     | `OFF`   | Add gcov-compatible test coverage instrumentation |
+
+### Developer-only Market Monitor configuration
+
+The **Market Monitor** tab (`MarketMonitorTab`) is manual-start only and
+accepts two optional environment variables (it never falls back to system
+Python or the bundled strategy runtime):
+
+- `BTE_MARKET_MONITOR_PYTHON`: absolute path to an external Python 3.12+
+  interpreter with `DataFetcher/requirements.txt` (and `websockets` for
+  loopback tests) installed, e.g. `Output/DataFetcherTestVenv/bin/python`.
+- `BTE_MARKET_MONITOR_SCRIPT`: path to `DataFetcher/YahooDualTrackMonitor.py`
+  (defaults to `<cwd>/DataFetcher/YahooDualTrackMonitor.py` when present).
+  Developer Settings default to collapsed when both paths resolve to valid
+  files; HTTP bars default to `1h` (`--bar-interval 1h`), with `1m` optional.
 
 The `analysis` and `coverage` presets back the merge-blocking quality jobs.
 Analyzer and changed-code coverage commands are documented in

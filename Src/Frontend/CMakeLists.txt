@@ -4,6 +4,7 @@ add_library(
     Include/Bte/Frontend/BacktestTab.h
     Include/Bte/Frontend/TradingTab.h
     Include/Bte/Frontend/IChartView.h
+    Include/Bte/Frontend/MarketMonitorTab.h
     Include/Bte/Frontend/QtChartsCandlestickView.h
     Include/Bte/Frontend/ReplayBarViewport.h
     Include/Bte/Frontend/ReplayTab.h
@@ -14,6 +15,9 @@ add_library(
     Backtest/BacktestSnapshotSummaryWorker.h
     Backtest/BacktestTab.cpp
     Trading/TradingTab.cpp
+    MarketMonitor/MarketMonitorProtocol.h
+    MarketMonitor/MarketMonitorProtocol.cpp
+    MarketMonitor/MarketMonitorTab.cpp
     Replay/ReplayCursorRestoration.h
     Replay/ReplayTab.cpp
     Replay/ReplayTabSections.cpp
@@ -36,6 +40,7 @@ target_include_directories(
     "${CMAKE_CURRENT_SOURCE_DIR}/Include"
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/Backtest"
+    "${CMAKE_CURRENT_SOURCE_DIR}/MarketMonitor"
     "${CMAKE_CURRENT_SOURCE_DIR}/Replay"
     "${CMAKE_CURRENT_SOURCE_DIR}/Results"
     "${CMAKE_CURRENT_SOURCE_DIR}/Shared")

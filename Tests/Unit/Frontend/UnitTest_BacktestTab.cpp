@@ -348,6 +348,7 @@ private slots:
   void applicationConfiguredRunnerUsesEnvironmentStorage();
   void applicationConfiguredRunnerRequiresSnapshotBeforeRun();
   void applicationConfiguredRunnerListsVerifiedSnapshotSymbols();
+  void applicationConfiguredRunnerAdoptsNewSnapshot();
   void applicationConfiguredRunnerDistinguishesEmptySnapshot();
   void snapshotSummaryWorkerContainsStandardAndUnknownExceptions();
   void snapshotSummaryWorkerUsesFallbackWhenErrorCreationThrows();
@@ -2526,10 +2527,14 @@ void BacktestTabTest::backtestDiagnosticsIncludeTerminalEvidence() {
       tab.findChild<QPlainTextEdit *>("backtestStrategyDiagnostics");
   auto *diagnosticsBox = tab.findChild<QGroupBox *>("backtestDiagnosticsBox");
   auto *drafts = tab.findChild<QComboBox *>("backtestUnsavedRunsCombo");
+  auto *refresh =
+      tab.findChild<QPushButton *>("backtestRefreshUnsavedRunsButton");
   QVERIFY(run != nullptr);
   QVERIFY(diagnostics != nullptr);
   QVERIFY(diagnosticsBox != nullptr);
   QVERIFY(drafts != nullptr);
+  QVERIFY(refresh != nullptr);
+  QVERIFY(bte::test::waitUntil([refresh] { return refresh->isEnabled(); }));
 
   QTest::mouseClick(run, Qt::LeftButton);
   QVERIFY(bte::test::waitUntil(
@@ -2769,6 +2774,46 @@ void BacktestTabTest::
   QVERIFY(status->text().contains("Verified"));
   QCOMPARE(symbol->count(), 1);
   QCOMPARE(symbol->currentText(), QString{"ONLY"});
+}
+
+void BacktestTabTest::applicationConfiguredRunnerAdoptsNewSnapshot() {
+  bte::frontend::BacktestTab unconfigured;
+  QSignalSpy rejected(&unconfigured,
+                      &bte::frontend::BacktestTab::dataSnapshotApplied);
+  unconfigured.setDataSnapshot(QString(64, 'a'));
+  QCOMPARE(rejected.count(), 1);
+  QCOMPARE(rejected.first().at(1).toBool(), false);
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const ScopedEnvironmentRestore resultStoreRestore{"BTE_RESULT_STORE"};
+  const ScopedEnvironmentRestore dataStoreRestore{"BTE_DATA_STORE"};
+  const ScopedEnvironmentRestore snapshotRestore{"BTE_DATA_SNAPSHOT_ID"};
+  const auto root = std::filesystem::path{directory.path().toStdString()};
+  const auto first = buildApplicationSnapshot(root, "ONLY");
+  const auto second = buildApplicationSnapshot(root, "NEXT");
+  QVERIFY(first.ok() && second.ok());
+  QVERIFY(qputenv("BTE_RESULT_STORE", (root / "Results").string().c_str()));
+  QVERIFY(qputenv("BTE_DATA_STORE", (root / "Data").string().c_str()));
+  QVERIFY(qputenv("BTE_DATA_SNAPSHOT_ID", first.value().snapshotId.c_str()));
+  auto tab = bte::frontend::BacktestTab::createApplicationConfigured();
+  auto *symbol = tab->findChild<QComboBox *>("backtestSymbolCombo");
+  QVERIFY(bte::test::waitUntil(
+      [symbol] { return symbol->currentText() == "ONLY"; }));
+  QSignalSpy applied(tab.get(),
+                     &bte::frontend::BacktestTab::dataSnapshotApplied);
+  tab->setDataSnapshot(QString::fromStdString(second.value().snapshotId));
+  QVERIFY(bte::test::waitUntil([&applied] { return applied.count() == 1; }));
+  QCOMPARE(applied.first().at(1).toBool(), true);
+  QCOMPARE(symbol->currentText(), QString{"NEXT"});
+  tab->setDataSnapshot(QString::fromStdString(second.value().snapshotId));
+  tab->setDataSnapshot(QString::fromStdString(second.value().snapshotId));
+  QVERIFY(bte::test::waitUntil([&applied] { return applied.count() == 3; }));
+  QVERIFY(applied.at(1).at(1).toBool() != applied.at(2).at(1).toBool());
+  QCOMPARE(symbol->currentText(), QString{"NEXT"});
+  tab->setDataSnapshot(QString(64, 'f'));
+  QVERIFY(bte::test::waitUntil([&applied] { return applied.count() == 4; }));
+  QCOMPARE(applied.last().at(1).toBool(), false);
+  QCOMPARE(symbol->currentText(), QString{"NEXT"});
 }
 
 void BacktestTabTest::applicationConfiguredRunnerDistinguishesEmptySnapshot() {

@@ -1059,12 +1059,13 @@ loadTradingData(const TradingDataRequest &request,
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Simulated Trading symbol is empty");
   }
-  auto reader = data::ReleaseSnapshotReader::open(
-      request.dataStore, request.snapshotId, cancellation);
+  auto reader = data::ReleaseSnapshotReader::openForSymbols(
+      request.dataStore, request.snapshotId, {request.symbol}, cancellation);
   if (!reader.ok()) {
     return reader.error();
   }
-  if (!reader.value()->researchWarning().empty()) {
+  if (reader.value()->summary().profile ==
+      data::snapshotProfileName(data::SnapshotProfile::yahooRegularSession)) {
     return core::makeError(core::ErrorCode::invalidArgument,
                            "Simulated Trading does not support "
                            "yahooRegularSession research snapshots");
@@ -1089,7 +1090,10 @@ loadTradingData(const TradingDataRequest &request,
         core::ErrorCode::dataUnavailable,
         "Simulated Trading snapshot has no bars for the symbol");
   }
-  TradingData dataSnapshot{.bars = {}, .identity = selection.value().identity};
+  TradingData dataSnapshot{.bars = {},
+                           .identity = selection.value().identity,
+                           .researchWarning =
+                               reader.value()->researchWarning()};
   dataSnapshot.bars.reserve(selection.value().bars.size());
   for (const auto &bar : selection.value().bars) {
     dataSnapshot.bars.push_back(

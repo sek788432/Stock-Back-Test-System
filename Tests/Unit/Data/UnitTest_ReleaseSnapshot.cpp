@@ -4298,3 +4298,227 @@ TEST(ReleaseSnapshotTest, rejectsUnsupportedAndIncompleteIdentityHeaders) {
     EXPECT_FALSE(built.ok());
   }
 }
+TEST(ReleaseSnapshotTest, mixedHourlyProfileIsRecognized) {
+  const auto profile = bte::data::parseSnapshotProfile("mixedAlignedHourly");
+  ASSERT_TRUE(profile.has_value());
+  EXPECT_EQ(bte::data::snapshotProfileName(*profile), "mixedAlignedHourly");
+}
+
+TEST(ReleaseSnapshotTest, mixedHourlyPreservesSourceAcrossReopen) {
+  ScopedSnapshotFixture fixture{"mixed-hourly"};
+  const std::string csv =
+      "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+      "adjustmentBasis\n"
+      "SYN,2024-01-02 "
+      "14:00:00+00:00,100,102,99,101,1200,databento,ohlcv-1h,all,raw\n"
+      "SYN,2024-01-02 "
+      "15:00:00+00:00,101,103,100,102,1300,yahoo,ohlcv-1h,all,unknown\n";
+  writeFile(fixture.source() / "SYN.csv", csv);
+  writeSourceManifest(fixture.source(),
+                      "file=SYN.csv|ohlcv-1h|" + bte::core::sha256(csv) + "\n");
+  auto request = fixture.buildRequest();
+  request.profile = bte::data::SnapshotProfile::mixedAlignedHourly;
+  const auto built = bte::data::buildReleaseSnapshot(request);
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  auto reader = bte::data::ReleaseSnapshotReader::open(
+      fixture.store(), built.value().snapshotId);
+  ASSERT_TRUE(reader.ok()) << reader.error().message;
+  EXPECT_FALSE(reader.value()->researchWarning().empty());
+  auto selected = reader.value()->select(
+      {.symbols = {"SYN"},
+       .range = {.start = timestamp("2024-01-02 14:00:00+00:00"),
+                 .end = timestamp("2024-01-02 16:00:00+00:00")},
+       .timeframe = "ohlcv-1h"});
+  ASSERT_TRUE(selected.ok()) << selected.error().message;
+  ASSERT_EQ(selected.value().bars.size(), 2U);
+  EXPECT_EQ(selected.value().bars[0].source,
+            bte::data::SnapshotBarSource::databento);
+  EXPECT_EQ(selected.value().bars[1].source,
+            bte::data::SnapshotBarSource::yahoo);
+  auto reopened = bte::data::ReleaseSnapshotReader::openExact(
+      fixture.store(), selected.value().identity);
+  ASSERT_TRUE(reopened.ok()) << reopened.error().message;
+  auto exact = reopened.value()->readExact(selected.value().identity);
+  ASSERT_TRUE(exact.ok()) << exact.error().message;
+  EXPECT_EQ(exact.value().bars, selected.value().bars);
+  auto retention = bte::data::SegmentRetentionStore::open(fixture.store());
+  ASSERT_TRUE(retention.ok());
+  ASSERT_TRUE(
+      retention.value()->acquire("mixed-result", built.value().segments).ok());
+  ASSERT_TRUE(bte::data::removeReleaseSnapshot(fixture.store(),
+                                               built.value().snapshotId)
+                  .ok());
+  auto archived = bte::data::ReleaseSnapshotReader::openExact(
+      fixture.store(), selected.value().identity);
+  ASSERT_TRUE(archived.ok()) << archived.error().message;
+  auto archivedRows = archived.value()->readExact(selected.value().identity);
+  ASSERT_TRUE(archivedRows.ok()) << archivedRows.error().message;
+  EXPECT_EQ(archivedRows.value().bars, selected.value().bars);
+}
+
+TEST(ReleaseSnapshotTest, mixedHourlyRejectsMisalignedAndUnverifiedIdentities) {
+  ScopedSnapshotFixture fixture{"mixed-invalid"};
+  auto request = fixture.buildRequest();
+  request.profile = bte::data::SnapshotProfile::mixedAlignedHourly;
+  const std::string header = "symbol,ts,open,high,low,close,volume,source,"
+                             "schemaName,session,adjustmentBasis\n";
+  for (const std::string row :
+       {"SYN,2024-01-02 "
+        "14:30:00+00:00,100,102,99,101,1200,yahoo,ohlcv-1h,all,unknown\n",
+        "SYN,2024-01-02 "
+        "14:00:00+00:00,100,102,99,101,1200,yahoo,ohlcv-1h,all,raw\n",
+        "SYN,2024-01-02 "
+        "14:00:00+00:00,100,102,99,101,1200,databento,ohlcv-1h,all,unknown\n",
+        "SYN,2024-01-02 "
+        "14:00:00+00:00,100,102,99,101,1200,yahoo,ohlcv-1h,regular,"
+        "unknown\n"}) {
+    writeFile(fixture.source() / "SYN.csv", header + row);
+    writeSourceManifest(fixture.source(), "file=SYN.csv|ohlcv-1h|" +
+                                              bte::core::sha256(header + row) +
+                                              "\n");
+    EXPECT_FALSE(bte::data::buildReleaseSnapshot(request).ok()) << row;
+  }
+}
+
+TEST(ReleaseSnapshotTest, mixedManifestRejectsMissingAndInvalidMetadata) {
+  ScopedSnapshotFixture fixture{"mixed-invalid-manifest"};
+  const std::string csv =
+      "symbol,ts,open,high,low,close,volume,source,schemaName,session,"
+      "adjustmentBasis\n"
+      "SYN,2024-01-02 "
+      "14:00:00+00:00,100,102,99,101,1200,yahoo,ohlcv-1h,all,unknown\n";
+  writeFile(fixture.source() / "SYN.csv", csv);
+  auto request = fixture.buildRequest();
+  request.profile = bte::data::SnapshotProfile::mixedAlignedHourly;
+  EXPECT_FALSE(bte::data::buildReleaseSnapshot(request).ok());
+  writeSourceManifest(fixture.source(),
+                      "file=SYN.csv|ohlcv-1h|" + bte::core::sha256(csv) + "\n");
+  const auto built = bte::data::buildReleaseSnapshot(request);
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  auto segmentBytes = readFile(fixture.store() / "Segments" /
+                               (built.value().segments.front() + ".btedata"));
+  constexpr std::size_t firstSourceOffset = 8 + 8 + 8 + 3 + 8 + 48;
+  ASSERT_GT(segmentBytes.size(), firstSourceOffset + 7);
+  segmentBytes.replace(firstSourceOffset, 8, "\x00\x00\x00\x00\x00\x00\x00\x03",
+                       8);
+  const auto corruptId =
+      publishSegmentMutation(fixture, built.value(), segmentBytes);
+  EXPECT_FALSE(
+      bte::data::ReleaseSnapshotReader::open(fixture.store(), corruptId).ok());
+  EXPECT_FALSE(bte::data::ReleaseSnapshotReader::openForSymbols(
+                   fixture.store(), built.value().snapshotId, {"SYN", "SYN"})
+                   .ok());
+  EXPECT_FALSE(bte::data::ReleaseSnapshotReader::openForSymbols(
+                   fixture.store(), built.value().snapshotId, {""})
+                   .ok());
+  const auto manifest =
+      readFile(fixture.store() / "Snapshots" / built.value().snapshotId /
+               "Manifest.btesnapshot");
+  for (const auto &prefix :
+       {std::string{"researchWarning="}, std::string{"inputManifestHash="},
+        std::string{"rowsPerSegment="}}) {
+    auto invalid = manifest;
+    const auto start = invalid.find(prefix);
+    ASSERT_NE(start, std::string::npos);
+    const auto end = invalid.find('\n', start);
+    ASSERT_NE(end, std::string::npos);
+    invalid.erase(start, end - start + 1);
+    const auto snapshotId = publishManifest(fixture.store(), invalid);
+    EXPECT_FALSE(
+        bte::data::ReleaseSnapshotReader::open(fixture.store(), snapshotId)
+            .ok())
+        << prefix;
+  }
+  for (const auto &value :
+       {std::string{"0"}, std::string{"65537"}, std::string{"invalid"}}) {
+    auto invalid = manifest;
+    const auto start = invalid.find("rowsPerSegment=");
+    ASSERT_NE(start, std::string::npos);
+    const auto end = invalid.find('\n', start);
+    ASSERT_NE(end, std::string::npos);
+    invalid.replace(start, end - start, "rowsPerSegment=" + value);
+    const auto snapshotId = publishManifest(fixture.store(), invalid);
+    EXPECT_FALSE(
+        bte::data::ReleaseSnapshotReader::open(fixture.store(), snapshotId)
+            .ok())
+        << value;
+  }
+}
+
+TEST(ReleaseSnapshotTest, symbolRestrictedOpenValidatesOnlyRequestedSegments) {
+  ScopedSnapshotFixture fixture{"restricted-open"};
+  fixture.writeSymbol(
+      "AAA", "AAA,2024-01-02 14:00:00+00:00,100,102,99,101,1200,ohlcv-1h\n");
+  fixture.writeSymbol(
+      "BBB", "BBB,2024-01-02 14:00:00+00:00,100,102,99,101,1200,ohlcv-1h\n");
+  const auto built =
+      bte::data::buildReleaseSnapshot(fixture.buildRequest({"AAA", "BBB"}));
+  ASSERT_TRUE(built.ok()) << built.error().message;
+  std::filesystem::remove(fixture.store() / "Segments" /
+                          (built.value().segments[1] + ".btedata"));
+  EXPECT_FALSE(bte::data::ReleaseSnapshotReader::open(fixture.store(),
+                                                      built.value().snapshotId)
+                   .ok());
+  auto reader = bte::data::ReleaseSnapshotReader::openForSymbols(
+      fixture.store(), built.value().snapshotId, {"AAA"});
+  ASSERT_TRUE(reader.ok()) << reader.error().message;
+  EXPECT_EQ(reader.value()->summary().symbols.size(), 2U);
+  const auto range =
+      bte::core::DateRange{.start = timestamp("2024-01-02 14:00:00+00:00"),
+                           .end = timestamp("2024-01-02 15:00:00+00:00")};
+  EXPECT_TRUE(
+      reader.value()
+          ->select(
+              {.symbols = {"AAA"}, .range = range, .timeframe = "ohlcv-1h"})
+          .ok());
+  EXPECT_FALSE(
+      reader.value()
+          ->select(
+              {.symbols = {"BBB"}, .range = range, .timeframe = "ohlcv-1h"})
+          .ok());
+  EXPECT_FALSE(reader.value()
+                   ->lastCloseBeforeUtcDate(
+                       "BBB", timestamp("2024-01-03 00:00:00+00:00"))
+                   .ok());
+  EXPECT_FALSE(reader.value()
+                   ->lastDataDaysBeforeUtcDate(
+                       "BBB", timestamp("2024-01-03 00:00:00+00:00"), 1)
+                   .ok());
+}
+
+TEST(ReleaseSnapshotTest, mixedSourceIdentityChangesHashEvenWhenPricesMatch) {
+  ScopedSnapshotFixture fixture{"mixed-source-identity"};
+  const std::string header = "symbol,ts,open,high,low,close,volume,source,"
+                             "schemaName,session,adjustmentBasis\n";
+  const std::string values =
+      "SYN,2024-01-02 14:00:00+00:00,100,102,99,101,1200,";
+  auto request = fixture.buildRequest();
+  request.profile = bte::data::SnapshotProfile::mixedAlignedHourly;
+  const auto firstCsv = header + values + "databento,ohlcv-1h,all,raw\n";
+  writeFile(fixture.source() / "SYN.csv", firstCsv);
+  writeSourceManifest(fixture.source(), "file=SYN.csv|ohlcv-1h|" +
+                                            bte::core::sha256(firstCsv) + "\n");
+  const auto first = bte::data::buildReleaseSnapshot(request);
+  ASSERT_TRUE(first.ok()) << first.error().message;
+  const auto secondCsv = header + values + "yahoo,ohlcv-1h,all,unknown\n";
+  writeFile(fixture.source() / "SYN.csv", secondCsv);
+  writeSourceManifest(fixture.source(), "file=SYN.csv|ohlcv-1h|" +
+                                            bte::core::sha256(secondCsv) +
+                                            "\n");
+  const auto second = bte::data::buildReleaseSnapshot(request);
+  ASSERT_TRUE(second.ok()) << second.error().message;
+  EXPECT_NE(first.value().snapshotId, second.value().snapshotId);
+  EXPECT_NE(first.value().segments.front(), second.value().segments.front());
+  auto reader = bte::data::ReleaseSnapshotReader::open(
+      fixture.store(), first.value().snapshotId);
+  ASSERT_TRUE(reader.ok()) << reader.error().message;
+  auto selected = reader.value()->select(
+      {.symbols = {"SYN"},
+       .range = {.start = timestamp("2024-01-02 14:00:00+00:00"),
+                 .end = timestamp("2024-01-02 15:00:00+00:00")},
+       .timeframe = "ohlcv-1h"});
+  ASSERT_TRUE(selected.ok()) << selected.error().message;
+  ASSERT_EQ(selected.value().bars.size(), 1U);
+  EXPECT_EQ(selected.value().bars.front().source,
+            bte::data::SnapshotBarSource::databento);
+}
