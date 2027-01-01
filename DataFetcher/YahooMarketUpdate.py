@@ -296,10 +296,6 @@ def market_update_lock(db_path):
         elif sys.platform == 'win32':
             import msvcrt
             lock.seek(0)
-            if not lock.read(1):
-                lock.write(b'0')
-                lock.flush()
-            lock.seek(0)
             try:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as exc:

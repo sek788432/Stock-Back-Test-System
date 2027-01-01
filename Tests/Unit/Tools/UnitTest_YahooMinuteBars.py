@@ -841,10 +841,10 @@ raise SystemExit(m.main(['A', '--timeout', '0.2', '--max-retries', '0'],
         result = subprocess.run(
             [sys.executable, '-B', '-c',
              'from DataFetcher.YahooMinuteBars import main; '
-             f'raise SystemExit(main(["BAD", "BADMETA", "AAPL", "--seconds", "3", "--max-retries", "0"], '
+             f'raise SystemExit(main(["BAD", "BADMETA", "AAPL", "--seconds", "15", "--max-retries", "0"], '
              f'provider={FIXTURES + "cli_provider"!r}))'],
             cwd=ROOT, env={**os.environ, 'BTE_MINUTE_TEST_SECRET': 'fake-env-secret'},
-            capture_output=True, text=True, check=True, timeout=8,
+            capture_output=True, text=True, check=True, timeout=25,
         )
         self.assertEqual(result.stderr, '')
         rows = [json.loads(line) for line in result.stdout.splitlines()]

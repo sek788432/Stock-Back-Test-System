@@ -284,18 +284,26 @@ raise SystemExit(m.main(['A', '--seconds', '2']))
         self.assertEqual(invalid_extras.session, 'unknown')
 
     async def test_stale_status_emitted_once_until_fresh_observation(self):
+        first_stale = asyncio.Event()
+        second_stale = asyncio.Event()
+        statuses = []
+
+        def on_status(status):
+            statuses.append(status)
+            if status == 'stale':
+                (first_stale if statuses.count('stale') == 1 else second_stale).set()
+
         class QuietThenFreshSocket(Socket):
             def __init__(self):
                 super().__init__([])
-                self.step = 0
+                self.delivered = False
 
             async def recv(self):
-                self.step += 1
-                if self.step == 1:
-                    await asyncio.sleep(0.2)
-                if self.step == 2:
+                if not self.delivered:
+                    await first_stale.wait()
+                    self.delivered = True
                     return {'id': 'A', 'price': 10.0, 'time': '100'}
-                await asyncio.sleep(0.2)
+                await second_stale.wait()
                 raise ConnectionError('done')
 
         socket = QuietThenFreshSocket()
@@ -303,13 +311,12 @@ raise SystemExit(m.main(['A', '--seconds', '2']))
         async def connect():
             return socket
 
-        statuses = []
         items = []
         with self.assertRaises(StreamExhausted):
             await stream(
                 ['A'],
                 items.append,
-                on_status=statuses.append,
+                on_status=on_status,
                 connector=connect,
                 decoder=lambda raw: raw,
                 max_retries=0,

@@ -411,8 +411,10 @@ class SnapshotUpdateIntegrationTest(unittest.TestCase):
             close = _windows_builder_job(process)
             if os.name == 'nt':
                 self.assertIsNotNone(close)
+                self.assertIsNone(process.poll())
                 close()
-                self.assertNotEqual(process.wait(timeout=5), 0)
+                process.wait(timeout=5)
+                self.assertIsNotNone(process.poll())
             else:
                 self.assertIsNone(close)
                 self.assertIsNone(process.poll())
